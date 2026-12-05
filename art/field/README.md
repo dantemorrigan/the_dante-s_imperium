@@ -28,3 +28,8 @@ python3 art/render_icons.py
 ```
 
 Source downloads are kept under the ignored build directory. No download is made by the game. Existing runtime assets are included in Git.
+
+The texture `pine_lowpolypinetexture.png` briefly present in revision
+`bfdeadc` was extracted and resized from [Textured Low Poly Pine](https://opengameart.org/content/textured-low-poly-pine)
+by OdinTdh, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+It is not used in the field kit and is not included in the current revision.
