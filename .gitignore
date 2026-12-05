@@ -1,3 +1,6 @@
 .godot/
 .DS_Store
 *.tmp
+build/
+*.keystore
+*.jks

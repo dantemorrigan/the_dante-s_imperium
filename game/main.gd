@@ -4,6 +4,8 @@ const Sim = preload("res://game/sim.gd")
 const Atlas = preload("res://game/atlas.gd")
 const PORT := 26431
 const PROTO := 2
+const BUILD_VERSION := "0.2.0"
+const JOIN_DEADLINE := 10.0
 const CHUNK := 960
 const MAX_STATE := 160000
 const FIXED := 0.1
@@ -28,7 +30,7 @@ var chunk_seq := -1
 var chunks: Dictionary = {}
 var action := ""
 var drag_from := Vector2(-1,-1)
-var note := "Подключитесь к хосту или создайте матч."
+var note := "Одиночный бой или до четырёх игроков в одной локальной сети."
 var menu: PanelContainer
 var headline: Label
 var roster: Label
@@ -39,14 +41,38 @@ var host_btn: Button
 var join_btn: Button
 var solo_btn: Button
 var reset_btn: Button
+var resume_btn: Button
 var test_mode := ""
 var test_time := 0.0
 var test_actions := false
 var test_reported := false
 var test_departed := false
 var atlas: Node2D
+var mobile := false
+var fingers: Dictionary = {}
+var touch_start := Vector2.ZERO
+var touch_pan := false
+var box_mode := false
+var touch_owner := -1
+var join_elapsed := 0.0
+const DISPLAY_SIZES := [Vector2i(1280,720),Vector2i(1440,900),Vector2i(1600,900),Vector2i(1920,1080),Vector2i(2560,1440)]
+var settings: PanelContainer
+var mode_select: OptionButton
+var resolution_select: OptionButton
+var quality_select: OptionButton
+var reduced_check: CheckButton
+var menu_tween: Tween
+var quality := 1
+var reduced_motion := false
+var window_mode := 0
+var window_size_index := 1
 
 func _ready() -> void:
+ mobile = OS.has_feature("mobile") or "--touch-ui" in OS.get_cmdline_user_args()
+ if mobile:
+  get_window().content_scale_size = Vector2i(1260,700)
+  Engine.max_fps = 60
+  DisplayServer.screen_set_keep_on(true)
  multiplayer.peer_connected.connect(on_peer)
  multiplayer.peer_disconnected.connect(on_leave)
  multiplayer.connected_to_server.connect(on_connected)
@@ -55,78 +81,261 @@ func _ready() -> void:
  atlas = Atlas.new()
  atlas.game = self
  add_child(atlas)
+ load_display()
  make_menu()
  for arg in OS.get_cmdline_user_args():
   if arg.begins_with("--smoke="):
    test_mode = arg.trim_prefix("--smoke=")
- if test_mode == "host":
+ if test_mode in ["host","mobilehost"]:
   make_host(false)
- elif test_mode.begins_with("client") or test_mode == "late":
+ elif test_mode.begins_with("client") or test_mode in ["late","mobileguest"]:
   ip_edit.text = "127.0.0.1"
   join_game()
+
+func _notification(what: int) -> void:
+ if what == NOTIFICATION_WM_GO_BACK_REQUEST and is_instance_valid(menu):
+  if settings.visible:
+   close_settings()
+  elif running:
+   toggle_pause()
 
 func make_menu() -> void:
  var layer := CanvasLayer.new()
  add_child(layer)
- menu = PanelContainer.new()
- menu.set_anchors_preset(Control.PRESET_CENTER)
- menu.offset_left = -265
- menu.offset_right = 265
- menu.offset_top = -175
- menu.offset_bottom = 175
- layer.add_child(menu)
- var panel := StyleBoxFlat.new()
- panel.bg_color = Color("#0d1925")
- panel.border_color = Color("#345675")
- panel.set_border_width_all(1)
- panel.set_corner_radius_all(14)
- panel.content_margin_left = 24
- panel.content_margin_right = 24
- panel.content_margin_top = 18
- panel.content_margin_bottom = 18
- menu.add_theme_stylebox_override("panel",panel)
+ menu = make_modal(layer,Vector2(650,430))
  var col := VBoxContainer.new()
  col.add_theme_constant_override("separation",10)
  menu.add_child(col)
+ var eyebrow := Label.new()
+ eyebrow.text = "◆   ОПЕРАТИВНЫЙ АТЛАС   /   ПОЛЕВОЙ ВЫПУСК  "+BUILD_VERSION
+ eyebrow.modulate = Color("#84dcfb")
+ eyebrow.add_theme_font_size_override("font_size",15)
+ col.add_child(eyebrow)
  headline = Label.new()
  headline.text = "THE DANTE’S IMPERIUM"
- headline.add_theme_font_size_override("font_size",29)
- headline.modulate = Color("#d4efff")
+ headline.add_theme_font_size_override("font_size",43 if not mobile else 39)
+ headline.modulate = Color("#edf7ff")
  col.add_child(headline)
  var tagline := Label.new()
- tagline.text = "ОПЕРАТИВНЫЙ АТЛАС   /   LAN RTS   /   ПРОТОТИП 01"
- tagline.modulate = Color("#83a8bc")
+ tagline.text = "УДЕРЖИ РУБЕЖ. СДВИНЬ ГРАНИЦУ."
+ tagline.modulate = Color("#a3bbcf")
+ tagline.add_theme_font_size_override("font_size",17)
  col.add_child(tagline)
- roster = Label.new()
- roster.add_theme_font_size_override("font_size",15)
- col.add_child(roster)
- var row := HBoxContainer.new()
- col.add_child(row)
+ col.add_child(HSeparator.new())
+ var row := make_row(col)
+ solo_btn = button(row,"Сыграть с ботами",func(): make_host(true))
+ host_btn = button(row,"Создать LAN",func(): make_host(false))
+ solo_btn.add_theme_stylebox_override("normal", button_style(Color("#16455e"),Color("#3a8daf")))
+ button(row,"Настройки",open_settings)
+ row = make_row(col)
  ip_edit = LineEdit.new()
- ip_edit.placeholder_text = "IP хоста (например, 192.168.1.12)"
+ ip_edit.placeholder_text = "Локальный IP хоста"
  ip_edit.max_length = 254
+ ip_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_URL
+ var prefs := ConfigFile.new()
+ if prefs.load("user://lan.cfg") == OK:
+  ip_edit.text = str(prefs.get_value("lan","last_ip",""))
+ ip_edit.custom_minimum_size.y = 56 if mobile else 43
+ ip_edit.add_theme_font_size_override("font_size",20 if mobile else 17)
+ ip_edit.add_theme_stylebox_override("normal",button_style(Color("#0b1725"),Color("#31506a")))
  ip_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
  ip_edit.text_submitted.connect(func(_value): join_game())
  row.add_child(ip_edit)
  join_btn = button(row,"Подключиться",join_game)
- row = HBoxContainer.new()
- col.add_child(row)
- host_btn = button(row,"Создать LAN",func(): make_host(false))
- solo_btn = button(row,"Сыграть с ботами",func(): make_host(true))
+ roster = Label.new()
+ roster.add_theme_font_size_override("font_size",16)
+ roster.modulate = Color("#b5cedf")
+ col.add_child(roster)
+ row = make_row(col)
  launch_btn = button(row,"Начать матч",begin)
  reset_btn = button(row,"Сбросить",func(): fail("Подключитесь к хосту или создайте матч."))
+ resume_btn = button(row,"Продолжить матч",toggle_pause)
  status = Label.new()
  status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
- status.custom_minimum_size = Vector2(480,44)
+ status.custom_minimum_size = Vector2(498,44)
+ status.add_theme_font_size_override("font_size",16)
+ status.modulate = Color("#99bdd3")
  col.add_child(status)
+ build_settings(layer)
  refresh_menu()
+ animate_modal(menu)
 
-func button(row: HBoxContainer, label: String, fn: Callable) -> Button:
+func make_modal(layer: CanvasLayer, extent: Vector2) -> PanelContainer:
+ var panel := PanelContainer.new()
+ panel.set_anchors_preset(Control.PRESET_CENTER)
+ panel.offset_left = -extent.x/2
+ panel.offset_right = extent.x/2
+ panel.offset_top = -extent.y/2
+ panel.offset_bottom = extent.y/2
+ layer.add_child(panel)
+ var skin := button_style(Color("#0d1b2b"),Color("#456982"))
+ skin.border_width_top = 3
+ skin.set_corner_radius_all(17)
+ skin.shadow_color = Color(0.0,0.02,0.05,0.7)
+ skin.shadow_size = 24
+ skin.shadow_offset = Vector2(0,10)
+ skin.content_margin_left = 27
+ skin.content_margin_right = 27
+ skin.content_margin_top = 21
+ skin.content_margin_bottom = 15
+ panel.add_theme_stylebox_override("panel",skin)
+ return panel
+
+func make_row(col: VBoxContainer) -> HBoxContainer:
+ var row := HBoxContainer.new()
+ row.add_theme_constant_override("separation",10)
+ col.add_child(row)
+ return row
+
+func button_style(fill: Color, outline: Color) -> StyleBoxFlat:
+ var s := StyleBoxFlat.new()
+ s.bg_color = fill
+ s.border_color = outline
+ s.set_border_width_all(1)
+ s.set_corner_radius_all(8)
+ s.content_margin_left = 12
+ s.content_margin_right = 12
+ return s
+
+func button(row: Container, label: String, fn: Callable) -> Button:
  var b := Button.new()
  b.text = label
+ b.custom_minimum_size = Vector2(100,55 if mobile else 42)
+ b.add_theme_font_size_override("font_size",19 if mobile else 16)
+ b.add_theme_stylebox_override("normal",button_style(Color("#152b40"),Color("#385d77")))
+ b.add_theme_stylebox_override("hover",button_style(Color("#204762"),Color("#7ac6e8")))
+ b.add_theme_stylebox_override("pressed",button_style(Color("#102230"),Color("#b9edff")))
+ b.add_theme_stylebox_override("disabled",button_style(Color("#101e2b"),Color("#293849")))
+ b.mouse_entered.connect(func(): tint_button(b,Color("#d5faff")))
+ b.mouse_exited.connect(func(): tint_button(b,Color.WHITE))
  b.pressed.connect(fn)
  row.add_child(b)
  return b
+
+func tint_button(b: Button, color: Color) -> void:
+ if not reduced_motion:
+  b.create_tween().tween_property(b,"self_modulate",color,0.12)
+
+func animate_modal(panel: PanelContainer) -> void:
+ if is_instance_valid(menu_tween):
+  menu_tween.kill()
+ panel.modulate = Color.WHITE
+ panel.scale = Vector2.ONE
+ if reduced_motion:
+  return
+ panel.pivot_offset = panel.size*0.5
+ panel.modulate.a = 0.0
+ panel.scale = Vector2.ONE*0.975
+ menu_tween = panel.create_tween().set_parallel(true)
+ menu_tween.tween_property(panel,"modulate:a",1.0,0.20)
+ menu_tween.tween_property(panel,"scale",Vector2.ONE,0.24).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+func build_settings(layer: CanvasLayer) -> void:
+ settings = make_modal(layer,Vector2(560,340))
+ var col := VBoxContainer.new()
+ col.add_theme_constant_override("separation",10)
+ settings.add_child(col)
+ var header := Label.new()
+ header.text = "ЭКРАН И ГРАФИКА"
+ header.add_theme_font_size_override("font_size",27)
+ col.add_child(header)
+ var row := make_row(col)
+ var mode := setting_label(row,"Режим окна")
+ mode_select = OptionButton.new()
+ add_option(row,mode_select,["Оконный","Без рамки","Полный экран"])
+ row.visible = not mobile
+ mode.visible = not mobile
+ row = make_row(col)
+ setting_label(row,"Разрешение окна")
+ resolution_select = OptionButton.new()
+ var options := PackedStringArray()
+ for size in DISPLAY_SIZES:
+  options.append("%d × %d" % [size.x,size.y])
+ add_option(row,resolution_select,options)
+ row.visible = not mobile
+ mode_select.item_selected.connect(func(i): resolution_select.disabled = i != 0)
+ row = make_row(col)
+ setting_label(row,"Профиль графики")
+ quality_select = OptionButton.new()
+ add_option(row,quality_select,["Экономичный · 30 FPS","Чёткий · 60 FPS"])
+ reduced_check = CheckButton.new()
+ reduced_check.text = "Меньше анимаций"
+ reduced_check.custom_minimum_size.y = 44
+ col.add_child(reduced_check)
+ row = make_row(col)
+ button(row,"Применить",save_display)
+ button(row,"Назад",close_settings)
+ settings.hide()
+
+func setting_label(row: HBoxContainer, label: String) -> Label:
+ var text := Label.new()
+ text.text = label
+ text.custom_minimum_size.x = 179
+ text.add_theme_font_size_override("font_size",18)
+ row.add_child(text)
+ return text
+
+func add_option(row: Container, option: OptionButton, options: PackedStringArray) -> void:
+ for value in options:
+  option.add_item(value)
+ option.custom_minimum_size.y = 50 if mobile else 41
+ option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+ option.add_theme_font_size_override("font_size",18)
+ option.add_theme_stylebox_override("normal",button_style(Color("#142a40"),Color("#456982")))
+ row.add_child(option)
+
+func open_settings() -> void:
+ menu.hide()
+ settings.show()
+ mode_select.select(window_mode)
+ resolution_select.select(window_size_index)
+ resolution_select.disabled = window_mode != 0
+ quality_select.select(quality)
+ reduced_check.button_pressed = reduced_motion
+ animate_modal(settings)
+
+func close_settings() -> void:
+ settings.hide()
+ menu.show()
+ animate_modal(menu)
+
+func load_display() -> void:
+ var cfg := ConfigFile.new()
+ if cfg.load("user://display.cfg") == OK:
+  window_mode = clampi(int(cfg.get_value("display","mode",0)),0,2)
+  window_size_index = clampi(int(cfg.get_value("display","resolution",1)),0,DISPLAY_SIZES.size()-1)
+  quality = clampi(int(cfg.get_value("display","quality",1)),0,1)
+  reduced_motion = bool(cfg.get_value("display","reduced_motion",false))
+  apply_display()
+ else:
+  Engine.max_fps = 60
+
+func save_display() -> void:
+ window_mode = mode_select.selected
+ window_size_index = resolution_select.selected
+ quality = quality_select.selected
+ reduced_motion = reduced_check.button_pressed
+ apply_display()
+ var cfg := ConfigFile.new()
+ cfg.set_value("display","mode",window_mode)
+ cfg.set_value("display","resolution",window_size_index)
+ cfg.set_value("display","quality",quality)
+ cfg.set_value("display","reduced_motion",reduced_motion)
+ cfg.save("user://display.cfg")
+ close_settings()
+
+func apply_display() -> void:
+ Engine.max_fps = 30 if quality == 0 else 60
+ if mobile or DisplayServer.get_name() == "headless":
+  return
+ var win := get_window()
+ win.mode = Window.MODE_FULLSCREEN if window_mode == 2 else Window.MODE_WINDOWED
+ win.borderless = window_mode == 1
+ if window_mode == 2:
+  return
+ var screen := DisplayServer.screen_get_usable_rect(win.current_screen)
+ win.size = screen.size if window_mode == 1 else DISPLAY_SIZES[window_size_index].min(screen.size)
+ win.position = screen.position+(screen.size-win.size)/2
 
 func refresh_menu() -> void:
  if not is_instance_valid(roster):
@@ -138,19 +347,24 @@ func refresh_menu() -> void:
    if seats[peer] == i:
     entry = "Вы" if i == slot else "Игрок"
   lines.append("%s  •  %s" % [Sim.NAMES[i],entry])
- roster.text = "\n".join(lines)
+ roster.visible = host or joining or slot >= 0
+ roster.text = "      ".join(lines) if not running else "\n".join(lines)
  status.text = note
+ resume_btn.visible = running
  launch_btn.visible = host and not offline
  reset_btn.visible = host or joining or slot >= 0
  host_btn.disabled = host or joining
  solo_btn.disabled = host or joining
  join_btn.disabled = host or joining
  ip_edit.editable = not (host or joining)
+ if running:
+  launch_btn.hide()
+  status.text = "Продолжить: «Назад» или Esc. Сбросить: выйти в меню." if mobile else "Esc: вернуться в игру. Сбросить: выйти в меню."
 
 func local_ip() -> String:
  var addresses := PackedStringArray()
  for address in IP.get_local_addresses():
-  if address.begins_with("192.168.") or address.begins_with("10.") or address.begins_with("172."):
+  if address.is_valid_ip_address() and "." in address and not address.begins_with("127.") and not address.begins_with("169.254."):
    addresses.append(address)
  return ", ".join(addresses) if addresses.size() else "адрес в настройках Wi-Fi"
 
@@ -183,6 +397,8 @@ func join_game() -> void:
   return
  multiplayer.multiplayer_peer = link
  joining = true
+ join_elapsed = 0.0
+ ip_edit.release_focus()
  note = "Подключение…"
  refresh_menu()
 
@@ -203,14 +419,21 @@ func fail(reason: String) -> void:
  seats.clear()
  rate.clear()
  selected.clear()
+ reset_touch()
  view.clear()
  action = ""
  note = reason
+ settings.hide()
  menu.show()
+ animate_modal(menu)
  refresh_menu()
 
 func on_connected() -> void:
  if not host:
+  if joining and test_mode.is_empty():
+   var prefs := ConfigFile.new()
+   prefs.set_value("lan","last_ip",ip_edit.text.strip_edges())
+   prefs.save("user://lan.cfg")
   hello.rpc_id(1,PROTO)
 
 func on_peer(_peer: int) -> void:
@@ -356,6 +579,10 @@ func order(verb: String, where: Vector2i, kind: String, ids: Array) -> void:
   request.rpc_id(1,verb,where,kind,ids)
 
 func _process(dt: float) -> void:
+ if joining:
+  join_elapsed += dt
+  if join_elapsed > JOIN_DEADLINE:
+   fail("Хост не ответил. Проверьте IP, общую Wi-Fi сеть и UDP 26431.")
  if running and host:
   sim_acc = minf(sim_acc+dt,0.5)
   while sim_acc >= FIXED:
@@ -403,17 +630,20 @@ func choose(i: int) -> void:
   note = ("Выберите клетку: "+LABELS[k]) if action != "" else ""
 
 func _unhandled_input(e: InputEvent) -> void:
+ if is_instance_valid(settings) and settings.visible:
+  if e is InputEventKey and e.pressed and e.keycode == KEY_ESCAPE:
+   close_settings()
+  return
  if not running:
+  return
+ if mobile and (e is InputEventScreenTouch or e is InputEventScreenDrag):
+  if not menu.visible:
+   touch(e)
+   get_viewport().set_input_as_handled()
   return
  if e is InputEventKey and e.pressed and not e.echo:
   if e.keycode == KEY_ESCAPE:
-   if action != "":
-    action = ""
-    note = ""
-   else:
-    menu.visible = not menu.visible
-    launch_btn.hide()
-    status.text = "Esc: вернуться в игру. Сбросить: выйти в меню."
+   toggle_pause()
    get_viewport().set_input_as_handled()
   elif not menu.visible:
    if e.keycode == KEY_SPACE:
@@ -421,16 +651,16 @@ func _unhandled_input(e: InputEvent) -> void:
    elif e.keycode in HOT:
     choose(HOT.find(e.keycode))
   return
- if menu.visible or not e is InputEventMouseButton:
+ if menu.visible or not e is InputEventMouseButton or (mobile and e.device == InputEvent.DEVICE_ID_EMULATION):
   return
- var m := get_global_mouse_position()
+ var m: Vector2 = e.position
  var p: Vector2i = atlas.cell(m)
  if e.button_index == MOUSE_BUTTON_LEFT:
   if e.pressed:
    var picked: int = atlas.button_at(m)
    if picked >= 0:
     choose(picked)
-   elif sim.inside(p):
+   elif atlas.board.has_point(m) and sim.inside(p):
     if action != "":
      var verb := "build"
      if action in ["armor","air"]:
@@ -444,15 +674,138 @@ func _unhandled_input(e: InputEvent) -> void:
   elif drag_from.x >= 0:
    select_rect(drag_from,m)
    drag_from = Vector2(-1,-1)
- elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and sim.inside(p):
+ elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and atlas.board.has_point(m) and sim.inside(p):
   if action != "":
    action = ""
    note = ""
   elif not selected.is_empty():
    order("order",p,"",selected)
 
+func toggle_pause() -> void:
+ if not running:
+  return
+ if action != "" and not menu.visible:
+  action = ""
+  note = ""
+  return
+ reset_touch()
+ menu.visible = not menu.visible
+ refresh_menu()
+ if menu.visible:
+  animate_modal(menu)
+
+func reset_touch() -> void:
+ fingers.clear()
+ touch_owner = -1
+ touch_pan = false
+ box_mode = false
+ drag_from = Vector2(-1,-1)
+
+func tap_map(m: Vector2) -> void:
+ var p: Vector2i = atlas.cell(m)
+ if not sim.inside(p):
+  return
+ if action != "":
+  var verb := "build"
+  if action in ["armor","air"]:
+   verb = "train"
+  elif action == "pulse":
+   verb = "pulse"
+  order(verb,p,action,[])
+  action = ""
+  return
+ var previous := selected.duplicate()
+ select_rect(m,m)
+ if not selected.is_empty():
+  return
+ selected = previous
+ if not selected.is_empty():
+  order("order",p,"",selected)
+
+func touch(e: InputEvent) -> void:
+ var m: Vector2 = e.position
+ var id: int = e.index
+ if e is InputEventScreenTouch:
+  if e.pressed:
+   var picked: int = atlas.button_at(m)
+   if picked >= 0 and fingers.is_empty():
+    choose(picked)
+    return
+   var tool: int = atlas.touch_tool(m)
+   if tool >= 0 and fingers.is_empty():
+    match tool:
+     0: select_all()
+     1:
+      box_mode = not box_mode
+      action = ""
+      note = "Проведи рамкой по своим отрядам." if box_mode else ""
+     2: atlas.change_zoom(1.33,atlas.board.get_center())
+     3: atlas.change_zoom(0.75,atlas.board.get_center())
+     4:
+      action = ""
+      toggle_pause()
+    return
+   if not atlas.board.has_point(m) and fingers.is_empty():
+    return
+   fingers[id] = m
+   if fingers.size() == 1:
+    touch_owner = id
+    touch_start = m
+    touch_pan = false
+    if box_mode:
+     drag_from = m
+     atlas.drag_end = m
+   elif fingers.size() == 2:
+    touch_pan = true
+    drag_from = Vector2(-1,-1)
+   return
+  var tracked: bool = fingers.has(id)
+  fingers.erase(id)
+  if e.canceled:
+   reset_touch()
+   return
+  if not tracked or id != touch_owner:
+   return
+  if not touch_pan and atlas.board.has_point(m):
+   if box_mode and drag_from.x >= 0.0:
+    select_rect(drag_from,m)
+    box_mode = false
+    note = ""
+   else:
+    tap_map(m)
+  drag_from = Vector2(-1,-1)
+  touch_owner = -1
+  return
+ if not fingers.has(id):
+  return
+ var from: Vector2 = fingers[id]
+ fingers[id] = m
+ if fingers.size() == 2:
+  var other: Vector2 = fingers[fingers.keys()[1] if fingers.keys()[0] == id else fingers.keys()[0]]
+  var old_distance := from.distance_to(other)
+  var new_distance := m.distance_to(other)
+  if old_distance > 12 and new_distance > 12:
+   atlas.change_zoom(clampf(new_distance/old_distance,0.7,1.4),(from+other)/2.0)
+   atlas.pan((m-from)*0.5)
+ elif id == touch_owner:
+  if box_mode:
+   atlas.drag_end = m
+  elif touch_pan or touch_start.distance_to(m) > 15.0:
+   touch_pan = true
+   atlas.pan(m-from)
+
 func smoke(dt: float) -> void:
  test_time += dt
+ if test_mode == "mobilehost":
+  if not running and seats.size() >= 2:
+   print("SMOKE MOBILE_SEAT")
+   begin()
+  if running and not test_reported and sim.s.build.any(func(b): return b.f != 0 and b.kind == "market"):
+   test_reported = true
+   print("SMOKE MOBILE_REAL_COMMAND")
+  if test_time > 95.0:
+   get_tree().quit(0 if test_reported else 6)
+  return
  if test_mode == "host":
   if not running and seats.size() == 4:
    print("SMOKE FOUR_SEATS")
@@ -481,7 +834,7 @@ func smoke(dt: float) -> void:
    if view.build.any(func(b): return b.f == slot and b.kind == "market"):
     print("SMOKE CLIENT_SYNC slot=",slot," seq=",last_seq)
     test_reported = true
-    if test_mode == "client1":
+    if test_mode in ["client1","mobileguest"]:
      get_tree().quit(0)
   if test_time > 13.0:
    get_tree().quit(0 if test_reported else 4)
