@@ -21,7 +21,11 @@ func _run() -> void:
  var ground := mesh.static_root.get_node_or_null("LandAndWater") as MeshInstance3D
  check(ground != null and ground.mesh.get_aabb().size.x > 25.9,"duel 3D ground covers the map")
  check(mesh.overlay.mesh != null and mesh.border.mesh != null,"dynamic territory is populated")
- check(mesh.static_root.get_child_count() <= 7,"scenery uses fixed draw batches")
+ check(mesh.static_root.get_child_count() <= 16,"scenery uses fixed draw batches")
+ var pine := mesh.static_root.get_node_or_null("PineTrunksAndBranches") as MultiMeshInstance3D
+ check(pine != null and pine.multimesh.instance_count > 20 and pine.multimesh.mesh.get_aabb().size.y > 1.4,"pine trunks and branches are live 3D geometry in one batch")
+ check(mesh.static_root.get_node_or_null("Conifers_0") != null and mesh.static_root.get_node_or_null("BakedTreeShadows") != null,"layered crowns and ground shadows are active")
+ check(ground.material_override is ShaderMaterial and mesh.static_root.get_node_or_null("Prop_rubble") != null,"textured ground and instanced props are present")
  var original_overlay: Mesh = mesh.overlay.mesh
  mesh.sync(state,sim)
  check(original_overlay == mesh.overlay.mesh,"unchanged ownership keeps the mesh")

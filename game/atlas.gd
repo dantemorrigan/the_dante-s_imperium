@@ -43,9 +43,12 @@ var drag_end := Vector2.ZERO
 const SHORT := ["Торговля","Завод","Топливо","Стена","Аэродром","Броня","Авиация","Импульс"]
 const TOOLS := ["Все","Рамка","+","−","Меню"]
 const BUILDING_PATHS := {
- "capital":"res://game/assets/buildings/capital.png",
- "factory":"res://game/assets/buildings/factory.png",
- "hangar":"res://game/assets/buildings/hangar.png"
+ "capital":"res://game/assets/field/command_center_icon.png",
+ "factory":"res://game/assets/field/industrial_factory_icon.png",
+ "hangar":"res://game/assets/field/industrial_hangar_icon.png",
+ "market":"res://game/assets/field/container_icon.png",
+ "rig":"res://game/assets/field/fuel_tank_icon.png",
+ "wall":"res://game/assets/field/barrier_icon.png"
 }
 var models: Dictionary = {}
 

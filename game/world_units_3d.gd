@@ -3,19 +3,26 @@ extends Node3D
 
 const MESH_PATH := "res://game/assets/meshes/"
 const TEAM := [Color("#56bcff"),Color("#e87478"),Color("#eab76b"),Color("#5ed5a7")]
-const FOOTPRINTS := {"armor":0.84,"air":1.03,"helicopter":1.08,"capital":1.22,"city":0.83,"factory":0.87,"hangar":0.96}
+const FOOTPRINTS := {"armor":0.84,"air":1.03,"helicopter":1.08,"capital":1.22,"city":0.83,"factory":0.87,"hangar":0.96,"resource_fuel":0.76,"resource_alloy":0.65,"resource_credits":0.76,"wall":0.91,"market":0.94,"rig":0.83}
+const FIELD := "res://game/assets/field/"
+const BODY_ASSETS := {"capital":"command_center","city":"service_hut","factory":"industrial_factory","hangar":"industrial_hangar","resource_fuel":"fuel_tank","resource_alloy":"pallets","resource_credits":"container","market":"container","rig":"fuel_tank","wall":"barrier"}
 var _scenes: Dictionary = {}
 var _entries: Dictionary = {}
 var _marker_colors: Array[StandardMaterial3D] = []
 var _ring: TorusMesh
 var _mat_cache: Dictionary = {}
+var _vehicle_materials: Dictionary = {}
 var _selected: Dictionary = {}
 var _selection_ring: TorusMesh
 var _selection_mat: StandardMaterial3D
 
 func _ready() -> void:
- for key in ["armor","air","helicopter","capital","factory","hangar"]:
+ for key in ["armor","air","helicopter"]:
   var path: String = MESH_PATH+key+".glb"
+  if ResourceLoader.exists(path):
+   _scenes[key] = load(path) as PackedScene
+ for key in BODY_ASSETS:
+  var path: String = FIELD+BODY_ASSETS[key]+".glb"
   if ResourceLoader.exists(path):
    _scenes[key] = load(path) as PackedScene
  _ring = TorusMesh.new()
@@ -144,7 +151,7 @@ func _spawn(id: String, kind: String, pos: Vector3, moving: bool) -> Node3D:
  var model := Node3D.new()
  model.name = "Model"
  node.add_child(model)
- var scene: PackedScene = _scenes.get("capital" if kind=="city" else kind)
+ var scene: PackedScene = _scenes.get(kind)
  if scene != null:
   var asset := scene.instantiate() as Node3D
   if asset:
@@ -154,7 +161,7 @@ func _spawn(id: String, kind: String, pos: Vector3, moving: bool) -> Node3D:
    var factor := target/maxf(0.001,maxf(bounds.size.x,bounds.size.z))
    asset.position = Vector3(-bounds.get_center().x,-bounds.position.y,-bounds.get_center().z)*factor
    asset.scale = Vector3.ONE*factor
-   _force_mesh_color(asset)
+   _finish_materials(asset,kind in ["armor","air","helicopter"])
  else:
   _placeholder(model,kind)
  var marker := MeshInstance3D.new()
@@ -199,13 +206,27 @@ func _aabb(node: Node3D, parent_xform: Transform3D) -> AABB:
     result = next if not result.has_volume() else result.merge(next)
  return result
 
-func _force_mesh_color(node: Node3D) -> void:
- # Imported GLB uses its own materials, while dynamic faction color remains on the rings.
- if node is MeshInstance3D:
+func _finish_materials(node: Node3D, vehicle: bool) -> void:
+ if node is MeshInstance3D and node.mesh != null:
   node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+  if vehicle:
+   for i in node.mesh.get_surface_count():
+    var source := node.mesh.surface_get_material(i) as StandardMaterial3D
+    if source == null:
+     continue
+    var id := source.get_instance_id()
+    if not _vehicle_materials.has(id):
+     var weathered := source.duplicate() as StandardMaterial3D
+     var lightness := source.albedo_color.get_luminance()
+     var coat := Color("#272c2a").lerp(Color("#747765"),pow(lightness,0.82))
+     weathered.albedo_color = coat.lerp(source.albedo_color,0.11)
+     weathered.roughness = 0.90
+     weathered.metallic = 0.07
+     _vehicle_materials[id] = weathered
+    node.set_surface_override_material(i,_vehicle_materials[id])
  for child in node.get_children():
   if child is Node3D:
-   _force_mesh_color(child)
+   _finish_materials(child,vehicle)
 
 func _material(c: Color) -> StandardMaterial3D:
  var m := StandardMaterial3D.new()

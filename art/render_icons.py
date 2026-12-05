@@ -3,6 +3,7 @@ Requires numpy and Pillow. Run from repository root: python3 art/render_icons.py
 """
 from pathlib import Path
 import struct
+from io import BytesIO
 import json
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -47,7 +48,15 @@ def glb_faces(path):
             world = convert(model)
             normals = convert(array(p["attributes"]["NORMAL"]))
             m = header["materials"][p["material"]]["pbrMetallicRoughness"]
-            color = np.array(m["baseColorFactor"][:3],dtype=float)
+            color = np.array(m.get("baseColorFactor",(1,1,1,1))[:3],dtype=float)
+            if "baseColorTexture" in m:
+                texture = header["textures"][m["baseColorTexture"]["index"]]
+                if "source" in texture:
+                    view = header["bufferViews"][header["images"][texture["source"]]["bufferView"]]
+                    at = view.get("byteOffset",0)
+                    pixels = np.asarray(Image.open(BytesIO(bin[at:at+view["byteLength"]])).convert("RGB").resize((16,16))) / 255.0
+                    sample = np.mean(pixels,axis=(0,1))
+                    color *= np.where(sample<.04045,sample/12.92,((sample+.055)/1.055)**2.4)
             for item in array(p["indices"]).reshape(-1,3):
                 n = normals[item].mean(axis=0)
                 if np.linalg.norm(n) > 1e-8:
@@ -102,5 +111,5 @@ def render(path, destination):
     print(destination, len(tris), 'triangles, RGBA',image.size, 'ground anchor', (0.5,GROUND/SIZE))
 
 if __name__ == '__main__':
-    for ident in ('capital','factory','hangar'):
-        render(Path('art')/f'{ident}.glb', Path('game/assets/buildings')/f'{ident}.png')
+    for ident in ('command_center','industrial_factory','industrial_hangar','container','fuel_tank','barrier'):
+        render(Path('game/assets/field')/f'{ident}.glb', Path('game/assets/field')/f'{ident}_icon.png')

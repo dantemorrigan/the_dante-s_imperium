@@ -47,22 +47,25 @@ func setup(parent: Node2D) -> void:
  var env_node := WorldEnvironment.new()
  var env := Environment.new()
  env.background_mode = Environment.BG_COLOR
- env.background_color = Color("#263830")
+ env.background_color = Color("#273034")
  env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
- env.ambient_light_color = Color("#d0e3ff")
- env.ambient_light_energy = 0.51
+ env.ambient_light_color = Color("#ced7dc")
+ env.ambient_light_energy = 0.67
  env.ambient_light_sky_contribution = 0.0
  env_node.environment = env
  stage.add_child(env_node)
  var sun := DirectionalLight3D.new()
- sun.light_energy = 0.83
- sun.light_color = Color("#fff1d2")
+ sun.light_energy = 0.78
+ sun.light_color = Color("#ece8dc")
  sun.rotation_degrees = Vector3(-48,-34,-10)
  sun.shadow_enabled = not OS.has_feature("mobile")
  sun.directional_shadow_max_distance = 74.0
  stage.add_child(sun)
  surface = TextureRect.new()
  surface.texture = viewport.get_texture()
+ var grade := ShaderMaterial.new()
+ grade.shader = preload("res://game/field_grade.gdshader")
+ surface.material = grade
  surface.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
  surface.stretch_mode = TextureRect.STRETCH_SCALE
  surface.mouse_filter = Control.MOUSE_FILTER_IGNORE
