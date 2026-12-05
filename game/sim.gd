@@ -1,5 +1,7 @@
 extends RefCounted
 
+const MapData = preload("res://game/maps.gd")
+const MAP_IDS := ["duel","teams"]
 const W := 32
 const H := 24
 const CAP := [Vector2i(4,4), Vector2i(27,4), Vector2i(27,19), Vector2i(4,19)]
@@ -12,6 +14,16 @@ const BUILD := {
  "wall":[10,20,0,130], "hangar":[65,45,10,110]
 }
 const TROOP := {"armor":[35,20,5,85,2.1,14,1.9], "air":[55,20,25,53,4.0,12,2.7]}
+var map_id := "classic"
+var width := W
+var height := H
+var sites: Array = SITES.duplicate()
+var city_names: Array = CITIES.duplicate()
+var capitals: Array = CAP.duplicate()
+var active_factions: Array = [0,1,2,3]
+var victory_target := 3
+var roads: Array = [[0,4],[1,5],[2,6],[3,7],[4,8],[5,11],[6,9],[7,10]]
+var initial_owners: Array = [0,1,2,3,0,1,2,3,-1,-1,-1,-1]
 var terrain := PackedByteArray()
 var astar := AStarGrid2D.new()
 var s: Dictionary
@@ -20,59 +32,105 @@ var rng := RandomNumberGenerator.new()
 var bot_clock := 0.0
 
 func _init() -> void:
- terrain.resize(W * H)
- astar.region = Rect2i(0,0,W,H)
+ configure_map("classic")
+
+func configure_map(id: String) -> bool:
+ if id != "classic" and id not in MAP_IDS:
+  return false
+ map_id = id
+ if id == "classic":
+  width = W
+  height = H
+  sites = SITES.duplicate()
+  city_names = CITIES.duplicate()
+  capitals = CAP.duplicate()
+  active_factions = [0,1,2,3]
+  initial_owners = [0,1,2,3,0,1,2,3,-1,-1,-1,-1]
+  roads = [[0,4],[1,5],[2,6],[3,7],[4,8],[5,11],[6,9],[7,10]]
+  victory_target = 3
+ else:
+  var metadata: Dictionary = MapData.DUEL if id == "duel" else MapData.TEAMS
+  width = metadata.dimensions.x
+  height = metadata.dimensions.y
+  sites = metadata.sites.duplicate()
+  city_names = metadata.labels.duplicate()
+  active_factions = [0,1] if id == "duel" else [0,1,2,3]
+  capitals = sites.slice(0,active_factions.size())
+  initial_owners = metadata.starts.duplicate()
+  roads = metadata.roads.duplicate()
+  victory_target = 2 if id == "duel" else 3
+ terrain.resize(width * height)
+ astar.region = Rect2i(0,0,width,height)
  astar.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
  astar.update()
- for y in range(H):
-  for x in range(W):
+ for y in range(height):
+  for x in range(width):
    var p := Vector2i(x,y)
-   var dx := x - (15 + int(2.0 * sin(y * 0.34)))
-   var t := 0
-   if x > 0 and x < W - 1 and (y < 3 or y > 20) and absi(dx) < 3:
-    t = 2
-   elif absi(dx) < 2 and y > 3 and y < 20 and y not in [5,6,11,12,17,18]:
-    t = 2
-   elif ((x * 37 + y * 61 + x * y * 17) % 29) < 5:
-    t = 1
-   if p in SITES or p in CAP:
+   var t := MapData.terrain_at(id,p) if id != "classic" else _classic_tile(p)
+   if p in sites:
     t = 0
    terrain[idx(p)] = t
    astar.set_point_solid(p, t == 2)
+ return true
+
+func _classic_tile(p: Vector2i) -> int:
+ var x := p.x
+ var y := p.y
+ var dx := x - (15 + int(2.0 * sin(y * 0.34)))
+ if x > 0 and x < W-1 and (y < 3 or y > 20) and absi(dx) < 3:
+  return 2
+ if absi(dx) < 2 and y > 3 and y < 20 and y not in [5,6,11,12,17,18]:
+  return 2
+ return 1 if ((x * 37 + y * 61 + x * y * 17) % 29) < 5 else 0
+
+func team_for(f: int) -> int:
+ if f not in active_factions:
+  return -1
+ if map_id == "teams":
+  return 0 if f == 0 or f == 3 else 1
+ return f
+
+func allied(first: int, second: int) -> bool:
+ var team := team_for(first)
+ return team >= 0 and team == team_for(second)
 
 func idx(p: Vector2i) -> int:
- return p.y * W + p.x
+ return p.y * width + p.x
 
 func inside(p: Vector2i) -> bool:
- return p.x >= 0 and p.x < W and p.y >= 0 and p.y < H
+ return p.x >= 0 and p.x < width and p.y >= 0 and p.y < height
 
 func start() -> Dictionary:
  rng.seed = 3077
  next_id = 1
  bot_clock = 0.0
  var owner := PackedInt32Array()
- owner.resize(W * H)
+ owner.resize(width * height)
  owner.fill(-1)
- var budget: Array = []
- s = {"owner":owner,"sites":[],"build":[],"units":[],"budget":budget,"fx":[],"time":0.0,"winner":-1,"hold":0.0,"leader":-1,"pulse":[0.0,0.0,0.0,0.0]}
- for i in range(4):
-  budget.append([105.0,75.0,50.0])
+ var budget: Array = [[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0]]
+ s = {"map_id":map_id,"owner":owner,"sites":[],"build":[],"units":[],"budget":budget,"fx":[],"time":0.0,"winner":-1,"winner_team":-1,"hold":0.0,"leader":-1,"leader_team":-1,"pulse":[0.0,0.0,0.0,0.0]}
+ for i: int in active_factions:
+  budget[i] = [105.0,75.0,50.0]
+  var home: Vector2i = capitals[i]
   for yy in range(-2,3):
    for xx in range(-3,4):
-    var at: Vector2i = CAP[i] + Vector2i(xx,yy)
+    var at := home + Vector2i(xx,yy)
     if inside(at) and terrain[idx(at)] != 2:
      owner[idx(at)] = i
+  var towards := -1 if map_id == "teams" and home.y > height/2.0 else 1
   for k in range(3):
-   spawn(i,"armor",Vector2(CAP[i] + Vector2i(k-1,1)) + Vector2(0.5,0.5))
+   spawn(i,"armor",Vector2(home+Vector2i(k-1,towards))+Vector2(0.5,0.5))
  s.owner = owner
- for i in range(SITES.size()):
-  var f := i if i < 4 else (-1 if i >= 8 else i-4)
-  var p: Vector2i = SITES[i]
-  s.sites.append({"p":p,"f":f,"claim":-1,"prog":0.0})
+ for i in range(sites.size()):
+  var f: int = initial_owners[i]
+  var p: Vector2i = sites[i]
+  s.sites.append({"p":p,"f":f,"claim":-1,"claim_team":-1,"prog":0.0,"is_capital":i<capitals.size()})
   s.owner[idx(p)] = f
  return s
 
 func spawn(f: int, kind: String, p: Vector2) -> void:
+ if f not in active_factions:
+  return
  s.units.append({"id":next_id,"f":f,"kind":kind,"p":p,"hp":TROOP[kind][3],"path":[],"cool":0.0})
  next_id += 1
 
@@ -103,7 +161,7 @@ func route(u: Dictionary, p: Vector2i) -> void:
   u.path.pop_front()
 
 func command(f: int, action: String, where: Vector2i, choice: String, ids: Array) -> bool:
- if f < 0 or f > 3 or not inside(where) or s.winner >= 0:
+ if f not in active_factions or not inside(where) or s.winner >= 0:
   return false
  match action:
   "order":
@@ -116,7 +174,7 @@ func command(f: int, action: String, where: Vector2i, choice: String, ids: Array
      any = true
    return any
   "build":
-   if not BUILD.has(choice) or terrain[idx(where)] == 2 or s.owner[idx(where)] != f or where in SITES or not build_at(where).is_empty() or s.build.size() >= 160:
+   if not BUILD.has(choice) or terrain[idx(where)] == 2 or s.owner[idx(where)] != f or where in sites or not build_at(where).is_empty() or s.build.size() >= 160:
     return false
    if not pay(f, BUILD[choice]):
     return false
@@ -143,10 +201,10 @@ func command(f: int, action: String, where: Vector2i, choice: String, ids: Array
    s.pulse[f] = 100.0
    var point := Vector2(where)+Vector2(0.5,0.5)
    for u in s.units:
-    if u.p.distance_to(point) < 2.45:
+    if u.p.distance_to(point) < 2.45 and (map_id == "classic" or not allied(f,u.f)):
      u.hp -= 65
    for b in s.build:
-    if (Vector2(b.p)+Vector2(0.5,0.5)).distance_to(point) < 2.45:
+    if (Vector2(b.p)+Vector2(0.5,0.5)).distance_to(point) < 2.45 and (map_id == "classic" or not allied(f,b.f)):
      b.hp -= 85
    s.fx.append({"a":point,"b":point,"life":1.5,"f":f,"kind":"pulse"})
    return true
@@ -156,12 +214,12 @@ func tick(dt: float, bots: Array) -> void:
  if s.winner >= 0:
   return
  s.time += dt
- for f in range(4):
+ for f: int in active_factions:
   s.pulse[f] = maxf(0.0,s.pulse[f]-dt)
   earn(f,0.9*dt,0.35*dt,0.25*dt)
  for site in s.sites:
   if site.f >= 0:
-   earn(site.f,dt*(1.9 if site.p in CAP else 0.9),dt*0.25,dt*0.15)
+   earn(site.f,dt*(1.9 if site.is_capital else 0.9),dt*0.25,dt*0.15)
  for b in s.build:
   b.ready = minf(1.0,b.ready+dt/4.0)
   if b.ready < 1.0 or s.owner[idx(b.p)] != b.f:
@@ -179,7 +237,7 @@ func tick(dt: float, bots: Array) -> void:
   var impact := Vector2.ZERO
   var dist: float = spec[6]
   for e in s.units:
-   if e.f == u.f or e.hp <= 0:
+   if allied(e.f,u.f) or e.hp <= 0:
     continue
    var d: float = u.p.distance_to(e.p)
    if d < dist:
@@ -187,7 +245,7 @@ func tick(dt: float, bots: Array) -> void:
     impact = e.p
     dist = d
   for b in s.build:
-   if b.f == u.f or b.hp <= 0:
+   if allied(b.f,u.f) or b.hp <= 0:
     continue
    var bp := Vector2(b.p)+Vector2(0.5,0.5)
    var d: float = u.p.distance_to(bp)
@@ -203,7 +261,7 @@ func tick(dt: float, bots: Array) -> void:
    var p: Vector2i = u.path[0]
    var center := Vector2(p) + Vector2(0.5,0.5)
    var wall := build_at(p)
-   if u.kind == "air" or wall.is_empty() or wall.kind != "wall" or wall.f == u.f:
+   if u.kind == "air" or wall.is_empty() or wall.kind != "wall" or allied(wall.f,u.f):
     u.p = u.p.move_toward(center, spec[4]*dt)
     if u.p.distance_to(center) < 0.02:
      u.path.pop_front()
@@ -226,7 +284,8 @@ func tick(dt: float, bots: Array) -> void:
  if bot_clock >= 2.4:
   bot_clock = 0.0
   for f in bots:
-   bot(f)
+   if f in active_factions:
+    bot(f)
 
 func earn(f: int, a: float, b: float, c: float) -> void:
  var bank: Array = s.budget[f]
@@ -234,9 +293,28 @@ func earn(f: int, a: float, b: float, c: float) -> void:
  bank[1] = minf(999,bank[1]+b)
  bank[2] = minf(999,bank[2]+c)
 
+func _sole_team(mask: int) -> int:
+ if mask == 0:
+  return -1
+ if map_id == "teams":
+  if mask & 0b1001 and mask & 0b0110:
+   return -1
+  return 0 if mask & 0b1001 else 1
+ if mask & (mask-1):
+  return -1
+ return [1,2,4,8].find(mask)
+
+func _faction_at(mask: int, previous: int) -> int:
+ if previous >= 0 and mask & (1 << previous):
+  return previous
+ for f: int in active_factions:
+  if mask & (1 << f):
+   return f
+ return -1
+
 func influence(dt: float) -> void:
  var control := PackedInt32Array()
- control.resize(W*H)
+ control.resize(width*height)
  for u in s.units:
   if u.kind != "armor":
    continue
@@ -248,42 +326,52 @@ func influence(dt: float) -> void:
     var p := at+Vector2i(dx,dy)
     if inside(p) and terrain[idx(p)] != 2:
      control[idx(p)] |= 1 << u.f
- for i in range(4):
-  for j in range(control.size()):
-   if control[j] == (1 << i):
-    s.owner[j] = i
+ for j in range(control.size()):
+  var mask: int = control[j]
+  if mask == 0:
+   continue
+  var team := _sole_team(mask)
+  var land_owner: int = s.owner[j]
+  if team >= 0 and (land_owner < 0 or team_for(land_owner) != team):
+   s.owner[j] = _faction_at(mask,land_owner)
  var counts := [0,0,0,0]
  for site in s.sites:
   var p: Vector2i = site.p
-  var lead := -1
-  for f in range(4):
-   if control[idx(p)] == (1 << f):
-    lead = f
-  if lead < 0 or lead == site.f:
+  var mask: int = control[idx(p)]
+  var team := _sole_team(mask)
+  var occupier_team := team_for(site.f)
+  if team < 0 or team == occupier_team:
    site.prog = maxf(0.0,site.prog-dt)
   else:
-   if site.claim != lead:
-    site.claim = lead
+   if site.claim_team != team:
+    site.claim_team = team
     site.prog = 0.0
+   var lead := _faction_at(mask,site.claim)
+   site.claim = lead
    site.prog += dt
-   if site.prog >= (5.0 if p in CAP else 2.5):
+   if site.prog >= (5.0 if site.is_capital else 2.5):
     site.f = lead
+    occupier_team = team
     site.prog = 0.0
     var at := Vector2(p)+Vector2(0.5,0.5)
     s.fx.append({"a":at,"b":at,"life":0.9,"f":lead,"kind":"capture"})
   s.owner[idx(p)] = site.f
-  if p in CAP and site.f >= 0:
-   counts[site.f] += 1
- var leader: int = counts.find(3)
- if 4 in counts:
-  leader = counts.find(4)
- if leader != s.leader or leader < 0:
+  if site.is_capital and occupier_team >= 0:
+   counts[occupier_team] += 1
+ var leader_team := -1
+ for team in range(counts.size()):
+  if counts[team] >= victory_target:
+   leader_team = team
+   break
+ if leader_team != s.leader_team or leader_team < 0:
   s.hold = 0.0
- s.leader = leader
- if leader >= 0:
+ s.leader_team = leader_team
+ s.leader = leader_team
+ if leader_team >= 0:
   s.hold += dt
   if s.hold >= 45:
-   s.winner = leader
+   s.winner_team = leader_team
+   s.winner = leader_team
 
 func bot(f: int) -> void:
  var mine: Array = s.units.filter(func(u): return u.f == f)
@@ -291,7 +379,7 @@ func bot(f: int) -> void:
  if owned.is_empty():
   return
  var home: Vector2i = owned[0].p
- if mine.size() < 5:
+ if mine.size() < (6 if map_id == "duel" else 5):
   command(f,"train",home,"armor",[])
  if rng.randf() < 0.48:
   var p := home + Vector2i(rng.randi_range(-2,2),rng.randi_range(-2,2))
@@ -303,12 +391,12 @@ func bot(f: int) -> void:
  var best := INF
  var goal := home
  for c in s.sites:
-  if c.f == f:
+  if allied(c.f,f):
    continue
   var weight: float = Vector2(home).distance_to(Vector2(c.p))
   if c.f == -1:
    weight -= 4.0
-  elif s.time > 90 and c.p in CAP:
+  elif s.time > 65 and c.is_capital:
    weight -= 5.0
   if weight < best:
    best = weight

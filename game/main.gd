@@ -2,9 +2,11 @@ extends Node2D
 
 const Sim = preload("res://game/sim.gd")
 const Atlas = preload("res://game/atlas.gd")
+const MenuMusic = preload("res://game/menu_music.gd")
+const CombatAudio = preload("res://game/combat_audio.gd")
 const PORT := 26431
-const PROTO := 2
-const BUILD_VERSION := "0.2.1"
+const PROTO := 3
+const BUILD_VERSION := "0.3.0-dev"
 const JOIN_DEADLINE := 10.0
 const CHUNK := 960
 const MAX_STATE := 160000
@@ -55,6 +57,14 @@ var touch_pan := false
 var box_mode := false
 var touch_owner := -1
 var join_elapsed := 0.0
+var map_choice: OptionButton
+var ui_font: Font
+var ui_bold: Font
+var menu_music: AudioStreamPlayer
+var combat_audio: Node
+var touch_cursor := Vector2(-1,-1)
+var dragging_camera := false
+const MAP_NAMES := ["1×1    •    Узкий рубеж","2×2    •    Двойной фронт"]
 const DISPLAY_SIZES := [Vector2i(1280,720),Vector2i(1440,900),Vector2i(1600,900),Vector2i(1920,1080),Vector2i(2560,1440)]
 var settings: PanelContainer
 var mode_select: OptionButton
@@ -78,6 +88,11 @@ func _ready() -> void:
  multiplayer.connected_to_server.connect(on_connected)
  multiplayer.connection_failed.connect(func(): fail("Не удалось подключиться. Проверьте адрес хоста и UDP 26431."))
  multiplayer.server_disconnected.connect(func(): fail("Хост завершил матч или отключился."))
+ prepare_fonts()
+ menu_music = MenuMusic.new()
+ add_child(menu_music)
+ combat_audio = CombatAudio.new()
+ add_child(combat_audio)
  atlas = Atlas.new()
  atlas.game = self
  add_child(atlas)
@@ -87,10 +102,21 @@ func _ready() -> void:
   if arg.begins_with("--smoke="):
    test_mode = arg.trim_prefix("--smoke=")
  if test_mode in ["host","mobilehost"]:
+  map_choice.select(1)
   make_host(false)
  elif test_mode.begins_with("client") or test_mode in ["late","mobileguest"]:
   ip_edit.text = "127.0.0.1"
   join_game()
+ else:
+  menu_music.set_menu_active(true)
+
+func prepare_fonts() -> void:
+ var path := "res://game/assets/fonts/IBMPlexSans.ttf"
+ ui_font = load(path) if ResourceLoader.exists(path) else ThemeDB.fallback_font
+ var heavy := FontVariation.new()
+ heavy.base_font = ui_font
+ heavy.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"):700}
+ ui_bold = heavy
 
 func _notification(what: int) -> void:
  if what == NOTIFICATION_WM_GO_BACK_REQUEST and is_instance_valid(menu):
@@ -102,7 +128,7 @@ func _notification(what: int) -> void:
 func make_menu() -> void:
  var layer := CanvasLayer.new()
  add_child(layer)
- menu = make_modal(layer,Vector2(650,430))
+ menu = make_modal(layer,Vector2(690,500))
  var col := VBoxContainer.new()
  col.add_theme_constant_override("separation",10)
  menu.add_child(col)
@@ -116,6 +142,18 @@ func make_menu() -> void:
  headline.add_theme_font_size_override("font_size",43 if not mobile else 39)
  headline.modulate = Color("#edf7ff")
  col.add_child(headline)
+ headline.add_theme_font_override("font",ui_bold)
+ var logo_path := "res://game/assets/ui/imperium-logo.png"
+ if ResourceLoader.exists(logo_path):
+  var logo := TextureRect.new()
+  logo.texture = load(logo_path)
+  logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+  logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+  logo.custom_minimum_size = Vector2(0,148 if mobile else 166)
+  logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+  logo.tooltip_text = "The Dante’s Imperium"
+  headline.hide()
+  col.add_child(logo)
  var tagline := Label.new()
  tagline.text = "УДЕРЖИ РУБЕЖ. СДВИНЬ ГРАНИЦУ."
  tagline.modulate = Color("#a3bbcf")
@@ -123,6 +161,11 @@ func make_menu() -> void:
  col.add_child(tagline)
  col.add_child(HSeparator.new())
  var row := make_row(col)
+ setting_label(row,"Карта матча")
+ map_choice = OptionButton.new()
+ add_option(row,map_choice,MAP_NAMES)
+ map_choice.select(1)
+ row = make_row(col)
  solo_btn = button(row,"Сыграть с ботами",func(): make_host(true))
  host_btn = button(row,"Создать LAN",func(): make_host(false))
  solo_btn.add_theme_stylebox_override("normal", button_style(Color("#16455e"),Color("#3a8daf")))
@@ -179,6 +222,9 @@ func make_modal(layer: CanvasLayer, extent: Vector2) -> PanelContainer:
  skin.content_margin_top = 21
  skin.content_margin_bottom = 15
  panel.add_theme_stylebox_override("panel",skin)
+ var theme := Theme.new()
+ theme.default_font = ui_font
+ panel.theme = theme
  return panel
 
 func make_row(col: VBoxContainer) -> HBoxContainer:
@@ -200,6 +246,7 @@ func button_style(fill: Color, outline: Color) -> StyleBoxFlat:
 func button(row: Container, label: String, fn: Callable) -> Button:
  var b := Button.new()
  b.text = label
+ b.add_theme_font_override("font",ui_bold)
  b.custom_minimum_size = Vector2(100,55 if mobile else 42)
  b.add_theme_font_size_override("font_size",19 if mobile else 16)
  b.add_theme_stylebox_override("normal",button_style(Color("#152b40"),Color("#385d77")))
@@ -341,18 +388,19 @@ func refresh_menu() -> void:
  if not is_instance_valid(roster):
   return
  var lines := PackedStringArray()
- for i in range(4):
+ for i in sim.active_factions:
   var entry := "Бот"
   for peer in seats:
    if seats[peer] == i:
     entry = "Вы" if i == slot else "Игрок"
-  lines.append("%s  •  %s" % [Sim.NAMES[i],entry])
+  lines.append("%s: %s (%s)" % [Sim.NAMES[i],entry,"А" if sim.team_for(i)==0 else "Б"])
  roster.visible = host or joining or slot >= 0
  roster.text = "      ".join(lines) if not running else "\n".join(lines)
  status.text = note
  resume_btn.visible = running
  launch_btn.visible = host and not offline
  reset_btn.visible = host or joining or slot >= 0
+ map_choice.disabled = host or joining or slot >= 0
  host_btn.disabled = host or joining
  solo_btn.disabled = host or joining
  join_btn.disabled = host or joining
@@ -363,17 +411,28 @@ func refresh_menu() -> void:
 
 func local_ip() -> String:
  var addresses := PackedStringArray()
- for address in IP.get_local_addresses():
-  if address.is_valid_ip_address() and "." in address and not address.begins_with("127.") and not address.begins_with("169.254."):
-   addresses.append(address)
+ for iface in IP.get_local_interfaces():
+  var name := str(iface.get("name","")).to_lower()
+  if name.begins_with("utun") or name.begins_with("tun") or name.begins_with("tap") or name.begins_with("wg") or name.begins_with("lo") or name.begins_with("awdl") or name.begins_with("llw"):
+   continue
+  for address in iface.get("addresses",[]):
+   if address.is_valid_ip_address() and "." in address and not address.begins_with("127.") and not address.begins_with("169.254.") and address not in addresses:
+    if name.begins_with("en") or name.begins_with("wl"):
+     addresses.insert(0,address)
+    else:
+     addresses.append(address)
  return ", ".join(addresses) if addresses.size() else "адрес в настройках Wi-Fi"
 
 func make_host(solo: bool) -> void:
  if host or joining:
   return
+ var choice := clampi(map_choice.selected,0,Sim.MAP_IDS.size()-1)
+ if not sim.configure_map(Sim.MAP_IDS[choice]):
+  fail("Не удалось открыть выбранную карту.")
+  return
  if not solo:
   var link := ENetMultiplayerPeer.new()
-  var err := link.create_server(PORT,3)
+  var err := link.create_server(PORT,sim.active_factions.size()-1)
   if err != OK:
    fail("Не удалось открыть UDP %s: %s" % [PORT,error_string(err)])
    return
@@ -382,7 +441,7 @@ func make_host(solo: bool) -> void:
  offline = solo
  slot = 0
  seats = {1:0}
- note = "Хост: %s   •   UDP %d. Свободные места займут боты." % [local_ip(),PORT]
+ note = "Wi-Fi IP: %s   •   UDP %d. Пустые места займут боты." % [local_ip(),PORT]
  refresh_menu()
  if solo:
   begin()
@@ -423,6 +482,7 @@ func fail(reason: String) -> void:
  view.clear()
  action = ""
  note = reason
+ menu_music.set_menu_active(true)
  settings.hide()
  menu.show()
  animate_modal(menu)
@@ -455,8 +515,9 @@ func hello(version: int) -> void:
  if version != PROTO:
   rejected.rpc_id(peer,"Версии прототипа не совпадают.")
   return
- for index in range(1,4):
-  if index not in seats.values():
+ var seat_order: Array = [3,1,2] if sim.map_id == "teams" else sim.active_factions
+ for index in seat_order:
+  if index != 0 and index not in seats.values():
    seats[peer] = index
    break
  if not seats.has(peer):
@@ -481,11 +542,15 @@ func publish_lobby() -> void:
  if host and not offline:
   for peer in seats:
    if can_send(peer):
-    lobby_packet.rpc_id(peer,seats[peer],seats)
+    lobby_packet.rpc_id(peer,seats[peer],seats,sim.map_id)
  refresh_menu()
 
 @rpc("authority","call_remote","reliable",0)
-func lobby_packet(my_slot: int, all_seats: Dictionary) -> void:
+func lobby_packet(my_slot: int, all_seats: Dictionary, id: String) -> void:
+ if sim.map_id != id and not sim.configure_map(id):
+  fail("Версия карты не совпадает.")
+  return
+ map_choice.select(Sim.MAP_IDS.find(id))
  slot = my_slot
  seats = all_seats
  joining = false
@@ -496,9 +561,7 @@ func begin() -> void:
  if not host or running:
   return
  view = sim.start()
- note = ""
- running = true
- menu.hide()
+ enter_match()
  if not offline:
   for peer in seats:
    if can_send(peer):
@@ -508,12 +571,23 @@ func begin() -> void:
 func start_packet(stamp: int, state: Dictionary) -> void:
  if slot < 0:
   return
+ var id: String = state.get("map_id","")
+ if sim.map_id != id and not sim.configure_map(id):
+  fail("Не удалось открыть карту хоста.")
+  return
  if stamp >= last_seq:
   last_seq = stamp
   view = state
+ enter_match()
+
+func enter_match() -> void:
+ if not running:
+  atlas.reset_camera()
  running = true
  note = ""
  menu.hide()
+ settings.hide()
+ menu_music.set_menu_active(false)
 
 @rpc("authority","call_remote","unreliable",1)
 func snapshot(stamp: int, size: int, total: int, index: int, part: PackedByteArray) -> void:
@@ -582,13 +656,13 @@ func _process(dt: float) -> void:
  if joining:
   join_elapsed += dt
   if join_elapsed > JOIN_DEADLINE:
-   fail("Хост не ответил. Проверьте IP, общую Wi-Fi сеть и UDP 26431.")
+   fail("Хост не ответил. Проверьте Wi-Fi IP и разрешение локальной сети в VPN.")
  if running and host:
   sim_acc = minf(sim_acc+dt,0.5)
   while sim_acc >= FIXED:
    sim_acc -= FIXED
    var bots: Array = []
-   for i in range(4):
+   for i in sim.active_factions:
     if i not in seats.values():
      bots.append(i)
    sim.tick(FIXED,bots)
@@ -597,6 +671,10 @@ func _process(dt: float) -> void:
     broadcast_state()
  if not test_mode.is_empty():
   smoke(dt)
+ if running:
+  combat_audio.update_match(view,true,atlas.camera_cell())
+ else:
+  combat_audio.update_match({},false,Vector2.ZERO)
  atlas.queue_redraw()
 
 func select_rect(a: Vector2, b: Vector2) -> void:
@@ -607,14 +685,14 @@ func select_rect(a: Vector2, b: Vector2) -> void:
   for u in view.units:
    if u.f != slot:
     continue
-   var d: float = atlas.world(u.p).distance_to(b)
+   var d: float = atlas.unit_point(u).distance_to(b)
    if d < nearest:
     nearest = d
     selected = [u.id]
  else:
   var rectangle := Rect2(a,b-a).abs()
   for u in view.units:
-   if u.f == slot and rectangle.has_point(atlas.world(u.p)):
+   if u.f == slot and rectangle.has_point(atlas.unit_point(u)):
     selected.append(u.id)
 
 func select_all() -> void:
@@ -648,38 +726,85 @@ func _unhandled_input(e: InputEvent) -> void:
   elif not menu.visible:
    if e.keycode == KEY_SPACE:
     select_all()
+   elif e.keycode in [KEY_COMMA,KEY_PERIOD]:
+    atlas.rotate_map(-1 if e.keycode == KEY_COMMA else 1)
    elif e.keycode in HOT:
     choose(HOT.find(e.keycode))
   return
- if menu.visible or not e is InputEventMouseButton or (mobile and e.device == InputEvent.DEVICE_ID_EMULATION):
+ if menu.visible or (mobile and e.device == InputEvent.DEVICE_ID_EMULATION):
+  return
+ if e is InputEventMouseMotion:
+  if dragging_camera:
+   atlas.pan(e.relative)
+  return
+ if not e is InputEventMouseButton:
   return
  var m: Vector2 = e.position
  var p: Vector2i = atlas.cell(m)
+ if e.button_index == MOUSE_BUTTON_MIDDLE:
+  dragging_camera = e.pressed and atlas.map_accept(m)
+  return
+ if e.pressed and atlas.map_accept(m) and e.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+  atlas.change_zoom(1.16 if e.button_index == MOUSE_BUTTON_WHEEL_UP else 0.86,m)
+  return
  if e.button_index == MOUSE_BUTTON_LEFT:
   if e.pressed:
-   var picked: int = atlas.button_at(m)
-   if picked >= 0:
-    choose(picked)
-   elif atlas.board.has_point(m) and sim.inside(p):
+   if ui_press(m):
+    return
+   if atlas.map_accept(m) and sim.inside(p):
     if action != "":
-     var verb := "build"
-     if action in ["armor","air"]:
-      verb = "train"
-     elif action == "pulse":
-      verb = "pulse"
-     order(verb,p,action,[])
-     action = ""
+     place_action(p)
     else:
      drag_from = m
   elif drag_from.x >= 0:
-   select_rect(drag_from,m)
+   var target := Vector2(m.x,minf(m.y,atlas.hud.position.y-1))
+   select_rect(drag_from,target)
    drag_from = Vector2(-1,-1)
- elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and atlas.board.has_point(m) and sim.inside(p):
+ elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and atlas.map_accept(m) and sim.inside(p):
   if action != "":
    action = ""
    note = ""
   elif not selected.is_empty():
    order("order",p,"",selected)
+
+func ui_press(m: Vector2) -> bool:
+ var picked: int = atlas.button_at(m)
+ if picked >= 0:
+  choose(picked)
+  return true
+ var tool: int = atlas.touch_tool(m)
+ if tool >= 0:
+  match tool:
+   0: select_all()
+   1:
+    box_mode = not box_mode
+    action = ""
+    if not mobile:
+     note = "Зажмите ЛКМ и обведите отряды."
+    else:
+     note = "Обведите рамкой свои отряды."
+   2: atlas.change_zoom(1.33,atlas.play_frame.get_center())
+   3: atlas.change_zoom(0.75,atlas.play_frame.get_center())
+   4:
+    action = ""
+    toggle_pause()
+  return true
+ if atlas.mini_at(m):
+  atlas.jump_minimap(m)
+  return true
+ return false
+
+func place_action(p: Vector2i) -> void:
+ if not atlas.placement_valid(p,action):
+  note = "Нельзя применить здесь: выберите подходящую клетку и проверьте ресурсы."
+  return
+ var verb := "build"
+ if action in ["armor","air"]:
+  verb = "train"
+ elif action == "pulse":
+  verb = "pulse"
+ order(verb,p,action,[])
+ action = ""
 
 func toggle_pause() -> void:
  if not running:
@@ -698,6 +823,8 @@ func reset_touch() -> void:
  fingers.clear()
  touch_owner = -1
  touch_pan = false
+ touch_cursor = Vector2(-1,-1)
+ dragging_camera = false
  box_mode = false
  drag_from = Vector2(-1,-1)
 
@@ -706,13 +833,7 @@ func tap_map(m: Vector2) -> void:
  if not sim.inside(p):
   return
  if action != "":
-  var verb := "build"
-  if action in ["armor","air"]:
-   verb = "train"
-  elif action == "pulse":
-   verb = "pulse"
-  order(verb,p,action,[])
-  action = ""
+  place_action(p)
   return
  var previous := selected.duplicate()
  select_rect(m,m)
@@ -727,26 +848,11 @@ func touch(e: InputEvent) -> void:
  var id: int = e.index
  if e is InputEventScreenTouch:
   if e.pressed:
-   var picked: int = atlas.button_at(m)
-   if picked >= 0 and fingers.is_empty():
-    choose(picked)
+   if fingers.is_empty() and ui_press(m):
     return
-   var tool: int = atlas.touch_tool(m)
-   if tool >= 0 and fingers.is_empty():
-    match tool:
-     0: select_all()
-     1:
-      box_mode = not box_mode
-      action = ""
-      note = "Проведи рамкой по своим отрядам." if box_mode else ""
-     2: atlas.change_zoom(1.33,atlas.board.get_center())
-     3: atlas.change_zoom(0.75,atlas.board.get_center())
-     4:
-      action = ""
-      toggle_pause()
+   if not atlas.map_accept(m) and fingers.is_empty():
     return
-   if not atlas.board.has_point(m) and fingers.is_empty():
-    return
+   touch_cursor = m
    fingers[id] = m
    if fingers.size() == 1:
     touch_owner = id
@@ -766,7 +872,7 @@ func touch(e: InputEvent) -> void:
    return
   if not tracked or id != touch_owner:
    return
-  if not touch_pan and atlas.board.has_point(m):
+  if not touch_pan and atlas.map_accept(m):
    if box_mode and drag_from.x >= 0.0:
     select_rect(drag_from,m)
     box_mode = false
@@ -780,6 +886,7 @@ func touch(e: InputEvent) -> void:
   return
  var from: Vector2 = fingers[id]
  fingers[id] = m
+ touch_cursor = m
  if fingers.size() == 2:
   var other: Vector2 = fingers[fingers.keys()[1] if fingers.keys()[0] == id else fingers.keys()[0]]
   var old_distance := from.distance_to(other)
@@ -828,7 +935,7 @@ func smoke(dt: float) -> void:
  else:
   if running and not test_actions:
    test_actions = true
-   var p: Vector2i = Sim.CAP[slot] + Vector2i(-1,0)
+   var p: Vector2i = sim.capitals[slot] + Vector2i(-1,0)
    order("build",p,"market",[])
   if running and not test_reported and view.time > 3.2 and last_seq > 15:
    if view.build.any(func(b): return b.f == slot and b.kind == "market"):
