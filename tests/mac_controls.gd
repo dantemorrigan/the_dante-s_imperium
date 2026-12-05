@@ -16,7 +16,7 @@ func run() -> void:
  check(OS.get_name() == "macOS" and ProjectSettings.get_setting_with_override("display/window/size/mode") == 3,"Mac project starts fullscreen")
  check(root.mode == Window.MODE_FULLSCREEN and not g.embedded_run(),"game uses separate native macOS fullscreen window")
  g.make_host(true)
- for tick in range(10):
+ while g.loading:
   await process_frame
  var a = g.atlas
  var cursor: Vector2 = a.play_frame.get_center()
@@ -28,9 +28,9 @@ func run() -> void:
  var pan := InputEventPanGesture.new()
  pan.position = cursor
  pan.delta = Vector2(0.9,-0.5)
- var before: Vector2 = a.map_shift
+ var before: Vector2 = a.field3d._focus
  g._unhandled_input(pan)
- check(not a.map_shift.is_equal_approx(before),"two-finger pan shifts camera")
+ check(not a.field3d._focus.is_equal_approx(before),"two-finger pan shifts camera")
  var yaw: float = a.field3d.yaw
  pan.alt_pressed = true
  g._unhandled_input(pan)
@@ -40,6 +40,7 @@ func run() -> void:
  g._unhandled_input(pan)
  check(is_equal_approx(a.field3d.yaw,yaw),"gestures over HUD do not affect map")
  a.reset_camera()
+ a.focus_start(g.slot)
  g.select_all()
  var p: Vector2i = g.sim.capitals[0]+Vector2i(2,2)
  var click := InputEventMouseButton.new()
@@ -48,7 +49,7 @@ func run() -> void:
  click.pressed = true
  click.ctrl_pressed = true
  g._unhandled_input(click)
- check(g.view.units.any(func(u): return u.f == 0 and not u.path.is_empty()),"Ctrl-click issues an order")
+ check(g.sim.s.units.any(func(u): return u.f == 0 and not u.path.is_empty()),"Ctrl-click issues an order")
  g.window_mode = 0
  g.apply_display()
  for tick in range(36):

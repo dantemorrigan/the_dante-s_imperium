@@ -9,6 +9,9 @@ var _entries: Dictionary = {}
 var _marker_colors: Array[StandardMaterial3D] = []
 var _ring: TorusMesh
 var _mat_cache: Dictionary = {}
+var _selected: Dictionary = {}
+var _selection_ring: TorusMesh
+var _selection_mat: StandardMaterial3D
 
 func _ready() -> void:
  for key in ["armor","air","helicopter","capital","factory","hangar"]:
@@ -20,10 +23,38 @@ func _ready() -> void:
  _ring.outer_radius = 0.445
  _ring.rings = 24
  _ring.ring_segments = 8
+ _selection_ring = TorusMesh.new()
+ _selection_ring.inner_radius = 0.465
+ _selection_ring.outer_radius = 0.505
+ _selection_ring.rings = 32
+ _selection_ring.ring_segments = 6
+ _selection_mat = _material(Color("#f7f5d0"))
+ _selection_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
  for c in TEAM+[Color("#9eb4bf")]:
   var m: StandardMaterial3D = _material(c)
   m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
   _marker_colors.append(m)
+
+func set_selected(ids: Array) -> void:
+ var next: Dictionary = {}
+ for id in ids:
+  next[int(id)] = true
+ if next == _selected:
+  return
+ _selected = next
+ for name in _entries:
+  var entry: Node3D = _entries[name]
+  if entry.has_meta("unit_id"):
+   _update_selection(entry,int(entry.get_meta("unit_id")))
+
+func visual_position(id: int, fallback: Vector2) -> Vector3:
+ var entry: Node3D = _entries.get("u%s" % id)
+ return entry.position if is_instance_valid(entry) else Vector3(fallback.x,0.0,fallback.y)
+
+func _update_selection(node: Node3D, id: int) -> void:
+ var marker := node.get_node_or_null("Selected") as MeshInstance3D
+ if marker != null:
+  marker.visible = _selected.has(id)
 
 func sync(state: Dictionary, sim, dt: float) -> void:
  if not is_inside_tree() or _marker_colors.is_empty():
@@ -35,6 +66,9 @@ func sync(state: Dictionary, sim, dt: float) -> void:
   var kind: String = str(u.kind)
   var pos := Vector3(p.x,1.08 if kind in ["air","helicopter"] else 0.0,p.y)
   var node: Node3D = _spawn(id,kind,pos,true)
+  if not node.has_meta("unit_id"):
+   node.set_meta("unit_id",int(u.id))
+   _update_selection(node,int(u.id))
   var previous: Vector3 = node.position
   var delta: Vector3 = pos-previous
   var k: float = minf(1.0,dt*13.0)
@@ -62,6 +96,33 @@ func sync(state: Dictionary, sim, dt: float) -> void:
   model.scale = Vector3(1.0,clampf(float(b.ready),0.25,1.0),1.0)
   _set_marker(node,int(b.f))
   keep[id] = true
+ var resources = state.get("resource_sites",[])
+ if resources is Dictionary:
+  var converted: Array = []
+  for key in resources:
+   var entry = resources[key]
+   if entry is Dictionary:
+    var values: Dictionary = entry.duplicate()
+    if not values.has("p") and (key is Vector2 or key is Vector2i):
+     values["p"] = key
+    converted.append(values)
+   elif key is Vector2i or key is Vector2:
+    converted.append({"p":key,"kind":str(entry)})
+  resources = converted
+ if resources is Array:
+  for item in resources:
+   var data: Dictionary = item if item is Dictionary else {"p":item}
+   var at = data.get("p",data.get("pos",data.get("position")))
+   if not (at is Vector2 or at is Vector2i):
+    continue
+   var p := Vector2(at)+Vector2(0.5,0.5)
+   var type: String = str(data.get("kind",data.get("type","supply")))
+   var id := "r%0.2f:%0.2f" % [p.x,p.y]
+   var resource := _spawn(id,"resource_"+type,Vector3(p.x,0.05,p.y),false)
+   var decoration := resource.get_node_or_null("Team") as MeshInstance3D
+   if decoration != null:
+    decoration.visible = false
+   keep[id] = true
  for id in _entries.keys():
   if not keep.has(id):
    var node: Node3D = _entries[id]
@@ -100,14 +161,29 @@ func _spawn(id: String, kind: String, pos: Vector3, moving: bool) -> Node3D:
  marker.name = "Team"
  marker.mesh = _ring
  marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
- marker.position.y = -1.02 if kind in ["air","helicopter"] else 0.05
+ marker.position.y = -0.98 if kind in ["air","helicopter"] else 0.10
+ if kind in ["infantry","grenadier"]:
+  marker.scale *= 0.83
  if not moving:
   marker.scale *= 1.18
  node.add_child(marker)
+ if moving:
+  var selected := MeshInstance3D.new()
+  selected.name = "Selected"
+  selected.mesh = _selection_ring
+  selected.material_override = _selection_mat
+  selected.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+  selected.position.y = marker.position.y+0.006
+  selected.scale = marker.scale
+  selected.visible = false
+  node.add_child(selected)
  _entries[id] = node
  return node
 
 func _set_marker(node: Node3D, team: int) -> void:
+ if node.get_meta("team",-2)==team:
+  return
+ node.set_meta("team",team)
  var marker := node.get_node("Team") as MeshInstance3D
  marker.material_override = _marker_colors[team if team>=0 and team<4 else 4]
 
@@ -149,7 +225,27 @@ func _box(parent: Node3D, size: Vector3, at: Vector3, color: Color) -> void:
  parent.add_child(mesh)
 
 func _placeholder(model: Node3D, kind: String) -> void:
+ if kind.begins_with("resource_"):
+  _resource_prop(model,kind.trim_prefix("resource_"))
+  return
  match kind:
+  "infantry","grenadier":
+   _toy_squad(model,kind=="grenadier")
+  "aa","mg":
+   _box(model,Vector3(.66,.09,.63),Vector3(0,.045,0),Color("#394349"))
+   _box(model,Vector3(.52,.20,.49),Vector3(0,.19,0),Color("#6e7c7d"))
+   if kind=="aa":
+    var body := Node3D.new()
+    body.rotation_degrees.z = 24
+    body.position = Vector3(0,.34,0)
+    model.add_child(body)
+    _box(body,Vector3(.39,.21,.33),Vector3(0,0,0),Color("#879ba0"))
+    _box(body,Vector3(.29,.11,.14),Vector3(.26,.02,0),Color("#5c717d"))
+    _box(model,Vector3(.09,.37,.09),Vector3(-.25,.25,0),Color("#c6ae65"))
+   else:
+    _box(model,Vector3(.43,.11,.08),Vector3(.16,.33,0),Color("#31393d"))
+    _box(model,Vector3(.19,.21,.48),Vector3(-.21,.32,0),Color("#838674"))
+    _box(model,Vector3(.11,.23,.09),Vector3(.14,.28,-.20),Color("#c6ae65"))
   "wall":
    _box(model,Vector3(0.92,0.24,0.24),Vector3(0,0.12,0),Color("#42515c"))
    for x in [-0.31,0.0,0.31]:
@@ -164,3 +260,41 @@ func _placeholder(model: Node3D, kind: String) -> void:
    _box(model,Vector3(0.51,0.12,0.018),Vector3(0,0.19,-0.305),Color("#70cfd6"))
   _:
    _box(model,Vector3(0.59,0.33,0.50),Vector3(0,0.165,0),Color("#4f788a"))
+
+func _toy_squad(model: Node3D, heavy: bool) -> void:
+ var cloth := Color("#555d48") if not heavy else Color("#646473")
+ var hat := Color("#7d865d") if not heavy else Color("#9b7551")
+ for side in [-1,1]:
+  var at := Vector3(-0.02*float(side),0,0.15*float(side))
+  _box(model,Vector3(.12,.22,.11),at+Vector3(-.025,.11,-.041),Color("#364145"))
+  _box(model,Vector3(.12,.22,.11),at+Vector3(.025,.11,.041),Color("#364145"))
+  _box(model,Vector3(.19,.21,.16),at+Vector3(0,.31,0),cloth)
+  _box(model,Vector3(.145,.14,.15),at+Vector3(.02,.47,0),Color("#b09a79"))
+  _box(model,Vector3(.17,.085,.18),at+Vector3(.01,.535,0),hat)
+  _box(model,Vector3(.10,.12,.19),at+Vector3(-.11,.34,0),Color("#455963"))
+  _box(model,Vector3(.24,.062,.057),at+Vector3(.18,.32,0),Color("#303e44") if not heavy else Color("#817362"))
+
+func _resource_prop(model: Node3D, kind: String) -> void:
+ _box(model,Vector3(.85,.10,.80),Vector3(0,.05,0),Color("#564f42"))
+ if kind in ["oil","fuel","rig"]:
+  for p in [Vector3(-.14,.20,-.13),Vector3(.17,.20,.10),Vector3(-.09,.20,.19)]:
+   var drum := CylinderMesh.new()
+   drum.top_radius = .105
+   drum.bottom_radius = .105
+   drum.height = .28
+   drum.radial_segments = 8
+   var item := MeshInstance3D.new()
+   item.mesh = drum
+   item.position = p
+   var c := Color("#364956")
+   if not _mat_cache.has(c):
+    _mat_cache[c] = _material(c)
+   item.material_override = _mat_cache[c]
+   model.add_child(item)
+   _box(model,Vector3(.24,.05,.024),p+Vector3(0,.10,.105),Color("#c99455"))
+ else:
+  _box(model,Vector3(.36,.22,.28),Vector3(-.17,.20,-.16),Color("#aa935e"))
+  _box(model,Vector3(.30,.30,.34),Vector3(.16,.24,.14),Color("#a07c4b"))
+  _box(model,Vector3(.30,.23,.23),Vector3(-.16,.19,.15),Color("#c5ac72"))
+  for p in [Vector3(-.16,.225,.275),Vector3(.16,.285,.32),Vector3(-.17,.25,-.01)]:
+   _box(model,Vector3(.205,.042,.016),p,Color("#dce6cd"))

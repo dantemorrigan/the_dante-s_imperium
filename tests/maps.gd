@@ -16,7 +16,7 @@ func reachable(sim, start: Vector2i) -> bool:
 func _run() -> void:
  var sim := Sim.new()
  check(sim.configure_map("duel"),"duel map ID accepted")
- check(sim.width == 26 and sim.height == 18 and sim.victory_target == 2,"compact 26x18 arena and correct win condition")
+ check(sim.width == 40 and sim.height == 28 and sim.victory_target == 2,"compact 40x28 arena and correct win condition")
  var s: Dictionary = sim.start()
  check(s.map_id == "duel" and s.units.size() == 6 and sim.active_factions == [0,1],"1v1 starts only two factions")
  check(not s.owner.has(2) and not s.owner.has(3) and s.budget[2] == [0.0,0.0,0.0],"inactive factions own no territory and earn no income")
@@ -32,11 +32,12 @@ func _run() -> void:
  check(s.winner_team == 0,"duel can be won by holding both capitals")
  check(not sim.configure_map("invalid") and sim.map_id == "duel","invalid map ID cannot change current map")
  check(sim.configure_map("teams"),"teams map ID accepted")
- check(sim.width == 42 and sim.height == 28 and sim.victory_target == 3,"2v2 has larger map and three-capital win condition")
+ check(sim.width == 62 and sim.height == 42 and sim.victory_target == 3,"2v2 has larger 62x42 map and three-capital win condition")
  check(sim.allied(0,3) and sim.allied(1,2) and not sim.allied(0,1),"side assignments are co-located")
  s = sim.start()
  check(s.map_id == "teams" and s.units.size() == 12 and s.sites.size() == 18,"four teams-mode seats spawn on larger distinct terrain")
  check(sim.capitals.all(func(p): return reachable(sim,p)),"all four capitals can reach every city")
+ s.time = 26.0
  var site: Dictionary = s.sites[8]
  var center := Vector2(site.p) + Vector2(0.5,0.5)
  s.units.clear()
@@ -52,7 +53,7 @@ func _run() -> void:
  check(site.prog < before,"opposing side contests capture")
  s.units.pop_back()
  s.units.remove_at(0)
- for i in range(13):
+ for i in range(28):
   sim.tick(0.1,[])
  check(site.f == 3,"allied handover preserves capture progress")
  var allied_hp: int = s.units[0].hp

@@ -27,20 +27,21 @@ func run() -> void:
  await frame_image("res://build/Imperium-Menu"+suffix+".png")
  g.map_choice.select(1)
  g.make_host(true)
- for tick in range(4):
+ while g.loading:
   await process_frame
  var a = g.atlas
  check(g.running and g.sim.map_id == "teams" and g.sim.active_factions.size() == 4,"2v2 starts from lobby")
  check(a.board.size == root.get_visible_rect().size and a.hud.position.y > a.board.size.y*0.63,"full-screen map behind lower HUD")
- check(a.command_area.size.x > 500 and a.button_rect(7).end.x < a.preview_area.position.x,"8 cards before preview on screen")
+ check(a.command_area.size.x > 500 and a.button_rect(9).end.x < a.preview_area.position.x,"visible construction cards before preview")
  check(not a.map_accept(a.mini_rect().get_center()) and not a.map_accept(a.top_bar.get_center()),"HUD does not send map commands")
  check(a.field3d.active and a.field3d.stage.find_children("*","MeshInstance3D",true,false).size() > 0,"real 3D scene is active")
  check(a.cell(a.world(Vector2(g.sim.capitals[0])+Vector2.ONE*0.5)) == g.sim.capitals[0],"3D screen ray maps to the city tile")
  check(a.unit_art.size() == 3 and a.models.size() == 3,"six model previews load")
- var zoom: float = a.zoom
- a.jump_minimap(a.mini_rect().position+a.mini_rect().size*0.28)
- check(a.zoom > zoom,"radar click moves the camera")
+ var focus: Vector2 = a.camera_cell()
+ a.jump_minimap(a.mini_rect().position+a.mini_rect().size*0.43)
+ check(a.camera_cell().distance_to(focus) > 5.0,"radar click moves the camera")
  a.reset_camera()
+ a.focus_start(g.slot)
  var base: Vector2i = g.sim.capitals[0]
  var spot := base+Vector2i(-1,0)
  g.choose(1)

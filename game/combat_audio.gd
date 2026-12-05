@@ -102,7 +102,7 @@ func update_match(view: Dictionary, active: bool, viewport_center: Vector2) -> v
   var a: Vector2 = fx.a
   var b: Vector2 = fx.b
   var kind: String = fx.kind
-  if kind not in ["armor","air","boom","pulse","capture"]:
+  if kind not in ["armor","air","infantry","grenadier","aa","mg","boom","pulse","capture"]:
    continue
   # The host decrements life by its fixed step. The inferred expiry tick stays
   # the same even if snapshots arrive late or the same event renders many times.
@@ -131,7 +131,7 @@ func update_match(view: Dictionary, active: bool, viewport_center: Vector2) -> v
     if blast_budget > 0 and _voice(BLASTS[selector%2],(-12.0 if kind=="pulse" else -14.0)-spatial,3,1.0):
      blast_budget -= 1
      scene_budget -= 1
-   "armor","air":
+   "armor","air","infantry","grenadier","aa","mg":
     if _voice(SHOTS[selector],-17.5-spatial,2,1.19 if kind=="air" else 1.0):
      scene_budget -= 1
      if scene_budget > 0 and distance < 10.0 and _voice(HITS[(selector+1)%3],-22.0-spatial,1,1.0):

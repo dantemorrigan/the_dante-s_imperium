@@ -26,9 +26,12 @@ func run() -> void:
  await process_frame
  g.mobile = true
  g.make_host(true)
+ while g.loading:
+  await process_frame
  g.atlas.layout()
  var atlas = g.atlas
- var p: Vector2i = g.Sim.CAP[0]+Vector2i(-1,0)
+ var home: Vector2i = g.sim.capitals[0]
+ var p: Vector2i = home+Vector2i(-1,0)
  var at: Vector2 = atlas.world(Vector2(p)+Vector2.ONE*0.5)
  tap(g,atlas.button_rect(0).get_center())
  assert_that(g.action == "market","touch selects building")
@@ -36,11 +39,11 @@ func run() -> void:
  assert_that(g.sim.s.build.size() == 1,"tap places building in verified game state")
  tap(g,atlas.tool_rect(0).get_center())
  assert_that(g.selected.size() == 3,"one button selects the whole army")
- tap(g,atlas.world(Vector2(8.5,6.5)))
+ tap(g,atlas.world(Vector2(home+Vector2i(3,3))+Vector2.ONE*0.5))
  assert_that(not g.sim.s.units[0].path.is_empty(),"tap issues movement")
  tap(g,atlas.tool_rect(2).get_center())
  assert_that(atlas.zoom > 1.0,"plus button zooms")
- var center: Vector2 = atlas.board.get_center()
+ var center: Vector2 = atlas.play_frame.get_center()
  var before: float = atlas.zoom
  g.touch(event(center-Vector2(45,0),true,1))
  g.touch(event(center+Vector2(45,0),true,2))
@@ -55,4 +58,7 @@ func run() -> void:
  assert_that(g.menu.visible,"menu touch opens pause overlay")
  g.toggle_pause()
  assert_that(not g.menu.visible,"resume closes overlay")
+ g.queue_free()
+ for tick in range(10):
+  await process_frame
  quit(0 if errors == 0 else 1)

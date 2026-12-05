@@ -8,6 +8,8 @@ const PANEL := Color("#0c1723")
 const EDGE := Color("#284052")
 var game
 var field3d
+var fog3d
+var mini_vis := PackedByteArray()
 var board := Rect2()
 var hud := Rect2()
 var play_frame := Rect2()
@@ -25,8 +27,8 @@ var mini_texture: ImageTexture
 var mini_owners := PackedInt32Array()
 var mini_map_id := ""
 const EFFECT := Color("#e6bc76")
-const CARD_NAMES := ["Торговля","Завод","Топливный","Стена","Аэродром","Броня","Авиация","Импульс"]
-const DESCS := ["Доход кредитов","Производство сплава","Производство топлива","Защита рубежа","База для авиации","Захватывает клетки","Поддержка с воздуха","Удар по области"]
+const CARD_NAMES := ["Торговля","Завод","Топливный","Стена","Аэродром","Броня","Авиация","Импульс","ПВО","Пулемёт","Пехота","Гранатомёт"]
+const DESCS := ["Доход кредитов","Производство сплава","Производство топлива","Защита рубежа","База для авиации","Захватывает клетки","Поддержка с воздуха","Удар по области","Защита от авиации","Защита от наземных отрядов","Разведка и захват","Против брони и зданий"]
 var tile := 25.0
 var font: Font
 var positions: Dictionary = {}
@@ -63,6 +65,9 @@ func _ready() -> void:
  field3d = Battlefield.new()
  add_child(field3d)
  field3d.setup(self)
+ if ResourceLoader.exists("res://game/fog_3d.gd"):
+  fog3d = load("res://game/fog_3d.gd").new()
+  field3d.stage.add_child(fog3d)
  clip = Control.new()
  clip.clip_contents = true
  clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -134,30 +139,41 @@ func rotate_map_smooth(angle: float) -> void:
   update_camera()
 
 func pan(by: Vector2) -> void:
- map_shift += by
- limit_pan()
+ if field3d.active:
+  field3d.pan_screen(by)
+ else:
+  map_shift += by
+  limit_pan()
  update_camera()
 
 func reset_camera() -> void:
  zoom = 1.0
  map_shift = Vector2.ZERO
- if is_instance_valid(field3d):
-  field3d.yaw = 0.0
+ if is_instance_valid(field3d) and field3d.has_method("reset_camera"):
+  field3d.reset_camera()
  layout()
 
-func change_zoom(factor: float, focus: Vector2) -> void:
- var real_pos: Vector2 = field3d.ground(focus) if field3d.active else Vector2.ZERO
- var pos := (focus-origin)/step_size
- zoom = clampf(zoom*factor,1.0,2.85)
- step_size = base_step*zoom
- tile = minf(step_size.x,step_size.y)
- var center := play_frame.get_center()-Vector2(game.sim.width,game.sim.height)*step_size/2.0
- if not field3d.active:
-  map_shift = focus-pos*step_size-center
- limit_pan()
+func focus_start(slot: int) -> void:
+ var caps: Array = game.sim.capitals
+ if slot < 0 or slot >= caps.size():
+  return
+ var base := Vector2(caps[slot])+Vector2.ONE*0.5
+ if field3d.has_method("focus_world"):
+  field3d.focus_world(base,true)
  update_camera()
+
+func change_zoom(factor: float, focus: Vector2) -> void:
+ var pos := (focus-origin)/step_size
+ zoom = clampf(zoom*factor,0.72,2.85)
  if field3d.active:
-  pan(focus-field3d.project(real_pos))
+  field3d.zoom_about(zoom,focus)
+ else:
+  step_size = base_step*maxf(zoom,1)
+  tile = minf(step_size.x,step_size.y)
+  var center := play_frame.get_center()-Vector2(game.sim.width,game.sim.height)*step_size/2.0
+  map_shift = focus-pos*step_size-center
+  limit_pan()
+ update_camera()
 
 func world(p: Vector2) -> Vector2:
  if field3d.active:
@@ -166,7 +182,7 @@ func world(p: Vector2) -> Vector2:
 
 func unit_point(u: Dictionary) -> Vector2:
  if field3d.active:
-  return field3d.project(u.p,1.10 if u.kind == "air" else 0.18)
+  return field3d.project_visual(field3d.pieces.visual_position(int(u.id),Vector2(u.p))+Vector3.UP*0.18)
  return world(u.p)
 
 func cell(p: Vector2) -> Vector2i:
@@ -193,13 +209,13 @@ func jump_minimap(p: Vector2) -> void:
   return
  var r := mini_rect()
  var sector := (p-r.position)/r.size*Vector2(game.sim.width,game.sim.height)
- if zoom <= 1.01:
-  change_zoom(1.48,play_frame.get_center())
- var desired := (Vector2(game.sim.width,game.sim.height)/2.0-sector)*step_size
  if field3d.active:
-  pan(play_frame.get_center()-field3d.project(sector))
+  field3d.focus_world(sector,true)
+  update_camera()
  else:
-  map_shift = desired
+  if zoom <= 1.01:
+   change_zoom(1.48,play_frame.get_center())
+  map_shift = (Vector2(game.sim.width,game.sim.height)/2.0-sector)*step_size
   limit_pan()
 
 func faction(i: int) -> Color:
@@ -219,7 +235,13 @@ func _draw() -> void:
  field3d.set_active(game.running)
  layout()
  if game.running:
+  if field3d.active:
+   field3d.pieces.set_selected(game.selected)
   field3d.sync(game.view,game.sim,get_process_delta_time())
+  if is_instance_valid(fog3d):
+   fog3d.sync(game.view,game.sim)
+ elif is_instance_valid(fog3d):
+  fog3d.sync({},game.sim)
  map_canvas.queue_redraw()
  var v := get_viewport_rect().size
  paint.draw_rect(Rect2(Vector2.ZERO,v),Color("#07101b"))
@@ -231,7 +253,7 @@ func _draw() -> void:
  hud_canvas.queue_redraw()
 
 func draw_interface() -> void:
- if not game.running:
+ if not game.running or game.loading:
   return
  paint = hud_canvas
  draw_top()
@@ -248,6 +270,8 @@ func draw_map_inside() -> void:
  paint = map_canvas
  if not game.running:
   background()
+  return
+ if game.loading:
   return
  if field3d.active:
   world_overlay()
@@ -294,9 +318,9 @@ func background() -> void:
    var c := Color("#11243a").lightened(float((x*13+y*31)%12)*0.004)
    if t == 2:
     c = Color("#0d1d30")
-   var f := (0 if x < 16 else 1)+(0 if y < 12 else 2)
+   var f: int = (0 if x < game.sim.width/2.0 else 1)+(0 if y < game.sim.height/2.0 else 2)
    var band := float((x*23+y*13)%7)*0.019
-   if x < 9 or x > 23:
+   if x < game.sim.width*0.28 or x > game.sim.width*0.72:
     c = c.lerp(shades[f],0.2+band)
    paint.draw_rect(b,c)
    if game.quality > 0 and (x+y)%11 == 0:
@@ -411,20 +435,15 @@ func map_layer() -> void:
 func world_overlay() -> void:
  var s: Dictionary = game.view
  for u in s.units:
-  var h := 1.10 if u.kind == "air" else 0.12
-  if u.id in game.selected:
-   var center: Vector2 = field3d.project(u.p,h)
-   paint.draw_circle(center,14,Color(0.25,0.72,0.97,0.25))
-   paint.draw_arc(center,17,0,TAU,24,Color("#abdfff"),1.7,true)
   if u.hp < Sim.TROOP[u.kind][3]:
-   var at: Vector2 = field3d.project(u.p,h+0.65)
+   var at: Vector2 = field3d.project_visual(field3d.pieces.visual_position(int(u.id),Vector2(u.p))+Vector3.UP*0.55)
    paint.draw_rect(Rect2(at+Vector2(-13,-12),Vector2(26,3)),Color("#111b24"))
    paint.draw_rect(Rect2(at+Vector2(-13,-12),Vector2(26*u.hp/Sim.TROOP[u.kind][3],3)),faction(u.f))
  for fx in s.fx:
   var a: Vector2 = field3d.project(fx.a,0.42 if fx.kind != "air" else 1.5)
   var b: Vector2 = field3d.project(fx.b,0.35)
   var life: float = fx.life
-  if fx.kind in ["armor","air"]:
+  if fx.kind in ["armor","air","aa","mg","infantry","grenadier"]:
    paint.draw_line(a,b,Color(1.0,0.78,0.43,clampf(life*3,0,1)),2.1,true)
    paint.draw_circle(b,3+life*11,Color(1.0,0.62,0.26,clampf(life*3,0,1)))
   else:
@@ -446,11 +465,14 @@ func world_overlay() -> void:
   var rgb := faction(city.f)
   var base: Vector2 = field3d.project(p)
   if city.prog > 0.0:
-   paint.draw_arc(base,19.5,-PI/2,-PI/2+TAU*(city.prog/(5.0 if cap else 2.5)),24,faction(city.claim),3,true)
+   paint.draw_arc(base,19.5,-PI/2,-PI/2+TAU*(city.prog/float(city.get("capture_seconds",5.0 if cap else 2.5))),24,faction(city.claim),3,true)
   var at: Vector2 = field3d.project(p,1.53 if cap else 0.87)
   if not map_accept(at):
    continue
-  var city_name: String = game.sim.city_names[i]
+  if visibility_at(city.p) == 0:
+   continue
+  var capital_slot: int = game.sim.capitals.find(city.p)
+  var city_name: String = game.capital_name(capital_slot) if cap and capital_slot >= 0 else game.sim.city_names[i]
   var sz := 18 if cap else 14
   var width := strong_font.get_string_size(city_name,HORIZONTAL_ALIGNMENT_LEFT,-1,sz).x
   var plaque := Rect2(at+Vector2(-width/2-9,-14),Vector2(width+18,sz+7))
@@ -458,6 +480,34 @@ func world_overlay() -> void:
   if cap:
    paint.draw_rect(Rect2(plaque.position,Vector2(3,plaque.size.y)),rgb)
   letter(plaque.position+Vector2(9,sz),city_name,sz,INK,true)
+
+ for node in s.get("resource_sites",[]):
+  if visibility_at(node.p) == 0:
+   continue
+  var at: Vector2 = field3d.project(Vector2(node.p)+Vector2.ONE*0.5,0.8)
+  if not map_accept(at):
+   continue
+  var color := resource_color(node.kind)
+  var label: String = resource_name(node.kind)
+  var remaining := ceili(float(node.get("unlock_at",0))-s.time)
+  if remaining > 0:
+   label += "  %d с" % remaining
+  var width := strong_font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,15).x
+  var tab := Rect2(at+Vector2(-width/2-9,-16),Vector2(width+18,24))
+  plate(tab,Color(0.055,0.085,0.105,0.94),color)
+  letter(tab.position+Vector2(9,17),label,15,color,true)
+
+func visibility_at(p: Vector2i) -> int:
+ if not game.sim.inside(p):
+  return 0
+ var mask: PackedByteArray = game.view.get("visibility",PackedByteArray())
+ return 2 if mask.is_empty() else mask[game.sim.idx(p)]
+
+func resource_color(kind: String) -> Color:
+ return Color("#e8bf70") if kind == "credits" else (Color("#96d2ed") if kind == "alloy" else Color("#81df9d"))
+
+func resource_name(kind: String) -> String:
+ return "Кредиты" if kind == "credits" else ("Сплав" if kind == "alloy" else "Топливо")
 
 func poly(points: Array, col: Color) -> void:
  paint.draw_colored_polygon(PackedVector2Array(points),col)
@@ -553,13 +603,26 @@ func plate(r: Rect2, fill: Color, rim: Color = EDGE) -> void:
  paint.draw_line(r.position+Vector2(1,1),Vector2(r.end.x-1,r.position.y+1),Color(rim.lightened(0.23),0.66),1.0)
  paint.draw_line(Vector2(r.position.x,r.end.y-1),r.end-Vector2.ONE,Color("#070e16"),2.0)
 
+func group_rect(i: int) -> Rect2:
+ return Rect2(Vector2(command_area.position.x+i*110,hud.position.y+7),Vector2(104,38))
+
+func group_at(p: Vector2) -> int:
+ for i in range(2):
+  if group_rect(i).has_point(p):
+   return i
+ return -1
+
 func button_rect(i: int) -> Rect2:
+ var group: Array = game.HUD_GROUPS[game.hud_group]
+ var position: int = group.find(i)
+ if position < 0:
+  return Rect2()
  var gap := 5.0
- var span := (command_area.size.x-gap*7.0)/8.0
- return Rect2(command_area.position+Vector2(i*(span+gap),0),Vector2(span,command_area.size.y))
+ var span := (command_area.size.x-gap*(group.size()-1))/group.size()
+ return Rect2(command_area.position+Vector2(position*(span+gap),0),Vector2(span,command_area.size.y))
 
 func button_at(p: Vector2) -> int:
- for i in range(8):
+ for i in game.HUD_GROUPS[game.hud_group]:
   if button_rect(i).has_point(p):
    return i
  return -1
@@ -588,16 +651,16 @@ func placement_valid(p: Vector2i, kind: String) -> bool:
  if kind == "pulse":
   return game.view.pulse[game.slot] <= 0.0
  var slot: int = game.slot
- if kind == "armor":
+ if kind in ["armor","infantry","grenadier"]:
   return game.view.sites.any(func(c): return c.p == p and c.f == slot)
  if kind == "air":
   return game.view.owner[game.sim.idx(p)] == slot and game.view.build.any(func(b):
    return b.p == p and b.kind == "hangar" and b.f == slot and b.ready >= 1.0)
- return game.view.owner[game.sim.idx(p)] == slot and game.sim.terrain[game.sim.idx(p)] != 2 and p not in game.sim.sites and not game.view.build.any(func(b): return b.p == p)
+ return game.view.owner[game.sim.idx(p)] == slot and game.sim.terrain[game.sim.idx(p)] != 2 and p not in game.sim.sites and not game.view.get("resource_sites",[]).any(func(n): return n.p == p) and not game.view.build.any(func(b): return b.p == p)
 
 func team_label(f: int) -> String:
  if game.sim.map_id == "classic":
-  return Sim.NAMES[f]
+  return game.faction_name(f)
  var team: int = game.sim.team_for(f)
  return "КОМАНДА "+("АЛЬФА" if team == 0 else "БРАВО")
 
@@ -611,7 +674,7 @@ func draw_top() -> void:
  paint.draw_rect(Rect2(left.position,Vector2(4,left.size.y)),faction(f))
  var mins := int(s.time/60)
  var sec := int(s.time)%60
- letter(left.position+Vector2(14,22),Sim.NAMES[f].to_upper(),22,INK,true)
+ letter(left.position+Vector2(14,22),game.faction_name(f).to_upper(),22,INK,true)
  letter(left.position+Vector2(15,42),"%02d:%02d    /    %s" % [mins,sec,"СОЛО" if game.offline else "LAN"],15,DIM)
  var cx := left.end.x+10.0
  var bank: Array = s.budget[f]
@@ -622,6 +685,12 @@ func draw_top() -> void:
   plate(pill,Color("#111d29"),rail)
   letter(pill.position+Vector2(10,18),labels[i],13,DIM,true)
   letter(pill.position+Vector2(10,44),str(int(bank[i])),25,colors[i],true)
+  var count := 0
+  for node in s.get("resource_sites",[]):
+   if node.f == f and node.kind == ["credits","alloy","fuel"][i]:
+    count += 1
+  if count > 0:
+   letter(pill.position+Vector2(77,42),"+%d" % count,16,colors[i],true)
  var goal := Rect2(Vector2(r.end.x-314,r.position.y),Vector2(314,r.size.y))
  plate(goal,Color("#152431"),rail)
  letter(goal.position+Vector2(12,21),"%d СТОЛИЦЫ  /  45 СЕК." % game.sim.victory_target,17,EFFECT,true)
@@ -635,10 +704,12 @@ func draw_top() -> void:
 
 func refresh_minimap() -> void:
  var owners: PackedInt32Array = game.view.owner
- if mini_texture != null and mini_map_id == game.sim.map_id and mini_owners == owners:
+ var mask: PackedByteArray = game.view.get("visibility",PackedByteArray())
+ if mini_texture != null and mini_map_id == game.sim.map_id and mini_owners == owners and mini_vis == mask:
   return
  mini_map_id = game.sim.map_id
  mini_owners = owners.duplicate()
+ mini_vis = mask.duplicate()
  var w: int = game.sim.width
  var h: int = game.sim.height
  var rgb := PackedByteArray()
@@ -647,6 +718,8 @@ func refresh_minimap() -> void:
   var side := owners[i]
   var land: Color = Color("#152f42") if game.sim.terrain[i] == 2 else Color("#30443e")
   var c := land.lerp(faction(side),0.63) if side >= 0 else land
+  if not mask.is_empty():
+   c = c.darkened(0.78 if mask[i] == 0 else (0.50 if mask[i] == 1 else 0.0))
   rgb[i*3] = int(c.r*255)
   rgb[i*3+1] = int(c.g*255)
   rgb[i*3+2] = int(c.b*255)
@@ -664,9 +737,19 @@ func draw_minimap() -> void:
  paint.draw_texture_rect(mini_texture,r,false)
  var size := Vector2(game.sim.width,game.sim.height)
  for c in game.view.sites:
+  if visibility_at(c.p) == 0:
+   continue
   var at := r.position+(Vector2(c.p)+Vector2(0.5,0.5))/size*r.size
   paint.draw_circle(at,3.8 if c.get("is_capital",false) else 2.4,Color("#0a1219"))
   paint.draw_circle(at,2.5 if c.get("is_capital",false) else 1.4,faction(c.f).lightened(0.55))
+ for node in game.view.get("resource_sites",[]):
+  if visibility_at(node.p) == 0:
+   continue
+  var at := r.position+(Vector2(node.p)+Vector2.ONE*0.5)/size*r.size
+  paint.draw_rect(Rect2(at-Vector2(2.4,2.4),Vector2(4.8,4.8)),resource_color(node.kind))
+ for u in game.view.units:
+  var at := r.position+Vector2(u.p)/size*r.size
+  paint.draw_circle(at,1.3,faction(u.f).lightened(0.30))
  if field3d.active:
   var cam_poly := PackedVector2Array()
   for p in [play_frame.position,Vector2(play_frame.end.x,play_frame.position.y),play_frame.end,Vector2(play_frame.position.x,play_frame.end.y),play_frame.position]:
@@ -682,12 +765,18 @@ func draw_dock() -> void:
  plate(hud,Color("#14212d"),Color("#4b6574"))
  paint.draw_rect(Rect2(hud.position,Vector2(hud.size.x,3)),Color("#79929d"))
  paint.draw_line(hud.position+Vector2(12,45),Vector2(hud.end.x-12,hud.position.y+45),Color("#455867"),1)
- letter(hud.position+Vector2(14,32),"РАДАР",17,Color("#a1c9de"),true)
+ letter(hud.position+Vector2(14,32),"МИНИ-КАРТА",17,Color("#a1c9de"),true)
+ for j in range(2):
+  var tab := group_rect(j)
+  var is_active: bool = j == game.hud_group
+  plate(tab,Color("#305165") if is_active else Color("#1b2c39"),Color("#779caf") if is_active else Color("#435b69"))
+  letter(tab.position+Vector2(12,25),"СТРОЙКА" if j == 0 else "АРМИЯ",16,INK,true)
  var hint: String = game.note
  if hint.is_empty():
-  hint = "2 пальца: камера   •   щипок: масштаб   •   ⌥ + свайп: поворот" if game.mac_trackpad and not game.mobile else "КОМАНДНЫЙ ЦЕНТР   /   ИНСТРУМЕНТЫ ПОЛЯ"
- var status_color := EFFECT if hint.begins_with("Приказ") or hint.begins_with("Нельзя") else INK
- letter(Vector2(command_area.position.x,hud.position.y+31),hint,17,status_color,true,tools_area.position.x-command_area.position.x-9)
+  hint = "Край экрана: камера"
+ var status_color := EFFECT if hint.begins_with("Приказ") or hint.begins_with("Нельзя") else DIM
+ var sx := group_rect(1).end.x+10.0
+ letter(Vector2(sx,hud.position.y+31),hint,15,status_color,true,maxf(0,tools_area.position.x-sx-8.0))
  for i in range(TOOLS.size()):
   var r := tool_rect(i)
   plate(r,Color("#274559") if (i == 1 and game.box_mode) else Color("#203244"),Color("#4f7183"))
@@ -695,7 +784,7 @@ func draw_dock() -> void:
   var w := strong_font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,17).x
   letter(r.position+Vector2((r.size.x-w)/2,25),label,17,INK,true)
  draw_minimap()
- for i in range(8):
+ for i in game.HUD_GROUPS[game.hud_group]:
   draw_command(i)
  draw_preview()
 
@@ -703,6 +792,21 @@ func art_icon(kind: String, p: Vector2, dim: float, col: Color) -> void:
  if kind in models or kind in unit_art:
   var art: Texture2D = models.get(kind,unit_art.get(kind))
   paint.draw_texture_rect(art,Rect2(p-Vector2.ONE*dim/2,Vector2.ONE*dim),false,Color.WHITE.lerp(col,0.16))
+ elif kind in ["aa","mg","infantry","grenadier"]:
+  if kind in ["infantry","grenadier"]:
+   for j in range(3):
+    var at := p+Vector2(j-1,0)*dim*0.2
+    paint.draw_circle(at-Vector2(0,dim*0.16),dim*0.052,col.lightened(0.55))
+    paint.draw_rect(Rect2(at+Vector2(-0.049,-0.09)*dim,Vector2(0.098,0.21)*dim),col.lightened(0.28))
+   if kind == "grenadier":
+    paint.draw_line(p+Vector2(-.18,.05)*dim,p+Vector2(.23,-.19)*dim,Color("#e9bf7e"),3,true)
+  else:
+   var base := Rect2(p+Vector2(-0.24,-0.04)*dim,Vector2(0.48,0.27)*dim)
+   plate(base,Color("#344757"),col)
+   paint.draw_circle(p,dim*0.095,col.lightened(0.24))
+   paint.draw_line(p,p+Vector2(0.26,-0.23)*dim,col.lightened(0.49),4.3,true)
+   if kind == "aa":
+    paint.draw_line(p+Vector2(-0.08,-0.07)*dim,p+Vector2(0.18,-0.30)*dim,col.lightened(0.33),4,true)
  elif kind == "pulse":
   paint.draw_circle(p,dim*.23,Color(0.25,0.64,0.83,0.2))
   for j in range(3):

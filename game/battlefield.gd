@@ -2,7 +2,10 @@ extends Node
 
 const TerrainPath := "res://game/terrain_3d.gd"
 const UnitsPath := "res://game/world_units_3d.gd"
-const PITCH := deg_to_rad(42)
+const PITCH := deg_to_rad(37.0)
+const LENS := 44.0
+const BASE_DISTANCE := 17.0
+const SMOOTHNESS := 15.0
 var viewport: SubViewport
 var surface: TextureRect
 var camera: Camera3D
@@ -12,6 +15,16 @@ var stage: Node3D
 var size_on_screen := Vector2(1440,900)
 var active := false
 var yaw := 0.0
+var _focus := Vector2.INF
+var _shown_focus := Vector2.INF
+var _shown_yaw := 0.0
+var _shown_zoom := 1.0
+var _wanted_zoom := 1.0
+var _usable := Rect2()
+var _extent := Vector2.ZERO
+var _last_frame := -1
+var _smooth_anchor := Vector2.INF
+var _smooth_pointer := Vector2.ZERO
 
 func setup(parent: Node2D) -> void:
  viewport = SubViewport.new()
@@ -24,7 +37,8 @@ func setup(parent: Node2D) -> void:
  stage = Node3D.new()
  viewport.add_child(stage)
  camera = Camera3D.new()
- camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+ camera.projection = Camera3D.PROJECTION_PERSPECTIVE
+ camera.fov = LENS
  camera.keep_aspect = Camera3D.KEEP_HEIGHT
  camera.near = 0.15
  camera.far = 220.0
@@ -74,31 +88,111 @@ func set_active(on: bool) -> void:
  viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if active else SubViewport.UPDATE_DISABLED
 
 func rotate_by(delta: float) -> void:
+ _smooth_anchor = Vector2.INF
  yaw = wrapf(yaw+delta,-PI,PI)
 
-func frame_camera(sim, screen_size: Vector2, usable: Rect2, zoom: float, shift: Vector2) -> void:
+func reset_camera() -> void:
+ _focus = Vector2.INF
+ _shown_focus = Vector2.INF
+ _smooth_anchor = Vector2.INF
+ _shown_yaw = 0.0
+ yaw = 0.0
+ _wanted_zoom = 1.0
+ _shown_zoom = 1.0
+
+func focus_world(p: Vector2, snap := false) -> void:
+ if not p.is_finite():
+  return
+ _smooth_anchor = Vector2.INF
+ _focus = _bounded(p)
+ if snap:
+  _shown_focus = _focus
+  _shown_yaw = yaw
+  _shown_zoom = _wanted_zoom
+  if active and _usable.has_area():
+   _place(_shown_focus,_shown_yaw,_shown_zoom)
+
+func pan_screen(by: Vector2) -> void:
+ if not active or not _usable.has_area() or by.is_zero_approx():
+  return
+ _smooth_anchor = Vector2.INF
+ var center: Vector2 = _usable.get_center()
+ var delta: Vector2 = ground(center)-ground(center+by.limit_length(420.0))
+ if delta.is_finite():
+  _focus = _bounded(_focus+delta)
+
+func zoom_about(value: float, point: Vector2) -> void:
+ if not active or not _usable.has_area():
+  return
+ var next := clampf(value,1.0,2.85)
+ if is_equal_approx(_wanted_zoom,next):
+  return
+ var anchor := ground(point)
+ if not anchor.is_finite():
+  return
+ _smooth_anchor = anchor
+ _smooth_pointer = point
+ _wanted_zoom = next
+ var old_transform := camera.transform
+ _place(_focus,yaw,_wanted_zoom)
+ var moved := ground(point)
+ if moved.is_finite():
+  _focus = _bounded(_focus+anchor-moved)
+ camera.transform = old_transform
+
+func _bounded(p: Vector2) -> Vector2:
+ if not _extent.x>0.0 or not _extent.y>0.0:
+  return p
+ var pad := Vector2(1.0,1.0).min(_extent*0.25)
+ return p.clamp(pad,_extent-pad)
+
+func _place(target: Vector2, angle: float, z: float) -> void:
+ var flat := Vector3(sin(angle),0,cos(angle))
+ var world := Vector3(target.x,0,target.y)
+ var distance := BASE_DISTANCE/clampf(z,1,2.85)
+ camera.position = world+(flat*cos(PITCH)+Vector3.UP*sin(PITCH))*distance
+ camera.look_at(world,Vector3.UP)
+ var virtual_pixel := 2.0*distance*tan(deg_to_rad(LENS/2.0))/maxf(1.0,size_on_screen.y)
+ var offset := _usable.get_center()-size_on_screen/2.0
+ camera.position += (camera.transform.basis.y*offset.y-camera.transform.basis.x*offset.x)*virtual_pixel
+
+func frame_camera(sim, screen_size: Vector2, usable: Rect2, zoom: float, _shift: Vector2) -> void:
  if not active:
   return
  size_on_screen = screen_size
+ _usable = usable
+ _extent = Vector2(sim.width,sim.height)
  surface.size = screen_size
  var render_scale := 0.87 if OS.has_feature("mobile") else 1.0
  var desired := (screen_size*render_scale).round()
  var size_px := Vector2i(desired).max(Vector2i(8,8))
  if viewport.size != size_px:
   viewport.size = size_px
- var sins := absf(sin(yaw))
- var coss := absf(cos(yaw))
- var span_x: float = sim.width*coss+sim.height*sins
- var span_y: float = (sim.width*sins+sim.height*coss)*sin(PITCH)
- var units_per_pixel := maxf(span_x/maxf(1,usable.size.x),span_y/maxf(1,usable.size.y))*1.035/zoom
- camera.size = units_per_pixel*screen_size.y
- var toward := Vector3(sin(yaw),0,cos(yaw))
- var right := Vector3(cos(yaw),0,-sin(yaw))
- var center := Vector3(sim.width/2.0,0,sim.height/2.0)
- var delta := usable.get_center()-screen_size/2.0+shift
- var target := center-right*delta.x*units_per_pixel-toward*delta.y*units_per_pixel/sin(PITCH)
- camera.position = target+toward*cos(PITCH)*68.0+Vector3.UP*sin(PITCH)*68.0
- camera.look_at(target,Vector3.UP)
+ _wanted_zoom = clampf(zoom,1.0,2.85)
+ if not _focus.is_finite():
+  _focus = _extent/2.0
+ _focus = _bounded(_focus)
+ if not _shown_focus.is_finite():
+  _shown_focus = _focus
+  _shown_yaw = yaw
+  _shown_zoom = _wanted_zoom
+ var frame := Engine.get_process_frames()
+ if frame != _last_frame:
+  _last_frame = frame
+  var k := 1.0-exp(-SMOOTHNESS*minf(0.06,get_process_delta_time()))
+  _shown_focus = _shown_focus.lerp(_focus,k)
+  _shown_yaw = lerp_angle(_shown_yaw,yaw,k)
+  _shown_zoom = lerpf(_shown_zoom,_wanted_zoom,k)
+ _place(_shown_focus,_shown_yaw,_shown_zoom)
+ if _smooth_anchor.is_finite():
+  var under := ground(_smooth_pointer)
+  if under.is_finite():
+   var corrected := _bounded(_shown_focus+_smooth_anchor-under)
+   if corrected.distance_squared_to(_shown_focus)>0.000001:
+    _shown_focus = corrected
+    _place(_shown_focus,_shown_yaw,_shown_zoom)
+  if absf(_shown_zoom-_wanted_zoom)<0.001:
+   _smooth_anchor = Vector2.INF
 
 func sync(state: Dictionary, sim, dt:float) -> void:
  if active:
@@ -106,9 +200,14 @@ func sync(state: Dictionary, sim, dt:float) -> void:
   pieces.sync(state,sim,dt)
 
 func project(p: Vector2, above: float = 0.04) -> Vector2:
+ return project_visual(Vector3(p.x,above,p.y))
+
+func project_visual(p: Vector3) -> Vector2:
  if not active:
   return Vector2.ZERO
- return camera.unproject_position(Vector3(p.x,above,p.y))*size_on_screen/Vector2(viewport.size)
+ if camera.is_position_behind(p):
+  return Vector2(-100000,-100000)
+ return camera.unproject_position(p)*size_on_screen/Vector2(viewport.size)
 
 func ground(p: Vector2) -> Vector2:
  if not active:
@@ -116,8 +215,8 @@ func ground(p: Vector2) -> Vector2:
  var screen := p*Vector2(viewport.size)/size_on_screen
  var pos := camera.project_ray_origin(screen)
  var dir := camera.project_ray_normal(screen)
- if absf(dir.y) < 0.00001:
-  return Vector2(pos.x,pos.z)
+ if dir.y >= -0.00001:
+  return Vector2.INF
  var ray := pos+dir*(-pos.y/dir.y)
  return Vector2(ray.x,ray.z)
 
