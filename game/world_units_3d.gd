@@ -2,6 +2,8 @@ extends Node3D
 ## Visual-only client representation. The authoritative state stays two-dimensional.
 
 const Infantry := preload("res://game/infantry_actor.gd")
+const CrowdVisual := preload("res://game/infantry_crowd.gd")
+var _crowd: CrowdVisual
 const AirVisual := preload("res://game/air_visual.gd")
 const UltimateVisual := preload("res://game/ultimate_visual.gd")
 var _air_fx: AirVisual
@@ -20,8 +22,13 @@ var _vehicle_materials: Dictionary = {}
 var _selected: Dictionary = {}
 var _selection_ring: TorusMesh
 var _selection_mat: StandardMaterial3D
+var _visual_frame := 0
+var _in_crowd := false
 
 func _ready() -> void:
+ _crowd = CrowdVisual.new()
+ _crowd.name = "DistantInfantry"
+ add_child(_crowd)
  _air_fx = AirVisual.new()
  _air_fx.name = "AirEffects"
  add_child(_air_fx)
@@ -65,6 +72,10 @@ func set_selected(ids: Array) -> void:
   if entry.has_meta("unit_id"):
    _update_selection(entry,int(entry.get_meta("unit_id")))
 
+func offscreenculling_guard(onscreen: bool, range_squared: float, cutoff: float, existing: bool) -> bool:
+ var threshold := cutoff-0.6 if existing else cutoff+0.6
+ return onscreen and range_squared>threshold*threshold
+
 func visual_position(id: int, fallback: Vector2) -> Vector3:
  var entry: Node3D = _entries.get("u%s" % id)
  return entry.position if is_instance_valid(entry) else Vector3(fallback.x,0.0,fallback.y)
@@ -74,9 +85,40 @@ func _update_selection(node: Node3D, id: int) -> void:
  if marker != null:
   marker.visible = _selected.has(id)
 
-func sync(state: Dictionary, sim, dt: float, land: Node3D = null) -> void:
+func sync(state: Dictionary, sim, dt: float, land: Node3D = null, view_camera: Camera3D = null) -> void:
  if not is_inside_tree() or _marker_colors.is_empty():
   return
+ _visual_frame = (_visual_frame+1)%12000
+ var units: Array = state.get("units",[])
+ var infantry_total := 0
+ for u in units:
+  if u.kind in Infantry.ARMED_KINDS:
+   infantry_total += 1
+ _in_crowd = infantry_total>17 if _in_crowd else infantry_total>22
+ if view_camera == null:
+  view_camera = get_viewport().get_camera_3d()
+ var safe_screen := Rect2()
+ if is_instance_valid(view_camera):
+  safe_screen = view_camera.get_viewport().get_visible_rect().grow(80.0)
+ # An entire selected army must not force dozens of expensive near meshes at once.
+ var cap_detail := infantry_total>48 and is_instance_valid(view_camera)
+ var detailed := {}
+ if cap_detail:
+  var ranked: Array = []
+  for u in units:
+   if u.kind not in Infantry.ARMED_KINDS:
+    continue
+   var anchor := Vector3(u.p.x,.3,u.p.y)
+   if view_camera.is_position_behind(anchor) or not safe_screen.has_point(view_camera.unproject_position(anchor)):
+    continue
+   var distance := view_camera.global_position.distance_squared_to(anchor)
+   var existing: Node3D = _entries.get("u%s" % u.id)
+   var stable: float = 1.5 if is_instance_valid(existing) and not existing.get_meta("rig_proxy",true) else 0.0
+   ranked.append([distance-stable-(2.0 if _selected.has(int(u.id)) else 0.0),int(u.id)])
+  ranked.sort_custom(func(a,b):return a[0]<b[0])
+  for i in range(mini(16,ranked.size())):
+   detailed[ranked[i][1]]=true
+ _crowd.start(infantry_total if _in_crowd else 0)
  var keep: Dictionary = {}
  var shots: Dictionary = {}
  for effect in state.get("fx",[]):
@@ -85,7 +127,7 @@ func sync(state: Dictionary, sim, dt: float, land: Node3D = null) -> void:
   var unit: int = int(effect.unit_id)
   if not shots.has(unit) or float(effect.shot_at)>float(shots[unit].shot_at):
    shots[unit] = effect
- for u in state.get("units",[]):
+ for u in units:
   var id: String = "u%s" % u.id
   var p: Vector2 = u.p
   var kind: String = str(u.kind)
@@ -105,9 +147,34 @@ func sync(state: Dictionary, sim, dt: float, land: Node3D = null) -> void:
   var heading := Vector2(delta.x,delta.z)
   var model: Node3D = node.get_node("Model")
   var actor := model.get_node_or_null("InfantryRig")
+  var proxy := false
+  var contact_shadow := false
   if actor != null:
    var speed := Vector2(node.position.x-previous.x,node.position.z-previous.z).length()/maxf(dt,0.00001)
-   actor.tick(dt,speed,shots.get(int(u.id),{}),land)
+   var unit_id := int(u.id)
+   var shot: Dictionary = shots.get(unit_id,{})
+   var onscreen := true
+   if is_instance_valid(view_camera):
+    var anchor := node.global_position+Vector3.UP*.3
+    onscreen = not view_camera.is_position_behind(anchor) and safe_screen.has_point(view_camera.unproject_position(anchor))
+   var shown_before := bool(node.get_meta("rig_onscreen",false))
+   node.set_meta("rig_onscreen",onscreen)
+   var focus := _selected.has(unit_id)
+   if _in_crowd and is_instance_valid(view_camera):
+    var distance := view_camera.global_position.distance_squared_to(node.global_position)
+    var cutoff := 11.8 if focus else 10.1
+    proxy = offscreenculling_guard(onscreen,distance,cutoff,bool(node.get_meta("rig_proxy",false)))
+   if cap_detail and onscreen and not detailed.has(unit_id):
+    proxy=true
+   node.set_meta("rig_proxy",proxy)
+   actor.set_proxy(proxy)
+   contact_shadow = _in_crowd and onscreen
+   actor.set_crowd_shadow(not _in_crowd and onscreen)
+   # Keep selected units and moments of visible contact at full pose cadence.
+   # Spread everyone else's IK over two updates instead of one large wave.
+   var priority := _selected.has(unit_id) or not shot.is_empty() or not shown_before
+   var evaluate := onscreen and (not _in_crowd or priority or (unit_id+_visual_frame)%2==0)
+   actor.tick(dt,speed,shot,land,evaluate)
    var target: Vector2 = actor.target_direction()
    if target.is_finite():
     heading = target-Vector2(node.position.x,node.position.z)
@@ -123,8 +190,13 @@ func sync(state: Dictionary, sim, dt: float, land: Node3D = null) -> void:
    model.rotation.y = lerp_angle(model.rotation.y,a,minf(1.0,dt*(20.0 if actor!=null else 8.0)))
   if actor != null:
    actor.update_pose(dt)
+   if proxy:
+    _crowd.character(actor,actor.proxy_pose(),kind)
+   if contact_shadow:
+    _crowd.shadow(node.position)
   _set_marker(node,int(u.f))
   keep[id] = true
+ _crowd.finish()
  _air_fx.sync(state.get("fx",[]),land)
  _ultimate_fx.sync(state.get("fx",[]),land)
  var cities: Array = state.get("sites",[])

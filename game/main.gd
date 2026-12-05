@@ -6,7 +6,7 @@ const MenuMusic = preload("res://game/menu_music.gd")
 const CombatAudio = preload("res://game/combat_audio.gd")
 const NetAddress := preload("res://game/net_address.gd")
 const PORT := NetAddress.DEFAULT_PORT
-const PROTO := 7
+const PROTO := 8
 const BUILD_VERSION := "0.5.1-dev"
 const JOIN_DEADLINE := 10.0
 const CHUNK := 960
@@ -81,7 +81,9 @@ var edge_velocity := Vector2.ZERO
 var wall_start := Vector2i(-1,-1)
 var wall_end := Vector2i(-1,-1)
 const CAPITAL_NAMES := ["Вашингтон","Москва","Пекин","Тегеран"]
-const HUD_GROUPS := [[0,1,13,2,3,4,8,9,12],[5,6,10,11,7]]
+const HUD_GROUPS := [[0,1,13,2,3,4,8,9,12],[7]]
+const PRODUCER_UNITS := Sim.PRODUCER_UNITS
+var selected_producer := Vector2i(-1,-1)
 var test_mode := ""
 var test_time := 0.0
 var test_actions := false
@@ -1070,14 +1072,75 @@ func select_rect(a: Vector2, b: Vector2) -> void:
     selected.append(u.id)
 
 func select_all() -> void:
+ close_producer()
  selected.clear()
  for u in view.units:
   if u.f == slot:
    selected.append(u.id)
 
+func selected_producer_data() -> Dictionary:
+ if not running or slot<0 or not sim.inside(selected_producer):
+  return {}
+ for b in view.get("build",[]):
+  if b.p==selected_producer and b.f==slot and b.hp>0 and PRODUCER_UNITS.has(b.kind):
+   return b
+ return {}
+
+func close_producer() -> void:
+ selected_producer=Vector2i(-1,-1)
+
+func queue_production(kind: String) -> void:
+ var producer := selected_producer_data()
+ if producer.is_empty() or kind not in PRODUCER_UNITS.get(producer.kind,[]):
+  return
+ if producer.ready<1.0:
+  note="Здание ещё строится."
+  return
+ if producer.get("queue",[]).size()>=Sim.PRODUCTION_LIMIT:
+  note="Очередь производства заполнена."
+  return
+ if not atlas.affordable(kind):
+  note="Не хватает ресурсов."
+  return
+ order("train",producer.p,kind,[])
+
+func select_producer_at(screen: Vector2) -> bool:
+ if not atlas.map_accept(screen):
+  return false
+ var exact: Vector2i = atlas.cell(screen)
+ var best := INF
+ var chosen := Vector2i(-1,-1)
+ for b in view.get("build",[]):
+  if b.f!=slot or b.hp<=0 or not PRODUCER_UNITS.has(b.kind):
+   continue
+  if b.p==exact:
+   chosen=b.p
+   break
+  if not atlas.field3d.active:
+   continue
+  var q: Vector2 = atlas.field3d.project(Vector2(b.p)+Vector2(.5,.5),.40)
+  var distance := q.distance_to(screen)
+  if distance<best and distance<23.0:
+   best=distance
+   chosen=b.p
+ if not sim.inside(chosen):
+  return false
+ selected_producer=chosen
+ selected.clear()
+ action=""
+ note=""
+ return true
+
 func choose(i: int) -> void:
  if i >= 0 and i < KINDS.size():
   var k: String = KINDS[i]
+  if k in Sim.TROOP:
+   if not selected_producer_data().is_empty():
+    queue_production(k)
+   else:
+    note="Выберите своё производственное здание."
+   return
+  close_producer()
   if k=="pulse" and not atlas.ultimate_ready():
    note = "Для удара нужен целый ядерный центр и запас ресурсов."
    return
@@ -1189,14 +1252,16 @@ func _unhandled_input(e: InputEvent) -> void:
     if action=="wall":
      begin_wall_drag(p)
     elif action != "":
-     place_action(atlas.training_target(p,m,action))
+     place_action(p)
     else:
      drag_from = m
   elif sim.inside(wall_start):
    finish_wall_drag(m)
   elif drag_from.x >= 0:
    var target := Vector2(m.x,minf(m.y,atlas.hud.position.y-1))
-   select_rect(drag_from,target)
+   if drag_from.distance_to(target)>10.0 or not select_producer_at(target):
+    close_producer()
+    select_rect(drag_from,target)
    drag_from = Vector2(-1,-1)
  elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and atlas.map_accept(m):
   issue_secondary(p,m,e.shift_pressed)
@@ -1222,6 +1287,7 @@ func handle_trackpad(e: InputEvent) -> bool:
  return false
 
 func group_key(which: int, save: bool) -> void:
+ close_producer()
  if save:
   if not selected.is_empty():
    control_groups[which] = selected.duplicate()
@@ -1252,6 +1318,7 @@ func _target_building(p: Vector2i, screen: Vector2) -> Dictionary:
  return best
 
 func issue_secondary(p: Vector2i, screen: Vector2 = Vector2.INF, request_capture: bool = false, touch_auto: bool = false) -> void:
+ close_producer()
  stop_wall_drag()
  if action != "":
   action = ""
@@ -1281,12 +1348,18 @@ func issue_secondary(p: Vector2i, screen: Vector2 = Vector2.INF, request_capture
 func ui_press(m: Vector2) -> bool:
  var tab: int = atlas.group_at(m)
  if tab >= 0:
+  close_producer()
   stop_wall_drag()
   hud_group = tab
   if action != "" and KINDS.find(action) not in HUD_GROUPS[tab]:
    action = ""
   note = ""
   return true
+ if atlas.has_method("production_kind_at"):
+  var offered: String = atlas.production_kind_at(m)
+  if not offered.is_empty():
+   queue_production(offered)
+   return true
  var picked: int = atlas.button_at(m)
  if picked >= 0:
   choose(picked)
@@ -1318,9 +1391,7 @@ func place_action(p: Vector2i) -> void:
   note = "Нельзя применить здесь: выберите подходящую клетку и проверьте ресурсы."
   return
  var verb := "build"
- if action in Sim.TROOP:
-  verb = "train"
- elif action == "pulse":
+ if action == "pulse":
   verb = "pulse"
  order(verb,p,action,[])
  action = ""
@@ -1340,6 +1411,7 @@ func toggle_pause() -> void:
   animate_modal(menu)
 
 func reset_touch() -> void:
+ close_producer()
  stop_wall_drag()
  fingers.clear()
  touch_owner = -1
@@ -1355,8 +1427,11 @@ func tap_map(m: Vector2) -> void:
  if not sim.inside(p):
   return
  if action != "":
-  place_action(atlas.training_target(p,m,action))
+  place_action(p)
   return
+ if select_producer_at(m):
+  return
+ close_producer()
  var previous := selected.duplicate()
  select_rect(m,m)
  if not selected.is_empty():

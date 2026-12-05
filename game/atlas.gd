@@ -697,10 +697,26 @@ func button_rect(i: int) -> Rect2:
  return Rect2(command_area.position+Vector2(position*(span+gap),0),Vector2(span,command_area.size.y))
 
 func button_at(p: Vector2) -> int:
+ if not game.selected_producer_data().is_empty():
+  return -1
  for i in game.HUD_GROUPS[game.hud_group]:
   if button_rect(i).has_point(p):
    return i
  return -1
+
+func production_card_rect(index: int, count: int) -> Rect2:
+ var width := clampf((command_area.size.x-148.0-float(count)*6.0)/maxi(1,count),74.0,138.0)
+ return Rect2(command_area.position+Vector2(index*(width+6.0),0),Vector2(width,command_area.size.y))
+
+func production_kind_at(m: Vector2) -> String:
+ var producer: Dictionary = game.selected_producer_data()
+ if producer.is_empty():
+  return ""
+ var types: Array = game.PRODUCER_UNITS.get(producer.kind,[])
+ for j in range(types.size()):
+  if production_card_rect(j,types.size()).has_point(m):
+   return str(types[j])
+ return ""
 
 func tool_rect(i: int) -> Rect2:
  var span := tools_area.size.x/5.0
@@ -749,11 +765,8 @@ func placement_valid(p: Vector2i, kind: String) -> bool:
  var slot: int = game.slot
  if kind=="silo" and game.view.build.any(func(b):return b.kind=="silo" and b.f==slot):
   return false
- if kind in ["armor","infantry","grenadier"]:
-  return game.view.sites.any(func(c): return c.p == p and c.f == slot and not c.get("destroyed",false)) or (kind!="armor" and game.view.build.any(func(b):return b.p==p and b.f==slot and b.kind=="barracks" and b.ready>=1.0 and b.hp>0))
- if kind == "air":
-  return game.view.owner[game.sim.idx(p)] == slot and game.view.build.any(func(b):
-   return b.p == p and b.kind == "hangar" and b.f == slot and b.ready >= 1.0)
+ if Sim.TROOP.has(kind):
+  return false # Recruitment is contextual, never a placement card.
  return game.view.owner[game.sim.idx(p)] == slot and game.sim.terrain[game.sim.idx(p)] != 2 and p not in game.sim.sites and not game.view.get("resource_sites",[]).any(func(n): return n.p == p) and not game.view.build.any(func(b): return b.p == p)
 
 func team_label(f: int) -> String:
@@ -859,14 +872,17 @@ func draw_dock() -> void:
  paint.draw_rect(hud,Color("#131f29"))
  paint.draw_line(hud.position,Vector2(hud.end.x,hud.position.y),Color("#49606d"),1.0)
  letter(hud.position+Vector2(14,32),"МИНИ-КАРТА",15,Color("#a8bbc6"),true)
+ var producer: Dictionary = game.selected_producer_data()
  for j in range(2):
   var tab := group_rect(j)
-  var is_active: bool = j == game.hud_group
+  var is_active: bool = j == game.hud_group and producer.is_empty()
   if is_active:
    paint.draw_rect(tab,Color("#233848"))
    paint.draw_rect(Rect2(tab.position+Vector2(12,tab.size.y-3),Vector2(tab.size.x-24,2)),Color("#87c8de"))
   letter(tab.position+Vector2(12,25),"СТРОЙКА" if j == 0 else "АРМИЯ",16,INK if is_active else DIM,true)
  var hint: String = game.note
+ if hint.is_empty() and not producer.is_empty():
+  hint = "ПРОИЗВОДСТВО  /  "+str(game.LABELS.get(producer.kind,producer.kind))
  if not hint.is_empty():
   var status_color := EFFECT if hint.begins_with("Приказ") or hint.begins_with("Нельзя") else DIM
   var sx := group_rect(1).end.x+10.0
@@ -880,9 +896,12 @@ func draw_dock() -> void:
   var w := strong_font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,17).x
   letter(r.position+Vector2((r.size.x-w)/2,25),label,17,INK,true)
  draw_minimap()
- for i in game.HUD_GROUPS[game.hud_group]:
-  draw_command(i)
- draw_preview()
+ if producer.is_empty():
+  for i in game.HUD_GROUPS[game.hud_group]:
+   draw_command(i)
+  draw_preview()
+ else:
+  draw_production(producer)
 
 func art_icon(kind: String, p: Vector2, dim: float, col: Color) -> void:
  if kind in models or kind in unit_art:
@@ -941,6 +960,72 @@ func draw_command(i: int) -> void:
   price = "Не готов"
  w = font.get_string_size(price,HORIZONTAL_ALIGNMENT_LEFT,-1,14).x
  letter(Vector2(r.position.x+maxf(3,(r.size.x-w)/2),r.end.y-9),price,14,Color("#a0b7c5") if budgeted else Color("#deb198"),false,r.size.x-5)
+
+func draw_production(producer: Dictionary) -> void:
+ var types: Array = game.PRODUCER_UNITS.get(producer.kind,[])
+ var queue: Array = producer.get("queue",[])
+ var operational: bool = float(producer.ready)>=1.0
+ var mouse := get_global_mouse_position()
+ var tint := faction(game.slot)
+ var edge := command_area.position.x
+ for j in range(types.size()):
+  var k: String = str(types[j])
+  var r := production_card_rect(j,types.size())
+  edge = r.end.x+6.0
+  var over: bool = not game.mobile and r.has_point(mouse)
+  var ready: bool = operational and queue.size()<Sim.PRODUCTION_LIMIT and affordable(k)
+  paint.draw_rect(r,Color("#263b4b") if over else Color("#1a2934"))
+  if over:
+   paint.draw_rect(r,Color("#496373"),false,1)
+  art_icon(k,r.get_center()-Vector2(0,14),minf(72.0,r.size.x*0.82),tint)
+  var label: String = CARDS.get(k,[str(game.LABELS.get(k,k)),""])[0]
+  var px := 14 if r.size.x<93.0 else 16
+  var w := strong_font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x
+  letter(Vector2(r.position.x+maxf(4.0,(r.size.x-w)/2.0),r.end.y-28),label,px,INK,true,r.size.x-8.0)
+  var cost := cost_of(k)
+  var price := "%d / %d / %d" % [cost[0],cost[1],cost[2]]
+  w = font.get_string_size(price,HORIZONTAL_ALIGNMENT_LEFT,-1,14).x
+  letter(Vector2(r.position.x+maxf(4.0,(r.size.x-w)/2.0),r.end.y-9),price,14,DIM if ready else Color("#deb198"),false,r.size.x-8.0)
+ var line := Rect2(Vector2(edge,command_area.position.y),Vector2(maxf(0.0,command_area.end.x-edge),command_area.size.y))
+ if line.size.x>=92.0:
+  paint.draw_rect(line,Color("#15242e"))
+  letter(line.position+Vector2(11,21),"ОЧЕРЕДЬ  ·  %d" % queue.size(),13,DIM,true,line.size.x-18.0)
+  if queue.is_empty():
+   letter(line.position+Vector2(11,51),"Нет заказов" if operational else "Строится: %d%%" % int(float(producer.ready)*100.0),15,DIM,false,line.size.x-18.0)
+  else:
+   var active: Dictionary = queue[0]
+   var left: float = float(active.get("left",0.0))
+   var duration: float = maxf(0.001,float(active.get("duration",1.0)))
+   var job: String = str(active.get("kind",""))
+   var label: String = CARDS.get(job,[str(game.LABELS.get(job,job)),""])[0]
+   letter(line.position+Vector2(11,49),label,16,INK,true,line.size.x-70.0)
+   letter(Vector2(line.end.x-55.0,line.position.y+49.0),"%.1f с" % maxf(0.0,left),14,EFFECT,true,48.0)
+   var track := Rect2(line.position+Vector2(11,60),Vector2(line.size.x-22.0,5.0))
+   paint.draw_rect(track,Color("#293d4b"))
+   paint.draw_rect(Rect2(track.position,Vector2(track.size.x*clampf(1.0-left/duration,0.0,1.0),track.size.y)),tint)
+   var hidden := 0
+   var cursor := line.position.x+11.0
+   for j in range(1,queue.size()):
+    var waiting: String = str(queue[j].get("kind",""))
+    if cursor+42.0>line.end.x-16.0:
+     hidden += 1
+     continue
+    var stamp := Rect2(Vector2(cursor,line.position.y+78.0),Vector2(36,33))
+    paint.draw_rect(stamp,Color("#233543"))
+    art_icon(waiting,stamp.get_center(),30.0,tint)
+    cursor += 42.0
+   if hidden>0:
+    letter(Vector2(line.end.x-35,line.end.y-9),"+%d" % hidden,13,DIM,true,30.0)
+ var r := preview_area
+ var cell := Vector2i(producer.p)
+ var building: String = str(game.LABELS.get(producer.kind,producer.kind))
+ paint.draw_rect(r,Color("#111d27"))
+ paint.draw_line(r.position+Vector2(0,4),Vector2(r.position.x,r.end.y-4),Color("#354a58"),1.0)
+ letter(r.position+Vector2(12,21),"ПРОИЗВОДСТВО",12,DIM,true)
+ art_icon(str(producer.kind),r.position+Vector2(38,63),60,tint)
+ letter(r.position+Vector2(74,49),building,16,INK,true,r.size.x-84.0)
+ letter(r.position+Vector2(74,70),"Сектор %d : %d" % [cell.x+1,cell.y+1],14,DIM,false,r.size.x-84.0)
+ letter(r.position+Vector2(12,minf(r.size.y-9,118)),"Выберите отряд" if operational else "Дождитесь окончания стройки",14,DIM,false,r.size.x-24.0)
 
 func draw_preview() -> void:
  var r := preview_area

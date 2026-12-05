@@ -43,8 +43,8 @@ func _run() -> void:
  up.pressed=false
  g._unhandled_input(up)
  check(g.sim.s.build.size()==4 and g.wall_preview_cells().is_empty(),"release places the entire wall once")
- await process_frame
- await RenderingServer.frame_post_draw
+ for n in range(6):
+  await process_frame
  var left_node = g.atlas.field3d.pieces._entries.get("b%s" % a)
  check(is_instance_valid(left_node),"wall models are visible after placement")
  g.choose(g.KINDS.find("barracks"))
@@ -55,10 +55,19 @@ func _run() -> void:
  check(not g.sim.build_at(pos).is_empty() and g.sim.build_at(pos).kind=="barracks","barracks appears through the construction HUD")
  g.sim.build_at(pos).ready=1.0
  g.view=g.player_view(0)
- g.choose(g.KINDS.find("infantry"))
  var count: int = g.sim.s.units.size()
+ down.position=pt
+ up.position=pt
  g._unhandled_input(down)
- check(g.sim.s.units.size()==count+1,"army tab recruits from the barracks card and map click")
+ g._unhandled_input(up)
+ check(g.selected_producer==pos and g.selected_producer_data().kind=="barracks","clicking the building opens its exact production context")
+ var rect: Rect2 = g.atlas.production_card_rect(0,2)
+ check(g.atlas.production_kind_at(rect.get_center())=="infantry","context contains infantry recruitment")
+ down.position=rect.get_center()
+ g._unhandled_input(down)
+ check(g.sim.s.units.size()==count and g.sim.build_at(pos).queue.size()==1,"recruit card queues instead of spawning instantly")
+ g.sim._tick_production(3.0)
+ check(g.sim.s.units.size()==count+1,"the queued unit appears after the production timer")
  g.queue_free()
  for n in range(4):
   await process_frame

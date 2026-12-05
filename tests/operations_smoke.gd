@@ -36,7 +36,7 @@ func run() -> void:
   if not frame.is_empty():
    frame.save_png("res://build/Imperium-Frontline.png")
  g.hud_group = 1
- check(a.button_rect(10).size.x > 40 and a.button_rect(1).size.x == 0,"army tab shows infantry cards")
+ check(a.button_rect(7).size.x > 40 and a.button_rect(10).size.x == 0 and a.button_rect(1).size.x == 0,"army tab keeps the strike but no recruitment cards")
  a.jump_minimap(a.mini_rect().position+a.mini_rect().size*0.5)
  await process_frame
  check(a.camera_cell().distance_to(our_base)>5.0,"mini map changes the camera target")

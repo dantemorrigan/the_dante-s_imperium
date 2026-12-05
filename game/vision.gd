@@ -77,6 +77,9 @@ func frame(sim, faction: int) -> Dictionary:
   clean_sites.append(c)
  state.sites = clean_sites
  state.build = state.build.filter(func(b): return sim.allied(faction,int(b.f)) or _is_visible(vis,Vector2(b.p)+Vector2(0.5,0.5))).duplicate(true)
+ for b in state.build:
+  if not sim.allied(faction,int(b.f)):
+   b.erase("queue")
  state.ruins = state.get("ruins",[]).filter(func(r): return _is_visible(vis,Vector2(r.p)+Vector2(.5,.5))).duplicate(true)
  state.units = state.units.filter(func(u): return sim.allied(faction,int(u.f)) or _is_visible(vis,u.p)).duplicate(true)
  for u in state.units:

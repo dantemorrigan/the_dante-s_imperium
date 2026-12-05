@@ -27,6 +27,14 @@ static var _baselines: Dictionary = {}
 var _held: Node3D
 var _flash: MeshInstance3D
 var _flash_for := 0.0
+var _queued_advance := 0.0
+var _queued_pose := 0.0
+var _last_eval := true
+var _mesh_parts: Array[MeshInstance3D] = []
+var _shadow_active := true
+var _proxy := false
+var _cached_proxy: Dictionary = {}
+const PROXY_BONES := ["hips","neck","head","leftarm","leftforearm","lefthand","rightarm","rightforearm","righthand","leftupleg","leftleg","leftfoot","rightupleg","rightleg","rightfoot"]
 
 func configure(kind: String, variant: int) -> void:
  _model_key = "field_grenadier" if kind == "grenadier" else "field_rifleman"
@@ -45,6 +53,7 @@ func configure(kind: String, variant: int) -> void:
   return
  for obj in asset.find_children("*","MeshInstance3D",true,false):
   var mesh := obj as MeshInstance3D
+  _mesh_parts.append(mesh)
   mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if OS.has_feature("mobile") else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
   if variant % 3 != 0:
    # Small uniform differences, never faction-coloured skin or full-body rings.
@@ -261,9 +270,35 @@ func _feet(dt: float) -> void:
   var outward := Vector3(0,0,(1.0 if side=="left" else -1.0)*.025)
   _chain(int(_bones[side+"upleg"]),int(_bones[side+"leg"]),foot_id,foot+correction,knee+(knee-thigh)*.08+Vector3.RIGHT*.065+outward,true)
 
-func tick(dt: float, speed: float, shot: Dictionary, land: Node3D = null) -> void:
+func set_proxy(enabled: bool) -> void:
+ if _proxy==enabled:
+  return
+ _proxy = enabled
+ if is_instance_valid(_asset):
+  _asset.visible = not enabled
+ if is_instance_valid(_held):
+  _held.visible = not enabled
+ if enabled:
+  _cached_proxy.clear()
+
+func proxy_pose() -> Dictionary:
+ if _cached_proxy.is_empty() and is_instance_valid(skeleton):
+  for key in PROXY_BONES:
+   if _bones.has(key):
+    _cached_proxy[key] = _local_joint(int(_bones[key]))
+ return _cached_proxy
+
+func set_crowd_shadow(enabled: bool) -> void:
+ if OS.has_feature("mobile") or enabled==_shadow_active:
+  return
+ _shadow_active = enabled
+ for mesh in _mesh_parts:
+  mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if enabled else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+func tick(dt: float, speed: float, shot: Dictionary, land: Node3D = null, evaluate: bool = true) -> void:
  if not is_instance_valid(player):
   return
+ var old_clip := clip
  _terrain = land
  _motion_speed = lerpf(_motion_speed,speed,minf(1.0,dt*15.0))
  _fire_for = maxf(0.0,_fire_for-dt)
@@ -281,10 +316,22 @@ func tick(dt: float, speed: float, shot: Dictionary, land: Node3D = null) -> voi
   _play(RUN if _moving_for>0.0 else IDLE,0.11)
  # Paths are authoritative, so cadence follows the shown speed rather than replacing unit movement.
  var playback := clampf(_motion_speed*1.28,0.72,2.38) if clip==RUN else 1.0
- player.advance(dt*playback)
+ if clip != old_clip:
+  _queued_advance = 0.0
+ _queued_advance = minf(_queued_advance+dt*playback,0.12)
+ _queued_pose = minf(_queued_pose+dt,0.10)
+ _last_eval = evaluate
+ if evaluate:
+  player.advance(_queued_advance)
+  _queued_advance = 0.0
+ elif is_instance_valid(_flash) and _fire_age>0.075:
+  _flash.hide()
 
 func update_pose(dt: float) -> void:
- _pose(dt)
+ if _last_eval:
+  _pose(maxf(dt,_queued_pose))
+  _cached_proxy.clear()
+  _queued_pose = 0.0
 
 func target_direction() -> Vector2:
  return _firing_at if _fire_for>0.0 else Vector2.INF

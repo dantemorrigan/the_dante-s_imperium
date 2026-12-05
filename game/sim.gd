@@ -23,6 +23,10 @@ const TROOP := {
  "armor":[35,20,5,85,1.65,14,1.9], "air":[55,20,25,53,3.8,12,2.7],
  "infantry":[21,8,0,37,2.38,7,1.55], "grenadier":[32,14,3,42,1.92,12,2.22],
 }
+const PRODUCER_UNITS := {"barracks":["infantry","grenadier"],"factory":["armor"],"hangar":["air"]}
+const PRODUCTION_SECONDS := {"infantry":3.0,"grenadier":4.0,"armor":5.0,"air":6.0}
+const PRODUCTION_LIMIT := 5
+
 const GUARDS := {"aa":[4.1,18.0,0.82], "mg":[2.4,8.0,0.42]}
 const RESOURCE_YIELD := {"credits":[2.4,0.0,0.0],"alloy":[0.0,1.38,0.0],"fuel":[0.0,0.0,1.23]}
 const NEUTRAL_OPEN := 22.0
@@ -126,6 +130,8 @@ func start() -> Dictionary:
  owner.resize(width * height)
  owner.fill(-1)
  var budget: Array = [[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0]]
+ _next_border_refresh=0.0
+ _tick_indexed=false
  s = {"map_id":map_id,"owner":owner,"sites":[],"resource_sites":[],"build":[],"ruins":[],"units":[],"budget":budget,"fx":[],"time":0.0,"winner":-1,"winner_team":-1,"ended":false,"draw":false,"base_counts":[0,0,0,0],"hold":0.0,"leader":-1,"leader_team":-1,"ultimates":[],"pulse":[0.0,0.0,0.0,0.0]}
  for i: int in active_factions:
   budget[i] = [105.0,75.0,50.0]
@@ -162,6 +168,12 @@ const FOOT_RADIUS := 0.205
 const ARMOR_RADIUS := 0.29
 const AVOID_ANGLES := [0.0,0.40,-0.40,0.74,-0.74,1.10,-1.10,1.49,-1.49,1.94,-1.94]
 var body_buckets: Dictionary = {}
+var _tick_build_index: Dictionary = {}
+var _tick_structure_buckets: Dictionary = {}
+var _tick_unit_buckets: Dictionary = {}
+var _tick_indexed := false
+var _next_border_refresh := 0.0
+const TARGET_BUCKET := 4.0
 
 func _foot(kind: String) -> bool:
  return kind=="infantry" or kind=="grenadier"
@@ -181,6 +193,38 @@ func _walkable(p: Vector2, f: int) -> bool:
  var wall := build_at(at)
  return wall.is_empty() or wall.kind!="wall" or allied(wall.f,f)
 
+func _target_bucket(world_pos: Vector2) -> Vector2i:
+ return Vector2i((world_pos/TARGET_BUCKET).floor())
+
+func _index_tick_targets() -> void:
+ _tick_build_index.clear()
+ _tick_structure_buckets.clear()
+ _tick_unit_buckets.clear()
+ for b in s.build:
+  _tick_build_index[b.p]=b
+ for b in s.build+_hq_targets():
+  var key := _target_bucket(Vector2(b.p)+Vector2(.5,.5))
+  if not _tick_structure_buckets.has(key):
+   _tick_structure_buckets[key]=[]
+  _tick_structure_buckets[key].append(b)
+ for u in s.units:
+  var key := _target_bucket(u.p)
+  if not _tick_unit_buckets.has(key):
+   _tick_unit_buckets[key]=[]
+  _tick_unit_buckets[key].append(u)
+ _tick_indexed=true
+
+func _near_targets(bucket: Dictionary, p: Vector2, radius: float) -> Array:
+ var lo := _target_bucket(p-Vector2.ONE*radius)
+ var hi := _target_bucket(p+Vector2.ONE*radius)
+ var nearby: Array = []
+ for y in range(lo.y,hi.y+1):
+  for x in range(lo.x,hi.x+1):
+   var at := Vector2i(x,y)
+   if bucket.has(at):
+    nearby.append_array(bucket[at])
+ return nearby
+
 func _crowd_index() -> void:
  body_buckets.clear()
  for u in s.units:
@@ -190,22 +234,38 @@ func _crowd_index() -> void:
     body_buckets[cell] = []
    body_buckets[cell].append(u)
 
-func _occupied(u: Dictionary, start: Vector2, end: Vector2) -> bool:
- var cell := _body_cell(end)
+func _close_bodies(u: Dictionary, start: Vector2, travel: float) -> PackedVector4Array:
+ var cell := _body_cell(start)
+ var neighbors := PackedVector4Array()
+ var mine := _radius(u.kind)
+ var on_foot := _foot(u.kind)
  for dz in range(-1,2):
   for dx in range(-1,2):
    for other in body_buckets.get(cell+Vector2i(dx,dz),[]):
-    if other.id==u.id or other.hp<=0 or (not _foot(u.kind) and not _foot(other.kind)):
+    if other.id==u.id or other.hp<=0 or (not on_foot and not _foot(other.kind)):
      continue
-    var required := _radius(u.kind)+_radius(other.kind)
-    var gap: float = end.distance_squared_to(other.p)
-    var old_gap: float = start.distance_squared_to(other.p)
-    if gap < required*required-0.000002 and gap<=old_gap+0.000001:
-     return true
-    if old_gap>=required*required and old_gap>.000001:
-     var nearest := Geometry2D.get_closest_point_to_segment(other.p,start,end)
-     if nearest.distance_squared_to(other.p)<required*required-0.000002:
-      return true
+    var required := mine+_radius(other.kind)
+    var p: Vector2 = other.p
+    var old_gap := start.distance_squared_to(p)
+    var reach := required+travel
+    if old_gap<=reach*reach+0.000002:
+     neighbors.append(Vector4(p.x,p.y,required*required,old_gap))
+ return neighbors
+
+func _occupied(start: Vector2, end: Vector2, nearby: PackedVector4Array) -> bool:
+ var move := end-start
+ var travel_sq := move.length_squared()
+ for other in nearby:
+  var obstacle := Vector2(other.x,other.y)
+  var gap := end.distance_squared_to(obstacle)
+  var stop_at: float = other.z
+  var old_gap: float = other.w
+  if gap<stop_at-0.000002 and gap<=old_gap+0.000001:
+   return true
+  if old_gap>=stop_at and travel_sq>0.00000001:
+   var along := clampf((obstacle-start).dot(move)/travel_sq,0.0,1.0)
+   if (start+move*along).distance_squared_to(obstacle)<stop_at-0.000002:
+    return true
  return false
 
 func _step_crowd(u: Dictionary, goal: Vector2, max_step: float) -> void:
@@ -214,12 +274,13 @@ func _step_crowd(u: Dictionary, goal: Vector2, max_step: float) -> void:
  if diff.length_squared()<0.00000001:
   return
  var delta := diff.limit_length(minf(max_step,0.22))
+ var close := _close_bodies(u,old,delta.length())
  var best := old
  var best_cost := INF
  for angle: float in AVOID_ANGLES:
   var direction := delta.rotated(angle)
   var next := old+direction
-  if not _walkable(next,int(u.f)) or _occupied(u,old,next):
+  if not _walkable(next,int(u.f)) or _occupied(old,next,close):
    continue
   if angle == 0.0:
    best = next
@@ -289,6 +350,8 @@ func pay(f: int, cost: Array) -> bool:
  return true
 
 func build_at(p: Vector2i) -> Dictionary:
+ if _tick_indexed:
+  return _tick_build_index.get(p,{})
  for b in s.build:
   if b.p == p:
    return b
@@ -429,24 +492,7 @@ func command(f: int, action: String, where: Vector2i, choice: String, ids: Array
    s.build.append({"p":where,"kind":choice,"f":f,"hp":BUILD[choice][3],"ready":0.0,"cool":0.0})
    return true
   "train":
-   if not TROOP.has(choice) or s.units.size() >= 96:
-    return false
-   var anchor := false
-   if choice != "air":
-    for city in s.sites:
-     if city.p == where and city.f == f:
-      anchor = true
-    if not anchor and _foot(choice):
-     var academy := build_at(where)
-     anchor = not academy.is_empty() and academy.kind=="barracks" and academy.f==f and academy.ready>=1.0 and academy.hp>0
-   else:
-    var b := build_at(where)
-    anchor = not b.is_empty() and b.kind == "hangar" and b.f == f and b.ready >= 1.0 and s.owner[idx(where)] == f
-   var origin := Vector2(where)+Vector2(0.5,0.5)
-   if not anchor or not _spawn_slot(f,choice,origin).is_finite() or not pay(f,TROOP[choice]):
-    return false
-   spawn(f,choice,origin)
-   return true
+   return _enqueue_unit(f,where,choice)
   "pulse":
    var center := launch_center(f)
    if center.is_empty() or s.pulse[f]>0.0 or s.ultimates.any(func(e):return e.f==f) or not pay(f,ULTIMATE_COST):
@@ -458,6 +504,49 @@ func command(f: int, action: String, where: Vector2i, choice: String, ids: Array
    s.fx.append(warning)
    return true
  return false
+
+func _enqueue_unit(f: int, cell: Vector2i, kind: String) -> bool:
+ if not PRODUCTION_SECONDS.has(kind):
+  return false
+ var producer := build_at(cell)
+ if producer.is_empty() or producer.f!=f or producer.hp<=0 or producer.ready<1.0 or kind not in PRODUCER_UNITS.get(producer.kind,[]):
+  return false
+ var queue: Array = producer.get("queue",[])
+ if queue.size()>=PRODUCTION_LIMIT or not pay(f,TROOP[kind]):
+  return false
+ var duration: float = PRODUCTION_SECONDS[kind]
+ queue.append({"kind":kind,"left":duration,"duration":duration})
+ producer["queue"]=queue
+ return true
+
+func _tick_production(dt: float) -> void:
+ for producer in s.build:
+  var queue: Array = producer.get("queue",[])
+  if queue.is_empty() or producer.hp<=0 or producer.ready<1.0:
+   continue
+  var job: Dictionary = queue[0]
+  job.left=maxf(0.0,float(job.left)-dt)
+  if job.left>0.00001 or s.units.size()>=96:
+   continue
+  var at := Vector2(producer.p)+Vector2(.5,.5)
+  var count: int = s.units.size()
+  spawn(producer.f,job.kind,at)
+  if s.units.size()>count:
+   queue.pop_front()
+
+func _bot_producer(f: int, kind: String) -> Dictionary:
+ for b in s.build:
+  if b.f==f and b.kind==kind and b.hp>0:
+   return b
+ return {}
+
+func _bot_try_producer(f: int, home: Vector2i, kind: String) -> void:
+ if not _bot_producer(f,kind).is_empty():
+  return
+ for dx in [-1,1,-2,2,0]:
+  for dy in [0,-1,1,-2,2]:
+   if command(f,"build",home+Vector2i(dx,dy),kind,[]):
+    return
 
 func launch_center(f: int) -> Dictionary:
  for b in s.build:
@@ -555,8 +644,16 @@ func _set_objective(u: Dictionary, where: Vector2i, mode: String, lane: int) -> 
    return
 
 func _resolve_building_captures(dt: float) -> void:
+ var targets := {}
+ for u in s.units:
+  if u.hp>0 and _foot(u.kind) and u.get("building_order","")=="capture_building":
+   targets[u.get("building_cell",Vector2i(-1,-1))]=true
  for b in s.build:
   if b.hp<=0 or b.ready<1.0 or b.kind=="wall":
+   continue
+  if not targets.has(b.p):
+   if float(b.get("claim_progress",0.0))>0.0:
+    b.claim_progress=maxf(0.0,float(b.claim_progress)-dt*1.25)
    continue
   var center := Vector2(b.p)+Vector2(.5,.5)
   var mask := 0
@@ -585,6 +682,7 @@ func _resolve_building_captures(dt: float) -> void:
    b["claim_team"] = -1
    b["claim_f"] = -1
    b.cool = .6
+   b.erase("queue")
    s.owner[idx(b.p)] = faction
    s.fx.append({"a":center,"b":center,"life":0.9,"f":faction,"kind":"capture"})
 
@@ -592,6 +690,7 @@ func tick(dt: float, bots: Array) -> void:
  if s.get("ended",false) or s.winner >= 0:
   return
  s.time += dt
+ _index_tick_targets()
  for f: int in active_factions:
   s.pulse[f] = maxf(0.0,s.pulse[f]-dt)
   earn(f,0.9*dt,0.35*dt,0.25*dt)
@@ -614,7 +713,7 @@ func tick(dt: float, bots: Array) -> void:
    "rig": earn(b.f,0,0,dt*1.6)
    "aa","mg": _defend(b,dt)
  _crowd_index()
- var structures: Array = s.build+_hq_targets()
+ var structures: Array = s.build+_hq_targets() if dt>.25 else []
  for u in s.units:
   if u.hp <= 0:
    continue
@@ -641,15 +740,17 @@ func tick(dt: float, bots: Array) -> void:
     target = focus
     impact = fp
     dist = 0.0
-  for e in s.units:
-   if allied(e.f,u.f) or e.hp <= 0 or (e.kind == "air" and u.kind in ["infantry","grenadier"]):
+  var enemies: Array = s.units if dt>.25 else _near_targets(_tick_unit_buckets,u.p,dist+1.15)
+  for e in enemies:
+   if allied(e.f,u.f) or e.hp <= 0 or (e.kind == "air" and _foot(u.kind)):
     continue
    var d: float = u.p.distance_to(e.p)
    if d < dist:
     target = e
     impact = e.p
     dist = d
-  for b in structures:
+  var nearby_structures: Array = structures if dt>.25 else _near_targets(_tick_structure_buckets,u.p,dist)
+  for b in nearby_structures:
    if allied(b.f,u.f) or b.hp <= 0 or (mode=="capture_building" and b.p==cell):
     continue
    var bp := Vector2(b.p)+Vector2(0.5,0.5)
@@ -693,6 +794,7 @@ func tick(dt: float, bots: Array) -> void:
    s.fx.append({"a":u.p,"b":u.p,"life":0.65,"f":u.f,"kind":"boom"})
  _resolve_building_captures(dt)
  _resolve_ultimates()
+ _tick_production(dt)
  for base in s.sites:
   if base.get("is_capital",false) and not base.get("destroyed",false) and float(base.get("hp",0.0))<=0.0:
    _ruin_base(base)
@@ -705,7 +807,11 @@ func tick(dt: float, bots: Array) -> void:
    s.fx.append({"a":p,"b":p,"life":0.75,"f":b.f,"kind":"boom"})
  s.units = s.units.filter(func(u): return u.hp > 0)
  s.build = s.build.filter(func(b): return b.hp > 0)
- influence(dt)
+ _tick_indexed=false
+ var grow: bool = s.time>=_next_border_refresh
+ if grow:
+  _next_border_refresh=s.time+.40
+ influence(dt,grow)
  _check_base_victory()
  for event in s.fx:
   event.life -= dt
@@ -767,7 +873,7 @@ func _faction_at(mask: int, previous: int) -> int:
    return f
  return -1
 
-func influence(dt: float) -> void:
+func influence(dt: float, grow: bool = true) -> void:
  var control := PackedInt32Array()
  control.resize(width*height)
  for u in s.units:
@@ -798,6 +904,8 @@ func influence(dt: float) -> void:
  for resource in s.resource_sites:
   _capture(resource,control[idx(resource.p)],dt)
 
+ if not grow:
+  return
  # Completed infrastructure extends controlled land, not plans, walls or empty space over water.
  for structure in s.build:
   if structure.hp<=0 or structure.ready<1.0 or structure.kind in ["wall","aa","mg"]:
@@ -857,16 +965,26 @@ func bot(f: int) -> void:
    var p := home + Vector2i(rng.randi_range(-2,2),rng.randi_range(-2,2))
    var options: Array = ["market","factory","rig"] if s.time < 18.0 else ["market","factory","rig","wall","hangar","aa","mg"]
    command(f,"build",p,options[rng.randi_range(0,options.size()-1)],[])
-  if s.time >= (0.0 if map_id=="classic" else 7.0) and mine.size() < (6 if map_id == "duel" else 5):
+  if s.time>=5.0:
+   _bot_try_producer(f,home,"barracks")
+  if s.time>=18.0:
+   _bot_try_producer(f,home,"factory")
+  var planned := 0
+  for b in s.build:
+   if b.f==f:
+    planned += b.get("queue",[]).size()
+  if s.time>=7.0 and mine.size()+planned<(6 if map_id=="duel" else 5):
+   var foot := _bot_producer(f,"barracks")
+   var factory := _bot_producer(f,"factory")
    var k: String = ["infantry","grenadier","armor"][rng.randi_range(0,2)]
-   if map_id == "classic":
-    k = "armor"
-   command(f,"train",home,k,[])
-  if s.time > 34.0 and bank[2] >= 34.0:
-   for b in s.build:
-    if b.f == f and b.kind == "hangar" and mine.size() < 7:
-     command(f,"train",b.p,"air",[])
-     break
+   if k=="armor" and not factory.is_empty():
+    command(f,"train",factory.p,k,[])
+   elif not foot.is_empty():
+    command(f,"train",foot.p,"infantry" if k=="armor" else k,[])
+  if s.time>34.0 and bank[2]>=34.0 and mine.size()+planned<7:
+   var field := _bot_producer(f,"hangar")
+   if not field.is_empty():
+    command(f,"train",field.p,"air",[])
  if s.time < (7.0 if map_id=="classic" else 11.0+f*0.45):
   return
  var forward: Vector2 = Vector2(home)

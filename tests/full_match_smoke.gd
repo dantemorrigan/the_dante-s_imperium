@@ -37,14 +37,19 @@ func _run() -> void:
         objective=sim.capitals[e]
         break
      if own.size()>0 and mine.size()<25:
-      var near: Dictionary = own[0]
-      for city in own:
-       if city.p.distance_squared_to(objective)<near.p.distance_squared_to(objective):
-        near=city
-      for kind in (["armor","grenadier","infantry"] if i%36==0 else ["grenadier","armor","infantry"]):
-       if sim.command(f,"train",near.p,kind,[]):
-        recruit += 1
-        break
+      var base: Vector2i = own[0].p
+      for building_kind in ["barracks","factory"]:
+       if not sim.s.build.any(func(b):return b.f==f and b.kind==building_kind):
+        for off in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i(0,-2),Vector2i(2,0)]:
+         if sim.command(f,"build",base+off,building_kind,[]):
+          break
+      for producer in sim.s.build:
+       if producer.f!=f or producer.ready<1.0 or producer.get("queue",[]).size()>1:
+        continue
+       if producer.kind=="factory" and sim.command(f,"train",producer.p,"armor",[]):
+        recruit+=1
+       if producer.kind=="barracks" and sim.command(f,"train",producer.p,"grenadier" if i%36==0 else "infantry",[]):
+        recruit+=1
      if mine.size()>0 and (mine.size()>=4 or i>950):
       var wave: Array = mine.filter(func(u):return u.get("building_cell",Vector2i(-1,-1))!=objective)
       if not wave.is_empty() and sim.command(f,"strike",objective,"",wave.map(func(u):return u.id)):

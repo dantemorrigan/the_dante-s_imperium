@@ -40,8 +40,13 @@ func _run() -> void:
  sim.configure_map("duel")
  var state := sim.start()
  var home: Vector2i = sim.capitals[0]
- check(sim.command(0,"train",home,"infantry",[]),"owned city trains infantry")
- check(sim.command(0,"train",home,"grenadier",[]),"owned city trains grenadier")
+ check(not sim.command(0,"train",home,"infantry",[]),"town cannot train units without a production building")
+ var yard := home+Vector2i(-1,0)
+ check(sim.command(0,"build",yard,"barracks",[]),"buildable barracks")
+ sim.build_at(yard).ready=1.0
+ check(sim.command(0,"train",yard,"infantry",[]),"barracks queues infantry")
+ check(sim.command(0,"train",yard,"grenadier",[]),"barracks queues grenadier")
+ state.build.clear()
  state.units.clear()
  var resource: Dictionary = state.resource_sites[0]
  var point := Vector2(resource.p)+Vector2(0.5,0.5)

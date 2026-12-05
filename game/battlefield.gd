@@ -214,7 +214,7 @@ func frame_camera(sim, screen_size: Vector2, usable: Rect2, zoom: float, _shift:
 func sync(state: Dictionary, sim, dt:float) -> void:
  if active:
   terrain.sync(state,sim)
-  pieces.sync(state,sim,dt,terrain)
+  pieces.sync(state,sim,dt,terrain,camera)
 
 func project(p: Vector2, above: float = 0.04) -> Vector2:
  return project_visual(Vector3(p.x,above,p.y))
