@@ -10,9 +10,11 @@ func run() -> void:
  n.make_host(true)
  for f in range(4):
   var loc: Vector2i = n.Sim.CAP[f]
+  n.sim.s.budget[f] = [230.0,170.0,80.0]
   n.sim.command(f,"build",loc+Vector2i(-1,0),"market",[])
   n.sim.command(f,"build",loc+Vector2i(1,0),"factory",[])
   n.sim.command(f,"build",loc+Vector2i(0,-1),"rig",[])
+  n.sim.command(f,"build",loc+Vector2i(2,0),"hangar",[])
  var squad: Array = n.sim.s.units.filter(func(u): return u.f == 0).map(func(u): return u.id)
  n.sim.command(0,"order",Vector2i(14,11),"",squad)
  for i in range(167):
@@ -25,5 +27,5 @@ func run() -> void:
   quit(1)
   return
  var result := image.save_png("/tmp/imperium-gameplay.png")
- print("VISUAL ",image.get_size()," png result=",result)
- quit(result)
+ print("VISUAL ",image.get_size()," png result=",result," building_textures=",n.atlas.models.keys())
+ quit(result if n.atlas.models.size() == 3 else 3)

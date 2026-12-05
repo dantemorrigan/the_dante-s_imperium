@@ -21,9 +21,21 @@ var fit := 25.0
 var drag_end := Vector2.ZERO
 const SHORT := ["Торговля","Завод","Топливо","Стена","Аэродром","Броня","Авиация","Импульс"]
 const TOOLS := ["Все","Рамка","+","−","Меню"]
+const BUILDING_PATHS := {
+ "capital":"res://game/assets/buildings/capital.png",
+ "factory":"res://game/assets/buildings/factory.png",
+ "hangar":"res://game/assets/buildings/hangar.png"
+}
+var models: Dictionary = {}
 
 func _ready() -> void:
  font = ThemeDB.fallback_font
+ for kind in BUILDING_PATHS:
+  if not ResourceLoader.exists(BUILDING_PATHS[kind],"Texture2D"):
+   continue
+  var tex := ResourceLoader.load(BUILDING_PATHS[kind],"Texture2D")
+  if tex is Texture2D:
+   models[kind] = tex
  clip = Control.new()
  clip.clip_contents = true
  clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -165,7 +177,8 @@ func background() -> void:
 
 func map_layer() -> void:
  var s: Dictionary = game.view
- paint.draw_rect(board.grow(2),EDGE)
+ paint.draw_rect(board,Color("#0c1a28"))
+ paint.draw_rect(board,EDGE,false,1)
  for y in range(Sim.H):
   for x in range(Sim.W):
    var p := Vector2i(x,y)
@@ -205,17 +218,20 @@ func map_layer() -> void:
   var c := faction(city.f)
   paint.draw_circle(at,tile*(0.78 if i < 4 else 0.50),Color(c,0.14))
   paint.draw_arc(at,tile*(0.72 if i < 4 else 0.46),0,TAU,30,Color(c,0.65),1.6,true)
-  tower(at+Vector2(-tile*0.13,0),"city",c,tile*(0.85 if i < 4 else 0.61))
+  tower(at,"capital" if i < 4 else "city",c,tile*(0.85 if i < 4 else 0.61))
   if city.prog > 0.0:
    paint.draw_arc(at,tile*0.83,-PI/2,-PI/2+TAU*(city.prog/(5.0 if i < 4 else 2.5)),24,faction(city.claim),3,true)
   var city_name: String = Sim.CITIES[i]
   var width := font.get_string_size(city_name,HORIZONTAL_ALIGNMENT_LEFT,-1,13).x
-  var label_offset := tile*(-1.78 if i < 4 else 0.65)
+  var label_offset := tile*(-2.05 if i < 4 else 0.65)
   paint.draw_rect(Rect2(at+Vector2(-width/2-4,label_offset),Vector2(width+8,18)),Color(0.024,0.052,0.076,0.9))
   line_text(at+Vector2(-width/2,label_offset+13),city_name,13,c.lightened(0.24))
  for b in s.build:
   var at := world(Vector2(b.p)+Vector2.ONE*0.5)
-  tower(at,b.kind,faction(b.f),tile*0.75)
+  if b.kind in models:
+   draw_building(at,b.kind,faction(b.f),tile*0.75,maxf(0.35,b.ready))
+  else:
+   tower(at,b.kind,faction(b.f),tile*0.75)
   if b.ready < 1:
    paint.draw_line(at+Vector2(-9,8),at+Vector2(-9+18*b.ready,8),Color("#ffd489"),2)
  var new_positions := {}
@@ -250,7 +266,28 @@ func map_layer() -> void:
 func poly(points: Array, col: Color) -> void:
  paint.draw_colored_polygon(PackedVector2Array(points),col)
 
+func draw_building(at: Vector2, kind: String, col: Color, scale: float, opacity: float) -> void:
+ var art: Texture2D = models[kind]
+ var wh := art.get_size()
+ var width := scale * (2.12 if kind == "capital" else 1.64)
+ var height := width*wh.y/maxf(1,wh.x)
+ var max_h := scale*(2.12 if kind == "capital" else 1.64)
+ if height > max_h:
+  width *= max_h/height
+  height = max_h
+ var shadow_col := Color(0.019,0.038,0.065,0.56*opacity)
+ paint.draw_circle(at+Vector2(0,scale*0.12),width*0.30,shadow_col)
+ var color := Color.WHITE.lerp(col.lightened(0.31),0.18)
+ color.a = opacity
+ paint.draw_texture_rect(art,Rect2(at+Vector2(-width/2,-height*0.723),Vector2(width,height)),false,color)
+ paint.draw_line(at+Vector2(-scale*0.31,scale*0.32),at+Vector2(scale*0.31,scale*0.32),Color(col,0.7*opacity),1.6,true)
+
 func tower(at: Vector2, kind: String, col: Color, scale: float) -> void:
+ if kind in models:
+  draw_building(at,kind,col,scale,1.0)
+  return
+ if kind == "capital":
+  kind = "city"
  if kind == "wall":
   var r := Rect2(at+Vector2(-0.63,-0.28)*scale,Vector2(1.26,0.57)*scale)
   box(r,Color("#324759"),col.darkened(0.21))

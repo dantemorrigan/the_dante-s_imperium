@@ -15,11 +15,13 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 [application]
 
 config/name="The Dante’s Imperium"
-config/version="0.2.0"
+config/version="0.2.1"
 run/main_scene="res://game/main.tscn"
 config/quit_on_go_back=false
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://game/icon.svg"
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0.027,0.063,0.106,1)
 
 [display]
 
