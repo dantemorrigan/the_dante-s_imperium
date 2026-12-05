@@ -27,8 +27,22 @@ var mini_texture: ImageTexture
 var mini_owners := PackedInt32Array()
 var mini_map_id := ""
 const EFFECT := Color("#e6bc76")
-const CARD_NAMES := ["Торговля","Завод","Топливный","Стена","Аэродром","Броня","Авиация","Ядр. удар","ПВО","Пулемёт","Пехота","Гранатомёт","Ядр. центр"]
-const DESCS := ["Доход кредитов","Производство сплава","Производство топлива","Защита рубежа","База для авиации","Захватывает клетки","Поддержка с воздуха","Удар по области","Защита от авиации","Защита от наземных отрядов","Разведка и захват","Против брони и зданий"]
+const CARDS := {
+ "market":["Торговля","Доход кредитов"],
+ "factory":["Завод","Производство сплава"],
+ "rig":["Топливный","Производство топлива"],
+ "wall":["Стена","Защита рубежа"],
+ "hangar":["Аэродром","База для авиации"],
+ "armor":["Броня","Захватывает клетки"],
+ "air":["Авиация","Поддержка с воздуха"],
+ "pulse":["Ядр. удар","Удар по области"],
+ "aa":["ПВО","Защита от авиации"],
+ "mg":["Пулемёт","Защита от наземных отрядов"],
+ "infantry":["Пехота","Разведка и захват"],
+ "grenadier":["Гранатомёт","Против брони и зданий"],
+ "silo":["Ядр. центр","Запуск требует полного здоровья"],
+}
+
 var tile := 25.0
 var font: Font
 var positions: Dictionary = {}
@@ -40,7 +54,6 @@ var map_shift := Vector2.ZERO
 var origin := Vector2.ZERO
 var fit := 25.0
 var drag_end := Vector2.ZERO
-const SHORT := ["Торговля","Завод","Топливо","Стена","Аэродром","Броня","Авиация","Импульс"]
 const TOOLS := ["Все","Рамка","+","−","Меню"]
 const BUILDING_PATHS := {
  "capital":"res://game/assets/field/command_center_icon.png",
@@ -802,7 +815,7 @@ func draw_dock() -> void:
   letter(tab.position+Vector2(12,25),"СТРОЙКА" if j == 0 else "АРМИЯ",16,INK,true)
  var hint: String = game.note
  if hint.is_empty():
-  hint = "Край экрана: камера"
+  hint = "WASD / край экрана: камера"
  var status_color := EFFECT if hint.begins_with("Приказ") or hint.begins_with("Нельзя") else DIM
  var sx := group_rect(1).end.x+10.0
  letter(Vector2(sx,hud.position.y+31),hint,15,status_color,true,maxf(0,tools_area.position.x-sx-8.0))
@@ -861,7 +874,7 @@ func draw_command(i: int) -> void:
   letter(key_box.position+Vector2(5,14),char(game.HOT[i]),13,DIM,true)
  var glyph := r.get_center()-Vector2(0,15)
  art_icon(k,glyph,minf(r.size.x*0.91,82),tint)
- var name: String = CARD_NAMES[i]
+ var name: String = CARDS.get(k,[str(game.LABELS.get(k,k)),""])[0]
  var px := 14 if r.size.x < 81 else 16
  var w := strong_font.get_string_size(name,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x
  letter(Vector2(r.position.x+maxf(3,(r.size.x-w)/2),r.end.y-28),name,px,INK,true,r.size.x-5)
@@ -891,8 +904,8 @@ func draw_preview() -> void:
  var kind := "capital"
  if not k.is_empty():
   kind = k
-  title = game.LABELS[k]
-  detail = DESCS[game.KINDS.find(k)]
+  title = str(game.LABELS.get(k,k))
+  detail = str(CARDS.get(k,[title,""])[1])
   hint = "Выберите клетку" if game.action == k else "Нажмите для выбора"
   if not affordable(k):
    hint = "Не хватает ресурсов"

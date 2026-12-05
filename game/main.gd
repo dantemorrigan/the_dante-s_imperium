@@ -14,7 +14,7 @@ const MAX_STATE := 160000
 const FIXED := 0.1
 const SHADE := [Color("#49bcff"),Color("#e96268"),Color("#ffcc70"),Color("#66edab")]
 const LABELS := {"market":"Торговый центр","factory":"Завод","rig":"Топливный узел","wall":"Стена","hangar":"Аэродром","armor":"Бронегруппа","air":"Авиация","pulse":"Ядерный удар","silo":"Ядерный центр","aa":"ПВО","mg":"Пулемётный пост","infantry":"Пехота","grenadier":"Гранатомётчики"}
-const HOT := [KEY_Q,KEY_W,KEY_E,KEY_R,KEY_T,KEY_A,KEY_F,KEY_X,KEY_1,KEY_2,KEY_3,KEY_4,KEY_Y]
+const HOT := [KEY_Q,KEY_G,KEY_E,KEY_R,KEY_T,KEY_Z,KEY_F,KEY_X,KEY_1,KEY_2,KEY_3,KEY_4,KEY_Y]
 const KINDS := ["market","factory","rig","wall","hangar","armor","air","pulse","aa","mg","infantry","grenadier","silo"]
 var sim = Sim.new()
 var view: Dictionary = {}
@@ -400,21 +400,36 @@ func change_faction(id: int) -> void:
   denied.rpc_id(peer,"Фракция уже занята игроком.")
  publish_lobby()
 
+const CAMERA_SPEED := 590.0
+
+func camera_keyboard_direction() -> Vector2:
+ if Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META) or Input.is_key_pressed(KEY_ALT):
+  return Vector2.ZERO
+ return Vector2(
+  int(Input.is_physical_key_pressed(KEY_D))-int(Input.is_physical_key_pressed(KEY_A)),
+  int(Input.is_physical_key_pressed(KEY_S))-int(Input.is_physical_key_pressed(KEY_W))
+ ).limit_length(1.0)
+
+func camera_direction_keyboard_or_edge(keyboard: Vector2, pointer: Vector2, viewport_size: Vector2) -> Vector2:
+ if not keyboard.is_zero_approx():
+  return keyboard.limit_length(1.0)
+ if not Rect2(Vector2.ZERO,viewport_size).has_point(pointer):
+  return Vector2.ZERO
+ var edge := 22.0
+ return Vector2(clampf((pointer.x-(viewport_size.x-edge))/edge,0,1)-clampf((edge-pointer.x)/edge,0,1),
+  clampf((pointer.y-(viewport_size.y-edge))/edge,0,1)-clampf((edge-pointer.y)/edge,0,1)).limit_length(1.0)
+
+func camera_push(dt: float, direction: Vector2) -> void:
+ edge_velocity = edge_velocity.lerp(-direction.limit_length(1.0)*CAMERA_SPEED,1.0-exp(-dt*12.0))
+ if edge_velocity.length_squared() > 0.1:
+  atlas.pan(edge_velocity*dt)
+
 func camera_edge(dt: float) -> void:
  if not running or loading or mobile or menu.visible or settings.visible or not get_window().has_focus() or dragging_camera or drag_from.x >= 0:
   edge_velocity = Vector2.ZERO
   return
- var p := get_viewport().get_mouse_position()
- var v := get_viewport_rect().size
- if p.x < 0 or p.y < 0 or p.x > v.x or p.y > v.y:
-  edge_velocity = Vector2.ZERO
-  return
- var edge := 22.0
- var dir := Vector2(clampf((p.x-(v.x-edge))/edge,0,1)-clampf((edge-p.x)/edge,0,1),
-  clampf((p.y-(v.y-edge))/edge,0,1)-clampf((edge-p.y)/edge,0,1))
- edge_velocity = edge_velocity.lerp(-dir.limit_length()*590.0,1.0-exp(-dt*12.0))
- if edge_velocity.length_squared() > 0.1:
-  atlas.pan(edge_velocity*dt)
+ var dir := camera_direction_keyboard_or_edge(camera_keyboard_direction(),get_viewport().get_mouse_position(),get_viewport_rect().size)
+ camera_push(dt,dir)
 
 func make_modal(layer: CanvasLayer, extent: Vector2) -> PanelContainer:
  var panel := PanelContainer.new()
@@ -1093,8 +1108,11 @@ func _unhandled_input(e: InputEvent) -> void:
     select_all()
    elif e.keycode in [KEY_COMMA,KEY_PERIOD]:
     atlas.rotate_map(-1 if e.keycode == KEY_COMMA else 1)
-   elif e.keycode in HOT:
-    choose(HOT.find(e.keycode))
+   else:
+    # Gameplay shortcuts stay on the same physical keys regardless of keyboard layout.
+    var physical: int = e.physical_keycode if e.physical_keycode!=KEY_NONE else e.keycode
+    if physical in HOT:
+     choose(HOT.find(physical))
   return
  if menu.visible or (mobile and e.device == InputEvent.DEVICE_ID_EMULATION):
   return
