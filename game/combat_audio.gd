@@ -102,7 +102,7 @@ func update_match(view: Dictionary, active: bool, viewport_center: Vector2) -> v
   var a: Vector2 = fx.a
   var b: Vector2 = fx.b
   var kind: String = fx.kind
-  if kind not in ["armor","air","infantry","grenadier","aa","mg","boom","pulse","capture"]:
+  if kind not in ["armor","air","air_strike","nuke","nuke_warning","infantry","grenadier","aa","mg","boom","pulse","capture"]:
    continue
   # The host decrements life by its fixed step. The inferred expiry tick stays
   # the same even if snapshots arrive late or the same event renders many times.
@@ -113,7 +113,7 @@ func update_match(view: Dictionary, active: bool, viewport_center: Vector2) -> v
   heard[id] = expiry+0.35
   var distance := minf(a.distance_to(viewport_center),b.distance_to(viewport_center))
   if distance <= 26.0:
-   var ranking := (100.0 if kind in ["boom","pulse"] else 40.0 if kind == "capture" else 60.0)-distance
+   var ranking := (100.0 if kind in ["boom","air_strike","nuke","pulse"] else 40.0 if kind == "capture" else 60.0)-distance
    new_events.append({"kind":kind,"id":id,"distance":distance,"rank":ranking})
  new_events.sort_custom(func(a, b): return a.rank > b.rank)
  var scene_budget := 5
@@ -127,7 +127,7 @@ func update_match(view: Dictionary, active: bool, viewport_center: Vector2) -> v
   var selector := posmod(ident.hash(),3)
   var spatial := 0.75 * distance
   match kind:
-   "boom","pulse":
+   "boom","air_strike","nuke","pulse":
     if blast_budget > 0 and _voice(BLASTS[selector%2],(-12.0 if kind=="pulse" else -14.0)-spatial,3,1.0):
      blast_budget -= 1
      scene_budget -= 1

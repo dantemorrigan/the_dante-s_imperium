@@ -1,4 +1,5 @@
 extends RefCounted
+const AirOrders := preload("res://game/air_orders.gd")
 
 const MapData = preload("res://game/maps.gd")
 const MAP_IDS := ["duel","teams"]
@@ -12,8 +13,11 @@ const NAMES := ["США","Россия","Китай","Иран"]
 const BUILD := {
  "market":[45,15,0,80], "factory":[35,25,0,90], "rig":[40,20,0,75],
  "wall":[10,20,0,130], "hangar":[65,45,10,110],
- "aa":[58,43,12,94], "mg":[48,35,0,95]
+ "aa":[58,43,12,94], "mg":[48,35,0,95], "silo":[175,100,70,200]
 }
+const ULTIMATE_COST := [150,40,90]
+const ULTIMATE_RADIUS := 6.6
+const ULTIMATE_COUNTDOWN := 2.3
 const TROOP := {
  "armor":[35,20,5,85,1.65,14,1.9], "air":[55,20,25,53,3.8,12,2.7],
  "infantry":[21,8,0,37,2.38,7,1.55], "grenadier":[32,14,3,42,1.92,12,2.22],
@@ -124,7 +128,7 @@ func start() -> Dictionary:
  owner.resize(width * height)
  owner.fill(-1)
  var budget: Array = [[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0]]
- s = {"map_id":map_id,"owner":owner,"sites":[],"resource_sites":[],"build":[],"units":[],"budget":budget,"fx":[],"time":0.0,"winner":-1,"winner_team":-1,"hold":0.0,"leader":-1,"leader_team":-1,"pulse":[0.0,0.0,0.0,0.0]}
+ s = {"map_id":map_id,"owner":owner,"sites":[],"resource_sites":[],"build":[],"ruins":[],"units":[],"budget":budget,"fx":[],"time":0.0,"winner":-1,"winner_team":-1,"hold":0.0,"leader":-1,"leader_team":-1,"ultimates":[],"pulse":[0.0,0.0,0.0,0.0]}
  for i: int in active_factions:
   budget[i] = [105.0,75.0,50.0]
   var home: Vector2i = capitals[i]
@@ -150,10 +154,125 @@ func start() -> Dictionary:
   s.owner[idx(resource.p)] = -1
  return s
 
+const FOOT_RADIUS := 0.205
+const ARMOR_RADIUS := 0.29
+const AVOID_ANGLES := [0.0,0.40,-0.40,0.74,-0.74,1.10,-1.10,1.49,-1.49,1.94,-1.94]
+var body_buckets: Dictionary = {}
+
+func _foot(kind: String) -> bool:
+ return kind=="infantry" or kind=="grenadier"
+
+func _radius(kind: String) -> float:
+ if _foot(kind):
+  return FOOT_RADIUS
+ return ARMOR_RADIUS if kind=="armor" else 0.0
+
+func _body_cell(p: Vector2) -> Vector2i:
+ return Vector2i(p.floor())
+
+func _walkable(p: Vector2, f: int) -> bool:
+ var at := _body_cell(p)
+ if not inside(at) or terrain[idx(at)] == 2:
+  return false
+ var wall := build_at(at)
+ return wall.is_empty() or wall.kind!="wall" or allied(wall.f,f)
+
+func _crowd_index() -> void:
+ body_buckets.clear()
+ for u in s.units:
+  if u.hp > 0 and _radius(u.kind)>0.0:
+   var cell := _body_cell(u.p)
+   if not body_buckets.has(cell):
+    body_buckets[cell] = []
+   body_buckets[cell].append(u)
+
+func _occupied(u: Dictionary, start: Vector2, end: Vector2) -> bool:
+ var cell := _body_cell(end)
+ for dz in range(-1,2):
+  for dx in range(-1,2):
+   for other in body_buckets.get(cell+Vector2i(dx,dz),[]):
+    if other.id==u.id or other.hp<=0 or (not _foot(u.kind) and not _foot(other.kind)):
+     continue
+    var required := _radius(u.kind)+_radius(other.kind)
+    var gap: float = end.distance_squared_to(other.p)
+    var old_gap: float = start.distance_squared_to(other.p)
+    if gap < required*required-0.000002 and gap<=old_gap+0.000001:
+     return true
+    if old_gap>=required*required and old_gap>.000001:
+     var nearest := Geometry2D.get_closest_point_to_segment(other.p,start,end)
+     if nearest.distance_squared_to(other.p)<required*required-0.000002:
+      return true
+ return false
+
+func _step_crowd(u: Dictionary, goal: Vector2, max_step: float) -> void:
+ var old: Vector2 = u.p
+ var diff := goal-old
+ if diff.length_squared()<0.00000001:
+  return
+ var delta := diff.limit_length(minf(max_step,0.22))
+ var best := old
+ var best_cost := INF
+ for angle: float in AVOID_ANGLES:
+  var direction := delta.rotated(angle)
+  var next := old+direction
+  if not _walkable(next,int(u.f)) or _occupied(u,old,next):
+   continue
+  if angle == 0.0:
+   best = next
+   break
+  var cost := next.distance_squared_to(goal)+absf(angle)*0.004
+  if cost<best_cost:
+   best_cost = cost
+   best = next
+ var cell := _body_cell(old)
+ var next_cell := _body_cell(best)
+ if cell!=next_cell:
+  if body_buckets.has(cell):
+   body_buckets[cell].erase(u)
+  if not body_buckets.has(next_cell):
+   body_buckets[next_cell] = []
+  body_buckets[next_cell].append(u)
+ u.p = best
+
+func _direct_ground(a: Vector2, b: Vector2, f: int) -> bool:
+ var count := maxi(1,ceili(a.distance_to(b)*5.0))
+ for i in range(1,count+1):
+  if not _walkable(a.lerp(b,float(i)/float(count)),f):
+   return false
+ return true
+
+func _spawn_slot(f: int, kind: String, p: Vector2) -> Vector2:
+ if _radius(kind)<=0.0:
+  return p
+ for ring in range(0,9):
+  var count := maxi(1,ring*8)
+  for i in count:
+   var offset := Vector2.RIGHT.rotated(TAU*float(i)/count)*float(ring)*0.47
+   var point := p+offset
+   if not _walkable(point,f):
+    continue
+   var free := true
+   for other in s.units:
+    var radius := _radius(other.kind)
+    if other.hp>0 and radius>0.0 and (_foot(kind) or _foot(other.kind)) and point.distance_to(other.p)<_radius(kind)+radius+0.02:
+     free = false
+     break
+   if free:
+    return point
+ return Vector2.INF
+
 func spawn(f: int, kind: String, p: Vector2) -> void:
  if f not in active_factions or not TROOP.has(kind):
   return
- s.units.append({"id":next_id,"f":f,"kind":kind,"p":p,"hp":TROOP[kind][3],"path":[],"cool":0.0})
+ var at := _spawn_slot(f,kind,p)
+ if not at.is_finite():
+  return
+ var unit := {"id":next_id,"f":f,"kind":kind,"p":at,"hp":TROOP[kind][3],"path":[],"cool":0.0}
+ if kind=="air":
+  unit["heading"] = Vector2.RIGHT if f%2==0 else Vector2.LEFT
+  unit["altitude"] = AirOrders.CRUISE_HEIGHT
+  AirOrders.relocate(unit,at)
+ s.units.append(unit)
  next_id += 1
 
 func pay(f: int, cost: Array) -> bool:
@@ -171,35 +290,100 @@ func build_at(p: Vector2i) -> Dictionary:
    return b
  return {}
 
-func route(u: Dictionary, p: Vector2i) -> void:
+func route(u: Dictionary, p: Vector2i, end: Vector2 = Vector2.INF) -> void:
  if u.kind == "air":
-  u.path = [p]
+  AirOrders.relocate(u,Vector2(p)+Vector2(0.5,0.5))
   return
- var from := Vector2i(u.p)
+ var from := _body_cell(u.p)
  if not inside(from) or not inside(p) or terrain[idx(p)] == 2:
   return
+ u.erase("arrival")
  u.path = Array(astar.get_id_path(from,p))
  if u.path.size() > 0:
   u.path.pop_front()
+  if _foot(u.kind) and end.is_finite():
+   u.arrival = end
+   if u.path.is_empty() and u.p.distance_squared_to(end)>0.0004:
+    u.path = [p]
+
+func _formation(center: Vector2, f: int, needed: int, reserve_center: bool) -> Array[Vector2]:
+ var slots: Array[Vector2] = []
+ for ring in range(1 if reserve_center else 0,10):
+  var count := maxi(1,ring*6)
+  for i in count:
+   var p := center+Vector2.RIGHT.rotated(TAU*(float(i)/count+float(ring%2)*0.0625))*float(ring)*0.54
+   if _walkable(p,f):
+    slots.append(p)
+   if slots.size()>=needed:
+    return slots
+ return slots
 
 func command(f: int, action: String, where: Vector2i, choice: String, ids: Array) -> bool:
  if f not in active_factions or not inside(where) or s.winner >= 0:
   return false
  match action:
+  "strike","capture_building":
+   var object := build_at(where)
+   if object.is_empty() or object.hp<=0 or allied(object.f,f) or ids.size()>96:
+    return false
+   if action=="capture_building" and (object.kind=="wall" or object.ready<1.0):
+    return false
+   var affected := 0
+   for u in s.units:
+    if u.f!=f or u.id not in ids or u.hp<=0:
+     continue
+    if action=="capture_building" and not _foot(u.kind):
+     continue
+    if u.kind=="air":
+     AirOrders.strike(u,where,affected)
+    else:
+     _set_objective(u,where,action,affected)
+    affected += 1
+   return affected>0
   "order":
    if ids.size() > 96:
     return false
-   var any := false
+   var group: Array = []
+   var feet := 0
+   var heavy := false
    for u in s.units:
     if u.f == f and u.id in ids:
+     group.append(u)
+     if _foot(u.kind):
+      feet += 1
+     elif _radius(u.kind)>0.0:
+      heavy = true
+   var marks: Array = _formation(Vector2(where)+Vector2(0.5,0.5),f,feet,heavy) if group.size()>1 and feet>0 and terrain[idx(where)]!=2 else []
+   var wing := 0
+   for u in group:
+    u.erase("building_order")
+    u.erase("building_cell")
+    if u.kind=="air":
+     var offset := Vector2.from_angle(float(wing)*2.39996)*0.45*sqrt(float(wing))
+     AirOrders.relocate(u,Vector2(where)+Vector2(0.5,0.5)+offset,wing)
+     wing += 1
+     continue
+    if not _foot(u.kind) or marks.is_empty():
      route(u,where)
-     any = true
-   return any
+     continue
+    var nearest := 0
+    var gap := INF
+    for i in marks.size():
+     var d: float = u.p.distance_squared_to(marks[i])
+     if d<gap:
+      gap = d
+      nearest = i
+    var position: Vector2 = marks.pop_at(nearest)
+    route(u,_body_cell(position),position)
+   return not group.is_empty()
   "build":
    if not BUILD.has(choice) or terrain[idx(where)] == 2 or s.owner[idx(where)] != f or where in sites or resource_tiles.has(where) or not build_at(where).is_empty() or s.build.size() >= 160:
     return false
+   if choice=="silo" and s.build.any(func(b):return b.f==f and b.kind=="silo" and b.hp>0):
+    return false
    if not pay(f, BUILD[choice]):
     return false
+   s.ruins = s.ruins.filter(func(r): return r.p!=where)
    s.build.append({"p":where,"kind":choice,"f":f,"hp":BUILD[choice][3],"ready":0.0,"cool":0.0})
    return true
   "train":
@@ -218,19 +402,103 @@ func command(f: int, action: String, where: Vector2i, choice: String, ids: Array
    spawn(f,choice,Vector2(where)+Vector2(0.5,0.5))
    return true
   "pulse":
-   if s.pulse[f] > 0.0 or not pay(f,[150,40,90]):
+   var center := launch_center(f)
+   if center.is_empty() or s.pulse[f]>0.0 or s.ultimates.any(func(e):return e.f==f) or not pay(f,ULTIMATE_COST):
     return false
-   s.pulse[f] = 100.0
    var point := Vector2(where)+Vector2(0.5,0.5)
-   for u in s.units:
-    if u.p.distance_to(point) < 2.45 and (map_id == "classic" or not allied(f,u.f)):
-     u.hp -= 65
-   for b in s.build:
-    if (Vector2(b.p)+Vector2(0.5,0.5)).distance_to(point) < 2.45 and (map_id == "classic" or not allied(f,b.f)):
-     b.hp -= 85
-   s.fx.append({"a":point,"b":point,"life":1.5,"f":f,"kind":"pulse"})
+   var execute: float = s.time+ULTIMATE_COUNTDOWN
+   var warning := {"a":point,"b":point,"life":ULTIMATE_COUNTDOWN,"duration":ULTIMATE_COUNTDOWN,"f":f,"kind":"nuke_warning","radius":ULTIMATE_RADIUS}
+   s.ultimates.append({"p":point,"f":f,"source":center.p,"time":execute,"warning":warning})
+   s.fx.append(warning)
    return true
  return false
+
+func launch_center(f: int) -> Dictionary:
+ for b in s.build:
+  if b.f==f and b.kind=="silo" and b.ready>=1.0 and b.hp>=BUILD.silo[3]:
+   return b
+ return {}
+
+func _resolve_ultimates() -> void:
+ var pending: Array = []
+ for event in s.ultimates:
+  var f: int = event.f
+  var b := build_at(event.source)
+  if b.is_empty() or b.f!=f or b.kind!="silo" or b.ready<1.0 or b.hp<BUILD.silo[3]:
+   event.warning.life = 0.0
+   earn(f,ULTIMATE_COST[0],ULTIMATE_COST[1],ULTIMATE_COST[2])
+   continue
+  if s.time<event.time:
+   pending.append(event)
+   continue
+  var point: Vector2 = event.p
+  s.pulse[f] = 100.0
+  for u in s.units:
+   if not allied(f,u.f) and u.p.distance_squared_to(point) <= ULTIMATE_RADIUS*ULTIMATE_RADIUS:
+    u.hp -= 260.0
+  for structure in s.build:
+   var p := Vector2(structure.p)+Vector2(.5,.5)
+   if not allied(f,structure.f) and p.distance_squared_to(point)<=ULTIMATE_RADIUS*ULTIMATE_RADIUS:
+    structure.hp -= 320.0
+  s.fx.append({"a":point,"b":point,"life":3.2,"duration":3.2,"f":f,"kind":"nuke","radius":ULTIMATE_RADIUS})
+ s.ultimates = pending
+
+func _set_objective(u: Dictionary, where: Vector2i, mode: String, lane: int) -> void:
+ u["building_order"] = mode
+ u["building_cell"] = where
+ u.path = []
+ u.erase("arrival")
+ var center := Vector2(where)+Vector2(.5,.5)
+ var distance: float = center.distance_to(u.p)
+ var band: float = .89 if mode=="capture_building" else maxf(.62,float(TROOP[u.kind][6])*.77)
+ if distance<=band:
+  return
+ var approach: Vector2 = center.direction_to(u.p)
+ if approach.is_zero_approx():
+  approach = Vector2.RIGHT
+ var lanes := [0.0,.38,-.38,.75,-.75,1.09,-1.09,1.50,-1.50,PI]
+ for i in lanes.size():
+  var angle: float = lanes[(i+lane)%lanes.size()]
+  var aim := center+approach.rotated(angle)*band
+  if not _walkable(aim,u.f):
+   continue
+  route(u,_body_cell(aim),aim if _foot(u.kind) else Vector2.INF)
+  if not u.path.is_empty():
+   return
+
+func _resolve_building_captures(dt: float) -> void:
+ for b in s.build:
+  if b.hp<=0 or b.ready<1.0 or b.kind=="wall":
+   continue
+  var center := Vector2(b.p)+Vector2(.5,.5)
+  var mask := 0
+  var denied := false
+  for u in s.units:
+   if u.hp<=0 or u.kind=="air" or u.p.distance_squared_to(center)>1.64:
+    continue
+   if allied(u.f,b.f):
+    denied = true
+   elif _foot(u.kind) and u.get("building_order","")=="capture_building" and u.get("building_cell",Vector2i(-1,-1))==b.p:
+    mask |= 1<<u.f
+  var flag := _sole_team(mask)
+  var progress: float = float(b.get("claim_progress",0.0))
+  if denied or flag<0:
+   b["claim_progress"] = maxf(0.0,progress-dt*1.25)
+   continue
+  if int(b.get("claim_team",-1))!=flag:
+   progress = 0.0
+  var faction: int = _faction_at(mask,int(b.get("claim_f",-1)))
+  b["claim_team"] = flag
+  b["claim_f"] = faction
+  b["claim_progress"] = progress+dt
+  if b.claim_progress >= 4.2:
+   b.f = faction
+   b["claim_progress"] = 0.0
+   b["claim_team"] = -1
+   b["claim_f"] = -1
+   b.cool = .6
+   s.owner[idx(b.p)] = faction
+   s.fx.append({"a":center,"b":center,"life":0.9,"f":faction,"kind":"capture"})
 
 func tick(dt: float, bots: Array) -> void:
  if s.winner >= 0:
@@ -257,14 +525,33 @@ func tick(dt: float, bots: Array) -> void:
    "factory": earn(b.f,0,dt*1.35,0)
    "rig": earn(b.f,0,0,dt*1.6)
    "aa","mg": _defend(b,dt)
+ _crowd_index()
  for u in s.units:
   if u.hp <= 0:
    continue
   u.cool = maxf(0,u.cool-dt)
   var spec: Array = TROOP[u.kind]
+  if u.kind=="air":
+   AirOrders.step(self,u,dt,spec[4])
+   continue
   var target := {}
   var impact := Vector2.ZERO
   var dist: float = spec[6]
+  var mode: String = u.get("building_order","")
+  var cell: Vector2i = u.get("building_cell",Vector2i(-1,-1))
+  var focus: Dictionary = build_at(cell) if mode!="" else {}
+  if not focus.is_empty() and (focus.hp<=0 or allied(u.f,focus.f)):
+   focus = {}
+  if focus.is_empty() and mode!="":
+   u.erase("building_order")
+   u.erase("building_cell")
+   mode = ""
+  elif mode=="strike":
+   var fp := Vector2(cell)+Vector2(.5,.5)
+   if u.p.distance_to(fp)<=dist:
+    target = focus
+    impact = fp
+    dist = 0.0
   for e in s.units:
    if allied(e.f,u.f) or e.hp <= 0 or (e.kind == "air" and u.kind in ["infantry","grenadier"]):
     continue
@@ -274,7 +561,7 @@ func tick(dt: float, bots: Array) -> void:
     impact = e.p
     dist = d
   for b in s.build:
-   if allied(b.f,u.f) or b.hp <= 0:
+   if allied(b.f,u.f) or b.hp <= 0 or (mode=="capture_building" and b.p==cell):
     continue
    var bp := Vector2(b.p)+Vector2(0.5,0.5)
    var d: float = u.p.distance_to(bp)
@@ -287,23 +574,41 @@ func tick(dt: float, bots: Array) -> void:
    var damage: float = spec[5]
    if u.kind == "grenadier":
     damage *= 1.65 if target.get("kind") == "armor" or target.has("ready") else 0.85
+   elif u.kind == "armor" and target.has("ready"):
+    damage *= 1.55
    elif u.kind == "infantry" and target.get("kind") == "armor":
     damage *= 0.54
    target.hp -= damage
-   s.fx.append({"a":u.p,"b":impact,"life":0.26,"f":u.f,"kind":u.kind})
-  if not u.path.is_empty() and (target.is_empty() or u.kind == "air"):
+   var effect := {"a":u.p,"b":impact,"life":0.26,"f":u.f,"kind":u.kind}
+   if u.kind in ["infantry","grenadier"]:
+    effect["unit_id"] = int(u.id)
+    effect["shot_at"] = float(s.time)
+   s.fx.append(effect)
+  var executing: bool = mode=="capture_building" or (mode=="strike" and not focus.is_empty() and u.p.distance_squared_to(Vector2(cell)+Vector2(.5,.5))>float(spec[6])*float(spec[6]))
+  if not u.path.is_empty() and (target.is_empty() or executing):
+   if _foot(u.kind) and u.has("arrival") and u.path.size()>1 and u.p.distance_squared_to(u.arrival)<6.25 and _direct_ground(u.p,u.arrival,u.f):
+    u.path = [_body_cell(u.arrival)]
    var p: Vector2i = u.path[0]
-   var center := Vector2(p) + Vector2(0.5,0.5)
+   var center: Vector2 = u.get("arrival",Vector2(p)+Vector2(0.5,0.5)) if u.path.size()==1 else Vector2(p)+Vector2(0.5,0.5)
    var wall := build_at(p)
    if u.kind == "air" or wall.is_empty() or wall.kind != "wall" or allied(wall.f,u.f):
-    u.p = u.p.move_toward(center, spec[4]*dt)
-    if u.p.distance_to(center) < 0.02:
+    if _radius(u.kind)>0.0:
+     _step_crowd(u,center,spec[4]*dt)
+    else:
+     u.p = u.p.move_toward(center, spec[4]*dt)
+    var reach := 0.24 if u.path.size()>1 and _radius(u.kind)>0.0 else 0.025
+    if u.p.distance_to(center) < reach:
      u.path.pop_front()
  for u in s.units:
   if u.hp <= 0:
    s.fx.append({"a":u.p,"b":u.p,"life":0.65,"f":u.f,"kind":"boom"})
+ _resolve_building_captures(dt)
+ _resolve_ultimates()
  for b in s.build:
   if b.hp <= 0:
+   if s.ruins.size()>=128:
+    s.ruins.pop_front()
+   s.ruins.append({"p":b.p,"kind":b.kind})
    var p := Vector2(b.p)+Vector2(0.5,0.5)
    s.fx.append({"a":p,"b":p,"life":0.75,"f":b.f,"kind":"boom"})
  s.units = s.units.filter(func(u): return u.hp > 0)
@@ -501,6 +806,11 @@ func replica() -> Dictionary:
  var copy := s.duplicate()
  var units: Array = []
  for u in s.units:
-  units.append({"id":u.id,"f":u.f,"kind":u.kind,"p":u.p,"hp":u.hp})
+  var item := {"id":u.id,"f":u.f,"kind":u.kind,"p":u.p,"hp":u.hp}
+  if u.kind=="air":
+   item["altitude"] = u.get("altitude",AirOrders.CRUISE_HEIGHT)
+   item["heading"] = u.get("heading",Vector2.RIGHT)
+   item["air_phase"] = u.get("air_phase","cruise")
+  units.append(item)
  copy.units = units
  return copy

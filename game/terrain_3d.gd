@@ -2,6 +2,7 @@ extends Node3D
 ## Cheap 3D battlefield drawn in vertex-color batches. Cell x/y maps to world x/z.
 
 const Scenery := preload("res://game/field_scenery.gd")
+const MicroLandmarks := preload("res://game/micro_landmarks.gd")
 const PROP_KEYS := ["barrier","container","fuel_tank","rubble","road_marker","pallets","service_hut","stump"]
 const FACTIONS := [Color("#65caff"),Color("#fb6f77"),Color("#ffce6b"),Color("#78edb4")]
 const MEADOW := Color("#6d6c5e")
@@ -23,6 +24,7 @@ var pavement: ShaderMaterial
 var vertices := PackedVector3Array()
 var colors := PackedColorArray()
 var rng := RandomNumberGenerator.new()
+var micro_landmarks := MicroLandmarks.new()
 
 func _ready() -> void:
  flat = _material(false)
@@ -76,6 +78,7 @@ func sync(state: Dictionary, sim) -> void:
  if territory != owners:
   owners = territory.duplicate()
   _build_borders()
+ micro_landmarks.sync_buildings(state.get("build",[]))
 
 func _read(x: int, z: int) -> int:
  if x < 0 or z < 0 or x >= dimensions.x or z >= dimensions.y:
@@ -103,6 +106,9 @@ func _land_quad(a: Vector3,b: Vector3,c: Vector3,d: Vector3,x: int,z: int) -> vo
  var cd := _ground_color(x,z+1)
  vertices.append_array(PackedVector3Array([a,b,c,a,c,d]))
  colors.append_array(PackedColorArray([ca,cb,cc,ca,cc,cd]))
+
+func ground_height(p: Vector2) -> float:
+ return _height(p.x,p.y)
 
 func _height(x: float, z: float) -> float:
  return sin(x*0.52+cos(z*0.39))*cos(z*0.46)*0.041
@@ -201,6 +207,9 @@ func _build_land(sim) -> void:
     roads_tiles[a].append(b)
    if not roads_tiles.has(b):
     roads_tiles[b] = []
+ micro_landmarks.plan(map_key,self,reserved,roads_tiles,sim.capitals)
+ for tile in micro_landmarks.cells:
+  reserved[tile] = true
  for z in range(dimensions.y):
   for x in range(dimensions.x):
    var kind := _read(x,z)
@@ -259,6 +268,7 @@ func _build_land(sim) -> void:
      _prop(props,choices[posmod(floori(hashv/25.0),4)],_surf(adjacent.x,adjacent.y,0.02),rng.randf_range(0.64,0.86),-tangent.angle())
  var land := _instance(static_root,"LandAndWater",earth)
  land.mesh = _take_mesh()
+ micro_landmarks.mount(land)
  # Unplayable dark apron: the landscape continues beyond the board instead of floating.
  var w := float(dimensions.x)
  var h := float(dimensions.y)

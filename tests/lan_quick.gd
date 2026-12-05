@@ -4,6 +4,7 @@ var args: PackedStringArray
 var elapsed := 0.0
 var made_order := false
 var finishing := false
+var host_saw_at := -1.0
 
 func _initialize() -> void:
  call_deferred("start")
@@ -35,8 +36,11 @@ func _process(dt: float) -> bool:
   if game.running and game.sim.s.build.any(func(b): return b.kind == "market"):
    var right_faction := 1 if expected == "duel" else 3
    var passed: bool = game.sim.s.build.any(func(b): return b.f == right_faction and b.kind == "market")
-   print("LAN HOST ",expected," command accepted as slot ",right_faction,": ",passed)
-   finish(0 if passed else 1)
+   if host_saw_at<0.0:
+    host_saw_at=elapsed
+    print("LAN HOST ",expected," command accepted as slot ",right_faction,": ",passed)
+   if elapsed-host_saw_at>.35:
+    finish(0 if passed else 1)
  else:
   if game.running and not game.loading and not made_order:
    if game.sim.map_id != expected or game.faction_name(game.slot) != ("Иран" if expected == "duel" else "Китай") or not game.view.has("visibility"):
@@ -47,6 +51,8 @@ func _process(dt: float) -> bool:
    var p: Vector2i = game.sim.capitals[game.slot]+Vector2i(-1,0)
    game.order("build",p,"market",[])
    print("LAN GUEST ",game.sim.map_id," slot=",game.slot," sent first construction")
+  if game.running and made_order and game.view.build.any(func(b):return b.f==game.slot and b.kind=="market"):
+   print("LAN GUEST ",expected," verified authoritative construction snapshot")
    finish(0)
  return false
 

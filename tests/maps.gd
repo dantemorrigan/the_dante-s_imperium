@@ -58,7 +58,12 @@ func _run() -> void:
  check(site.f == 3,"allied handover preserves capture progress")
  var allied_hp: int = s.units[0].hp
  s.budget[0] = [400,100,100]
- check(sim.command(0,"pulse",site.p,"",[]) and s.units[0].hp == allied_hp,"pulse does not damage allies in 2v2")
+ var operating := {"p":sim.capitals[0]+Vector2i(-1,0),"kind":"silo","f":0,"hp":Sim.BUILD.silo[3],"ready":1.0,"cool":0.0}
+ s.build.append(operating)
+ check(sim.command(0,"pulse",site.p,"",[]),"ultimate accepts healthy launch center")
+ s.time += Sim.ULTIMATE_COUNTDOWN+0.1
+ sim._resolve_ultimates()
+ check(s.units[0].hp == allied_hp,"ultimate does not damage allies in 2v2")
  s.sites[1].f = 3
  for i in range(451):
   sim.influence(0.1)

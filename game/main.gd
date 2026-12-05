@@ -4,22 +4,25 @@ const Sim = preload("res://game/sim.gd")
 const Atlas = preload("res://game/atlas.gd")
 const MenuMusic = preload("res://game/menu_music.gd")
 const CombatAudio = preload("res://game/combat_audio.gd")
-const PORT := 26431
-const PROTO := 4
-const BUILD_VERSION := "0.4.0-dev"
+const NetAddress := preload("res://game/net_address.gd")
+const PORT := NetAddress.DEFAULT_PORT
+const PROTO := 5
+const BUILD_VERSION := "0.5.0-dev"
 const JOIN_DEADLINE := 10.0
 const CHUNK := 960
 const MAX_STATE := 160000
 const FIXED := 0.1
 const SHADE := [Color("#49bcff"),Color("#e96268"),Color("#ffcc70"),Color("#66edab")]
-const LABELS := {"market":"Торговый центр","factory":"Завод","rig":"Топливный узел","wall":"Стена","hangar":"Аэродром","armor":"Бронегруппа","air":"Авиация","pulse":"Импульс","aa":"ПВО","mg":"Пулемётный пост","infantry":"Пехота","grenadier":"Гранатомётчики"}
-const HOT := [KEY_Q,KEY_W,KEY_E,KEY_R,KEY_T,KEY_A,KEY_F,KEY_X,KEY_1,KEY_2,KEY_3,KEY_4]
-const KINDS := ["market","factory","rig","wall","hangar","armor","air","pulse","aa","mg","infantry","grenadier"]
+const LABELS := {"market":"Торговый центр","factory":"Завод","rig":"Топливный узел","wall":"Стена","hangar":"Аэродром","armor":"Бронегруппа","air":"Авиация","pulse":"Ядерный удар","silo":"Ядерный центр","aa":"ПВО","mg":"Пулемётный пост","infantry":"Пехота","grenadier":"Гранатомётчики"}
+const HOT := [KEY_Q,KEY_W,KEY_E,KEY_R,KEY_T,KEY_A,KEY_F,KEY_X,KEY_1,KEY_2,KEY_3,KEY_4,KEY_Y]
+const KINDS := ["market","factory","rig","wall","hangar","armor","air","pulse","aa","mg","infantry","grenadier","silo"]
 var sim = Sim.new()
 var view: Dictionary = {}
 var seats: Dictionary = {}
 var rate: Dictionary = {}
 var selected: Array = []
+var control_groups: Dictionary = {}
+var listening_port := PORT
 var slot := -1
 var running := false
 var joining := false
@@ -54,6 +57,18 @@ var map_row: HBoxContainer
 var entry_row: HBoxContainer
 var address_row: HBoxContainer
 var settings_btn: Button
+var menu_page := "home"
+var menu_subtitle: Label
+var menu_home_row: HBoxContainer
+var menu_network_row: HBoxContainer
+var menu_nav_solo: Button
+var menu_nav_multi: Button
+var menu_nav_lan: Button
+var menu_nav_internet: Button
+var menu_back: Button
+var menu_settings_row: HBoxContainer
+var host_port_row: HBoxContainer
+var host_port_edit: SpinBox
 var loading_text: Label
 var loading_bar: ProgressBar
 var loading := false
@@ -64,7 +79,7 @@ var factions: Dictionary = {}
 var hud_group := 0
 var edge_velocity := Vector2.ZERO
 const CAPITAL_NAMES := ["Вашингтон","Москва","Пекин","Тегеран"]
-const HUD_GROUPS := [[0,1,2,3,4,8,9],[5,6,10,11,7]]
+const HUD_GROUPS := [[0,1,2,3,4,8,9,12],[5,6,10,11,7]]
 var test_mode := ""
 var test_time := 0.0
 var test_actions := false
@@ -109,7 +124,7 @@ func _ready() -> void:
  multiplayer.peer_connected.connect(on_peer)
  multiplayer.peer_disconnected.connect(on_leave)
  multiplayer.connected_to_server.connect(on_connected)
- multiplayer.connection_failed.connect(func(): fail("Не удалось подключиться. Проверьте адрес хоста и UDP 26431."))
+ multiplayer.connection_failed.connect(func(): fail("Не удалось подключиться. Проверьте адрес хоста и UDP-порт хоста."))
  multiplayer.server_disconnected.connect(func(): fail("Хост завершил матч или отключился."))
  prepare_fonts()
  if ResourceLoader.exists("res://game/vision.gd"):
@@ -153,7 +168,7 @@ func _notification(what: int) -> void:
 func make_menu() -> void:
  var layer := CanvasLayer.new()
  add_child(layer)
- menu = make_modal(layer,Vector2(730,525))
+ menu = make_modal(layer,Vector2(730,551))
  var col := VBoxContainer.new()
  col.add_theme_constant_override("separation",10)
  menu.add_child(col)
@@ -185,6 +200,20 @@ func make_menu() -> void:
  tagline.add_theme_font_size_override("font_size",17)
  col.add_child(tagline)
  col.add_child(HSeparator.new())
+ menu_subtitle = Label.new()
+ menu_subtitle.add_theme_font_override("font",ui_bold)
+ menu_subtitle.add_theme_font_size_override("font_size",19)
+ menu_subtitle.modulate = Color("#dcecf4")
+ col.add_child(menu_subtitle)
+ menu_home_row = make_row(col)
+ menu_nav_solo = button(menu_home_row,"Одиночная игра с ботами",func(): show_menu_page("solo"))
+ menu_nav_multi = button(menu_home_row,"Мультиплеер",func(): show_menu_page("multi"))
+ menu_nav_solo.add_theme_stylebox_override("normal",button_style(Color("#16455e"),Color("#3a8daf")))
+ menu_network_row = make_row(col)
+ menu_nav_lan = button(menu_network_row,"Локальная сеть",func(): show_menu_page("lan"))
+ menu_nav_internet = button(menu_network_row,"Интернет по IP",func(): show_menu_page("internet"))
+ for choice in [menu_nav_solo,menu_nav_multi,menu_nav_lan,menu_nav_internet]:
+  choice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
  var row := make_row(col)
  map_row = row
  setting_label(row,"Карта матча")
@@ -198,14 +227,22 @@ func make_menu() -> void:
  faction_choice.select(0)
  row = make_row(col)
  entry_row = row
- solo_btn = button(row,"Сыграть с ботами",func(): make_host(true))
- host_btn = button(row,"Создать LAN",func(): make_host(false))
- solo_btn.add_theme_stylebox_override("normal", button_style(Color("#16455e"),Color("#3a8daf")))
- settings_btn = button(row,"Настройки",open_settings)
+ solo_btn = button(row,"Начать игру с ботами",func(): make_host(true))
+ host_btn = button(row,"Создать матч",func(): make_host(false))
+ solo_btn.add_theme_stylebox_override("normal",button_style(Color("#16455e"),Color("#3a8daf")))
+ host_port_row = make_row(col)
+ setting_label(host_port_row,"UDP-порт хоста")
+ host_port_edit = SpinBox.new()
+ host_port_edit.min_value = 1
+ host_port_edit.max_value = 65535
+ host_port_edit.value = 7777
+ host_port_edit.custom_minimum_size = Vector2(114,36)
+ host_port_edit.get_line_edit().select_all_on_focus = true
+ host_port_row.add_child(host_port_edit)
  row = make_row(col)
  address_row = row
  ip_edit = LineEdit.new()
- ip_edit.placeholder_text = "Локальный IP хоста"
+ ip_edit.placeholder_text = "IP хоста или IP:порт"
  ip_edit.max_length = 254
  ip_edit.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_URL
  var prefs := ConfigFile.new()
@@ -226,7 +263,10 @@ func make_menu() -> void:
  launch_btn = button(row,"Начать матч",begin)
  reset_btn = button(row,"Покинуть комнату",func(): ask_exit("match"))
  resume_btn = button(row,"Продолжить матч",toggle_pause)
- quit_btn = button(row,"Выйти из игры",func(): ask_exit("game"))
+ menu_settings_row = make_row(col)
+ menu_back = button(menu_settings_row,"Назад",menu_go_back)
+ settings_btn = button(menu_settings_row,"Настройки",open_settings)
+ quit_btn = button(menu_settings_row,"Выйти из игры",func(): ask_exit("game"))
  status = Label.new()
  status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
  status.custom_minimum_size = Vector2(498,44)
@@ -260,6 +300,7 @@ func on_exit_confirmed() -> void:
    multiplayer.multiplayer_peer.close()
   get_tree().quit()
  else:
+  menu_page = "home"
   fail("Вы вернулись в главное меню.")
  exit_pending = ""
 
@@ -588,9 +629,59 @@ func _input(e: InputEvent) -> void:
    resolution_select.disabled = window_mode != 0
   get_viewport().set_input_as_handled()
 
+func show_menu_page(page: String) -> void:
+ if not page in ["home","solo","multi","lan","internet"] or running or host or joining or slot>=0:
+  return
+ menu_page = page
+ note = ""
+ refresh_menu()
+
+func menu_go_back() -> void:
+ show_menu_page("multi" if menu_page in ["lan","internet"] else "home")
+
 func refresh_menu() -> void:
  if not is_instance_valid(roster):
   return
+ var busy := host or joining or slot>=0
+ var page := menu_page
+ # Smoke launchers and other entry points can connect directly without a menu click.
+ if busy and page not in ["lan","internet"]:
+  page = "lan"
+ var network := page in ["lan","internet"]
+ var choosing := not running and (page=="solo" or network)
+ var titles := {"home":"ВЫБЕРИТЕ РЕЖИМ","solo":"ОДИНОЧНАЯ ИГРА С БОТАМИ","multi":"МУЛЬТИПЛЕЕР","lan":"ЛОКАЛЬНАЯ СЕТЬ","internet":"ИНТЕРНЕТ ПО IP"}
+ var hints := {
+  "home":"Одиночный бой или сетевой матч до четырёх игроков.",
+  "solo":"Выберите карту и фракцию. Остальные места займут боты.",
+  "multi":"Одна сеть Wi-Fi или прямой вход по публичному адресу хоста.",
+  "lan":"В одной сети введите локальный IP хоста. Пустые места займут боты.",
+  "internet":"Введите публичный IP хоста и порт. Хосту нужен входящий доступ по UDP."
+ }
+ menu_subtitle.text = "МАТЧ" if running else titles[page]
+ menu_home_row.visible = not running and page=="home"
+ menu_network_row.visible = not running and page=="multi"
+ map_row.visible = choosing
+ entry_row.visible = choosing and not busy
+ host_port_row.visible = not running and network and not busy
+ address_row.visible = not running and network and not host
+ ip_edit.placeholder_text = "Публичный IP хоста или IP:порт" if page=="internet" else "Локальный IP хоста или IP:порт"
+ menu_back.visible = not running and page!="home" and not busy
+ settings_btn.visible = running or not busy
+ quit_btn.visible = running or page=="home"
+ menu_settings_row.visible = menu_back.visible or settings_btn.visible or quit_btn.visible
+ solo_btn.visible = page=="solo"
+ host_btn.visible = network
+ launch_btn.visible = host and not offline and not running
+ resume_btn.visible = running
+ reset_btn.visible = running or busy
+ reset_btn.text = "Выйти из матча" if running else "Покинуть комнату"
+ roster.visible = busy
+ faction_choice.disabled = joining or running
+ map_choice.disabled = busy
+ host_btn.disabled = busy
+ solo_btn.disabled = busy
+ join_btn.disabled = busy
+ ip_edit.editable = not busy
  var lines := PackedStringArray()
  for i in sim.active_factions:
   var entry := "Бот"
@@ -598,27 +689,11 @@ func refresh_menu() -> void:
    if seats[peer] == i:
     entry = "Вы" if i == slot else "Игрок"
   lines.append("%s: %s (%s)" % [faction_name(i),entry,"А" if sim.team_for(i)==0 else "Б"])
- roster.visible = host or joining or slot >= 0
  roster.text = "    •    ".join(lines)
  roster.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
- status.text = note
- resume_btn.visible = running
- map_row.visible = not running
- address_row.visible = not running
- solo_btn.visible = not running
- host_btn.visible = not running
- launch_btn.visible = host and not offline
- reset_btn.visible = host or joining or slot >= 0
- reset_btn.text = "Выйти из матча" if running else "Покинуть комнату"
- faction_choice.disabled = joining or running
- map_choice.disabled = host or joining or slot >= 0
- host_btn.disabled = host or joining
- solo_btn.disabled = host or joining
- join_btn.disabled = host or joining
- ip_edit.editable = not (host or joining)
+ status.text = hints[page] if note.is_empty() else note
  if running:
-  launch_btn.hide()
-  status.text = "Выход из матча вернёт в главное меню. Матч продолжает идти, пока открыто меню."
+  status.text = "Матч продолжается, пока меню открыто. Выход из матча вернёт в главное меню."
 
 func local_ip() -> String:
  var addresses := PackedStringArray()
@@ -642,10 +717,11 @@ func make_host(solo: bool) -> void:
   fail("Не удалось открыть выбранную карту.")
   return
  if not solo:
+  listening_port = clampi(int(host_port_edit.value),1,65535) if is_instance_valid(host_port_edit) else PORT
   var link := ENetMultiplayerPeer.new()
-  var err := link.create_server(PORT,sim.active_factions.size()-1)
+  var err := link.create_server(listening_port,sim.active_factions.size()-1)
   if err != OK:
-   fail("Не удалось открыть UDP %s: %s" % [PORT,error_string(err)])
+   fail("Не удалось открыть UDP %s: %s" % [listening_port,error_string(err)])
    return
   multiplayer.multiplayer_peer = link
  host = true
@@ -654,7 +730,7 @@ func make_host(solo: bool) -> void:
  seats = {1:0}
  faction_claims = {0:clampi(faction_choice.selected,0,3)}
  rebuild_factions()
- note = "Wi-Fi IP: %s   •   UDP %d. Пустые места займут боты." % [local_ip(),PORT]
+ note = "Локальный IP: %s   •   UDP %d. Для Интернета нужен доступный снаружи адрес." % [local_ip(),listening_port]
  refresh_menu()
  if solo:
   begin()
@@ -662,8 +738,13 @@ func make_host(solo: bool) -> void:
 func join_game() -> void:
  if joining or host or ip_edit.text.strip_edges().is_empty():
   return
+ var endpoint := NetAddress.endpoint(ip_edit.text,PORT)
+ if endpoint.is_empty():
+  note = "Введите IP или IP:порт. Для IPv6 с портом используйте [адрес]:порт."
+  refresh_menu()
+  return
  var link := ENetMultiplayerPeer.new()
- var err := link.create_client(ip_edit.text.strip_edges(),PORT)
+ var err := link.create_client(endpoint.host,endpoint.port)
  if err != OK:
   fail("Адрес недоступен: "+error_string(err))
   return
@@ -671,7 +752,7 @@ func join_game() -> void:
  joining = true
  join_elapsed = 0.0
  ip_edit.release_focus()
- note = "Подключение…"
+ note = "Подключение к %s · UDP %d…" % [endpoint.host,endpoint.port]
  refresh_menu()
 
 func fail(reason: String) -> void:
@@ -698,6 +779,7 @@ func fail(reason: String) -> void:
  if vision != null:
   vision.reset()
  rate.clear()
+ control_groups.clear()
  selected.clear()
  reset_touch()
  view.clear()
@@ -842,25 +924,34 @@ func player_view(f: int) -> Dictionary:
 
 @rpc("authority","call_remote","unreliable",1)
 func snapshot(stamp: int, size: int, total: int, index: int, part: PackedByteArray) -> void:
- if not running or stamp <= last_seq or stamp < chunk_seq or size <= 0 or size > MAX_STATE or total < 1 or total > 64 or index < 0 or index >= total or part.size() > CHUNK:
+ if not running or stamp<=last_seq or stamp<chunk_seq-3 or size<=0 or size>MAX_STATE or total<1 or total>64 or index<0 or index>=total or part.is_empty() or part.size()>CHUNK:
   return
- if stamp > chunk_seq:
-  chunk_seq = stamp
-  chunks.clear()
- chunks[index] = part
- if chunks.size() != total:
+ chunk_seq = maxi(chunk_seq,stamp)
+ for seq_key in chunks.keys():
+  if int(seq_key)<chunk_seq-3:
+   chunks.erase(seq_key)
+ if not chunks.has(stamp):
+  chunks[stamp] = {"size":size,"total":total,"parts":{}}
+ var frame: Dictionary = chunks[stamp]
+ if int(frame.size)!=size or int(frame.total)!=total:
+  return
+ frame.parts[index] = part
+ if frame.parts.size()!=total:
   return
  var zipped := PackedByteArray()
  for i in range(total):
-  zipped.append_array(chunks[i])
- chunks.clear()
+  zipped.append_array(frame.parts[i])
  var data := zipped.decompress(size,FileAccess.COMPRESSION_DEFLATE)
- if data.size() != size:
+ chunks.erase(stamp)
+ if data.size()!=size:
   return
  var state: Variant = bytes_to_var(data)
  if state is Dictionary:
-  last_seq = stamp
-  view = state
+  last_seq=stamp
+  view=state
+  for old in chunks.keys():
+   if int(old)<=stamp:
+    chunks.erase(old)
 
 func broadcast_state() -> void:
  for peer in seats:
@@ -879,12 +970,16 @@ func request(verb: String, where: Vector2i, kind: String, ids: Array) -> void:
  if not host or not running or offline or loading:
   return
  var peer := multiplayer.get_remote_sender_id()
- if not seats.has(peer) or ids.size() > 96 or verb.length() > 10 or kind.length() > 12:
+ if not seats.has(peer) or ids.size() > 96 or verb.length() > 18 or kind.length() > 12:
   return
  var now := Time.get_ticks_msec()
  if now - int(rate.get(peer,-100)) < 45:
   return
  rate[peer] = now
+ if verb in ["strike","capture_building"] and not _can_see_building(seats[peer],where):
+  if can_send(peer):
+   denied.rpc_id(peer,"Цель должна быть видна.")
+  return
  var accepted: bool = sim.command(seats[peer],verb,where,kind,ids)
  if not accepted and can_send(peer):
   denied.rpc_id(peer,"Приказ отклонён: проверьте ресурсы, контроль сектора и тип объекта.")
@@ -893,12 +988,17 @@ func request(verb: String, where: Vector2i, kind: String, ids: Array) -> void:
 func denied(reason: String) -> void:
  note = reason
 
+func _can_see_building(f: int, where: Vector2i) -> bool:
+ var snapshot := player_view(f)
+ var visibility: PackedByteArray = snapshot.get("visibility",PackedByteArray())
+ return sim.inside(where) and visibility.size()==sim.width*sim.height and visibility[sim.idx(where)]==2
+
 func order(verb: String, where: Vector2i, kind: String, ids: Array) -> void:
  if slot < 0 or not running or loading:
   return
  note = ""
  if host:
-  if not sim.command(slot,verb,where,kind,ids):
+  if (verb in ["strike","capture_building"] and not _can_see_building(slot,where)) or not sim.command(slot,verb,where,kind,ids):
    note = "Приказ отклонён: проверьте ресурсы, контроль сектора и тип объекта."
   else:
    view = player_view(slot)
@@ -914,6 +1014,7 @@ func _process(dt: float) -> void:
  camera_edge(dt)
  if running and host and not loading:
   sim_acc = minf(sim_acc+dt,0.5)
+  var advanced := false
   while sim_acc >= FIXED:
    sim_acc -= FIXED
    var bots: Array = []
@@ -923,8 +1024,9 @@ func _process(dt: float) -> void:
    sim.tick(FIXED,bots)
    seq += 1
    view = player_view(slot)
-   if not offline and seats.size() > 1:
-    broadcast_state()
+   advanced = true
+  if advanced and not offline and seats.size()>1:
+   broadcast_state()
  if not test_mode.is_empty():
   smoke(dt)
  if running and not loading:
@@ -960,6 +1062,9 @@ func select_all() -> void:
 func choose(i: int) -> void:
  if i >= 0 and i < KINDS.size():
   var k: String = KINDS[i]
+  if k=="pulse" and not atlas.ultimate_ready():
+   note = "Для удара нужен целый ядерный центр и запас ресурсов."
+   return
   hud_group = 0 if i in HUD_GROUPS[0] else 1
   action = "" if action == k else k
   note = ("Выберите клетку: "+LABELS[k]) if action != "" else ""
@@ -981,7 +1086,10 @@ func _unhandled_input(e: InputEvent) -> void:
    toggle_pause()
    get_viewport().set_input_as_handled()
   elif not menu.visible:
-   if e.keycode == KEY_SPACE:
+   if e.keycode>=KEY_1 and e.keycode<=KEY_9 and (e.ctrl_pressed or e.meta_pressed or e.shift_pressed):
+    group_key(int(e.keycode-KEY_0),e.ctrl_pressed or e.meta_pressed)
+    get_viewport().set_input_as_handled()
+   elif e.keycode == KEY_SPACE:
     select_all()
    elif e.keycode in [KEY_COMMA,KEY_PERIOD]:
     atlas.rotate_map(-1 if e.keycode == KEY_COMMA else 1)
@@ -1015,7 +1123,7 @@ func _unhandled_input(e: InputEvent) -> void:
    return
   if e.pressed:
    if mac_trackpad and e.ctrl_pressed and atlas.map_accept(m):
-    issue_secondary(p)
+    issue_secondary(p,m,e.shift_pressed)
     return
    if mac_trackpad and e.alt_pressed and atlas.map_accept(m):
     left_pan = true
@@ -1034,7 +1142,7 @@ func _unhandled_input(e: InputEvent) -> void:
    select_rect(drag_from,target)
    drag_from = Vector2(-1,-1)
  elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and atlas.map_accept(m):
-  issue_secondary(p)
+  issue_secondary(p,m,e.shift_pressed)
 
 func handle_trackpad(e: InputEvent) -> bool:
  if mobile or menu.visible or not running or not atlas.map_accept(e.position):
@@ -1056,12 +1164,57 @@ func handle_trackpad(e: InputEvent) -> bool:
   return true
  return false
 
-func issue_secondary(p: Vector2i) -> void:
+func group_key(which: int, save: bool) -> void:
+ if save:
+  if not selected.is_empty():
+   control_groups[which] = selected.duplicate()
+   note = "Группа %d сохранена" % which
+ else:
+  var live: Dictionary = {}
+  for u in view.get("units",[]):
+   if u.f==slot:
+    live[int(u.id)] = true
+  selected = control_groups.get(which,[]).filter(func(id):return live.has(int(id)))
+  note = "Группа %d: %d" % [which,selected.size()]
+
+func _target_building(p: Vector2i, screen: Vector2) -> Dictionary:
+ var best := {}
+ var distance := 22.0
+ for b in view.get("build",[]):
+  if sim.allied(b.f,slot) or b.hp<=0:
+   continue
+  if b.p==p:
+   return b
+  if screen.is_finite() and atlas.field3d.active:
+   var at: Vector2 = atlas.field3d.project(Vector2(b.p)+Vector2(.5,.5),.40)
+   var d := at.distance_to(screen)
+   if d<distance:
+    best = b
+    distance = d
+ return best
+
+func issue_secondary(p: Vector2i, screen: Vector2 = Vector2.INF, request_capture: bool = false, touch_auto: bool = false) -> void:
  if action != "":
   action = ""
   note = ""
  elif sim.inside(p) and not selected.is_empty():
-  order("order",p,"",selected)
+  var building := _target_building(p,screen)
+  if building.is_empty():
+   order("order",p,"",selected)
+   return
+  var foot_only := true
+  var foot := false
+  for u in view.get("units",[]):
+   if u.f != slot or int(u.id) not in selected:
+    continue
+   if u.kind in ["infantry","grenadier"]:
+    foot = true
+   else:
+    foot_only = false
+  var capture: bool = foot and (request_capture or (touch_auto and foot_only)) and building.kind!="wall" and building.ready>=1.0
+  order("capture_building" if capture else "strike",building.p,"",selected)
+  if note.is_empty():
+   note = "Пехота: захват здания" if capture else "Атака по зданию"
 
 func ui_press(m: Vector2) -> bool:
  var tab: int = atlas.group_at(m)
@@ -1145,7 +1298,7 @@ func tap_map(m: Vector2) -> void:
   return
  selected = previous
  if not selected.is_empty():
-  order("order",p,"",selected)
+  issue_secondary(p,m,false,true)
 
 func touch(e: InputEvent) -> void:
  var m: Vector2 = e.position

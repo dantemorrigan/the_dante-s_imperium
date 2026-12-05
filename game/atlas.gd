@@ -27,7 +27,7 @@ var mini_texture: ImageTexture
 var mini_owners := PackedInt32Array()
 var mini_map_id := ""
 const EFFECT := Color("#e6bc76")
-const CARD_NAMES := ["Торговля","Завод","Топливный","Стена","Аэродром","Броня","Авиация","Импульс","ПВО","Пулемёт","Пехота","Гранатомёт"]
+const CARD_NAMES := ["Торговля","Завод","Топливный","Стена","Аэродром","Броня","Авиация","Ядр. удар","ПВО","Пулемёт","Пехота","Гранатомёт","Ядр. центр"]
 const DESCS := ["Доход кредитов","Производство сплава","Производство топлива","Защита рубежа","База для авиации","Захватывает клетки","Поддержка с воздуха","Удар по области","Защита от авиации","Защита от наземных отрядов","Разведка и захват","Против брони и зданий"]
 var tile := 25.0
 var font: Font
@@ -265,7 +265,8 @@ func draw_interface() -> void:
   var f: int = game.view.winner
   var banner := Rect2(Vector2(board.get_center().x-230,hud.position.y-58),Vector2(460,47))
   plate(banner,Color("#172334"),faction(f))
-  letter(banner.position+Vector2(17,31),"ПОБЕДА  /  "+team_label(f),24,faction(f),true)
+  var won: bool = game.sim.team_for(game.slot)==int(game.view.get("winner_team",f))
+  letter(banner.position+Vector2(17,31),("ПОБЕДА" if won else "ПОРАЖЕНИЕ")+"  /  "+team_label(f),24,faction(f),true)
 
 func draw_map_inside() -> void:
  if not is_instance_valid(clip):
@@ -437,12 +438,23 @@ func map_layer() -> void:
 
 func world_overlay() -> void:
  var s: Dictionary = game.view
+ if game.action=="pulse" and ultimate_ready():
+  var mouse := get_global_mouse_position()
+  var aim := cell(mouse)
+  if map_accept(mouse) and game.sim.inside(aim):
+   var p := Vector2(aim)+Vector2(.5,.5)
+   var vertices := PackedVector2Array()
+   for i in range(65):
+    vertices.append(field3d.project(p+Vector2.from_angle(float(i)*TAU/64.0)*Sim.ULTIMATE_RADIUS))
+   paint.draw_polyline(vertices,Color(1.0,.62,.40,.77),2.0,true)
  for u in s.units:
   if u.hp < Sim.TROOP[u.kind][3]:
    var at: Vector2 = field3d.project_visual(field3d.pieces.visual_position(int(u.id),Vector2(u.p))+Vector3.UP*0.55)
    paint.draw_rect(Rect2(at+Vector2(-13,-12),Vector2(26,3)),Color("#111b24"))
    paint.draw_rect(Rect2(at+Vector2(-13,-12),Vector2(26*u.hp/Sim.TROOP[u.kind][3],3)),faction(u.f))
  for fx in s.fx:
+  if fx.kind in ["air_strike","nuke","nuke_warning"]:
+   continue
   var a: Vector2 = field3d.project(fx.a,0.42 if fx.kind != "air" else 1.5)
   var b: Vector2 = field3d.project(fx.b,0.35)
   var life: float = fx.life
@@ -456,11 +468,16 @@ func world_overlay() -> void:
    paint.draw_circle(b,maxf(r,2),Color(color,life*0.19))
    paint.draw_arc(b,maxf(r,2),0,TAU,25,Color(color,clampf(life,0,1)),2,true)
  for c in s.build:
-  if c.ready >= 1.0:
-   continue
-  var at: Vector2 = field3d.project(Vector2(c.p)+Vector2.ONE*0.5,0.35)
-  paint.draw_line(at-Vector2(10,-11),at+Vector2(10,11),Color("#142330"),3.5)
-  paint.draw_line(at-Vector2(10,-11),at+Vector2(-10+20*c.ready,11),EFFECT,3)
+  var p := Vector2(c.p)+Vector2.ONE*0.5
+  var at: Vector2 = field3d.project(p,0.55)
+  var hp := clampf(float(c.hp)/float(Sim.BUILD[c.kind][3]),0.0,1.0)
+  var progress: float = float(c.get("claim_progress",0.0))
+  if c.ready < 1.0 or hp<.999 or progress>0.0:
+   paint.draw_rect(Rect2(at+Vector2(-13,-12),Vector2(26,3)),Color("#111b24"))
+   paint.draw_rect(Rect2(at+Vector2(-13,-12),Vector2(26*(float(c.ready) if c.ready<1.0 else hp),3)),EFFECT if c.ready<1.0 else faction(c.f))
+  if progress>0.0:
+   var base: Vector2 = field3d.project(p)
+   paint.draw_arc(base,18.0,-PI/2,-PI/2+TAU*minf(1.0,progress/4.2),24,faction(int(c.get("claim_f",-1))),3,true)
  for i in range(s.sites.size()):
   var city: Dictionary = s.sites[i]
   var p := Vector2(city.p)+Vector2.ONE*0.5
@@ -641,19 +658,28 @@ func touch_tool(p: Vector2) -> int:
  return -1
 
 func cost_of(kind: String) -> Array:
- return Sim.BUILD.get(kind,Sim.TROOP.get(kind,[150,40,90]))
+ return Sim.BUILD.get(kind,Sim.TROOP.get(kind,Sim.ULTIMATE_COST))
 
 func affordable(kind: String) -> bool:
  var budget: Array = game.view.budget[game.slot]
  var cost := cost_of(kind)
  return budget[0] >= cost[0] and budget[1] >= cost[1] and budget[2] >= cost[2]
 
+func ultimate_ready() -> bool:
+ var faction_id: int = game.slot
+ if faction_id<0 or not game.view.has("pulse") or not affordable("pulse"):
+  return false
+ var state: Dictionary = game.view
+ return state.pulse[faction_id]<=0.0 and not state.get("ultimates",[]).any(func(e):return e.f==faction_id) and state.get("build",[]).any(func(b):return b.f==faction_id and b.kind=="silo" and b.ready>=1.0 and b.hp>=Sim.BUILD.silo[3])
+
 func placement_valid(p: Vector2i, kind: String) -> bool:
  if not game.sim.inside(p) or not affordable(kind):
   return false
  if kind == "pulse":
-  return game.view.pulse[game.slot] <= 0.0
+  return ultimate_ready()
  var slot: int = game.slot
+ if kind=="silo" and game.view.build.any(func(b):return b.kind=="silo" and b.f==slot):
+  return false
  if kind in ["armor","infantry","grenadier"]:
   return game.view.sites.any(func(c): return c.p == p and c.f == slot)
  if kind == "air":
@@ -824,7 +850,7 @@ func draw_command(i: int) -> void:
  var active: bool = k == game.action
  var mouse := get_global_mouse_position()
  var over: bool = not game.mobile and r.has_point(mouse)
- var budgeted := affordable(k)
+ var budgeted := ultimate_ready() if k=="pulse" else affordable(k)
  var tint := faction(game.slot)
  var rim := tint if active else (Color("#749bae") if over else Color("#435b69"))
  plate(r,Color("#274051") if active else (Color("#263845") if over else Color("#1b2b38")),rim)
@@ -843,6 +869,8 @@ func draw_command(i: int) -> void:
  var price := "%d/%d/%d" % [cost[0],cost[1],cost[2]]
  if k == "pulse" and game.view.pulse[game.slot] > 0.0:
   price = "%d сек." % ceili(game.view.pulse[game.slot])
+ elif k=="pulse" and not ultimate_ready():
+  price = "Не готов"
  w = font.get_string_size(price,HORIZONTAL_ALIGNMENT_LEFT,-1,14).x
  letter(Vector2(r.position.x+maxf(3,(r.size.x-w)/2),r.end.y-9),price,14,Color("#bbd2df") if budgeted else Color("#ff9a83"),false,r.size.x-5)
 

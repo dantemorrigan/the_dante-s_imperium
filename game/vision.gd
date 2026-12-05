@@ -73,12 +73,25 @@ func frame(sim, faction: int) -> Dictionary:
   clean_sites.append(c)
  state.sites = clean_sites
  state.build = state.build.filter(func(b): return sim.allied(faction,int(b.f)) or _is_visible(vis,Vector2(b.p)+Vector2(0.5,0.5))).duplicate(true)
- state.units = state.units.filter(func(u): return sim.allied(faction,int(u.f)) or _is_visible(vis,u.p))
+ state.ruins = state.get("ruins",[]).filter(func(r): return _is_visible(vis,Vector2(r.p)+Vector2(.5,.5))).duplicate(true)
+ state.units = state.units.filter(func(u): return sim.allied(faction,int(u.f)) or _is_visible(vis,u.p)).duplicate(true)
+ for u in state.units:
+  if not sim.allied(faction,int(u.f)):
+   for key in ["path","arrival","building_order","building_cell","air_target","air_anchor","wing","air_hold","egress_until","exit_heading"]:
+    u.erase(key)
  # A firing line carries two positions. If either endpoint is hidden, the event is omitted.
- state.fx = state.fx.filter(func(fx): return _is_visible(vis,fx.a) and _is_visible(vis,fx.b)).duplicate(true)
+ state.fx = state.fx.filter(func(fx):
+  if fx.kind in ["nuke_warning","nuke"]:
+   if sim.allied(faction,int(fx.f)) or _is_visible(vis,fx.b):
+    return true
+   var radius: float = float(fx.get("radius",0.0))
+   return state.units.any(func(u):return sim.allied(faction,int(u.f)) and Vector2(u.p).distance_to(fx.b)<=radius) or state.build.any(func(b):return sim.allied(faction,int(b.f)) and (Vector2(b.p)+Vector2(.5,.5)).distance_to(fx.b)<=radius)
+  return _is_visible(vis,fx.a) and _is_visible(vis,fx.b)
+ ).duplicate(true)
  if state.has("resource_sites"):
   state.resource_sites = _filter_resources(state.resource_sites,vis,team)
 
+ state.ultimates = state.get("ultimates",[]).filter(func(e):return sim.allied(faction,int(e.f))).map(func(e): return {"f":e.f,"time":e.time})
  var masked_budget: Array = []
  var masked_pulse: Array = []
  for f in range(state.budget.size()):

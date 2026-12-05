@@ -1,11 +1,16 @@
 extends Node3D
 ## Visual-only client representation. The authoritative state stays two-dimensional.
 
+const Infantry := preload("res://game/infantry_actor.gd")
+const AirVisual := preload("res://game/air_visual.gd")
+const UltimateVisual := preload("res://game/ultimate_visual.gd")
+var _air_fx: AirVisual
+var _ultimate_fx: UltimateVisual
 const MESH_PATH := "res://game/assets/meshes/"
 const TEAM := [Color("#56bcff"),Color("#e87478"),Color("#eab76b"),Color("#5ed5a7")]
-const FOOTPRINTS := {"armor":0.84,"air":1.03,"helicopter":1.08,"capital":1.22,"city":0.83,"factory":0.87,"hangar":0.96,"resource_fuel":0.76,"resource_alloy":0.65,"resource_credits":0.76,"wall":0.91,"market":0.94,"rig":0.83}
+const FOOTPRINTS := {"armor":0.84,"air":1.03,"helicopter":1.08,"capital":1.22,"city":0.83,"factory":0.87,"hangar":0.96,"resource_fuel":0.76,"resource_alloy":0.65,"resource_credits":0.76,"silo":1.09,"wall":0.91,"market":0.94,"rig":0.83,"ruin":0.83}
 const FIELD := "res://game/assets/field/"
-const BODY_ASSETS := {"capital":"command_center","city":"service_hut","factory":"industrial_factory","hangar":"industrial_hangar","resource_fuel":"fuel_tank","resource_alloy":"pallets","resource_credits":"container","market":"container","rig":"fuel_tank","wall":"barrier"}
+const BODY_ASSETS := {"capital":"command_center","city":"service_hut","factory":"industrial_factory","hangar":"industrial_hangar","resource_fuel":"fuel_tank","resource_alloy":"pallets","resource_credits":"container","silo":"strategic_center","market":"container","rig":"fuel_tank","wall":"barrier","ruin":"rubble"}
 var _scenes: Dictionary = {}
 var _entries: Dictionary = {}
 var _marker_colors: Array[StandardMaterial3D] = []
@@ -17,6 +22,12 @@ var _selection_ring: TorusMesh
 var _selection_mat: StandardMaterial3D
 
 func _ready() -> void:
+ _air_fx = AirVisual.new()
+ _air_fx.name = "AirEffects"
+ add_child(_air_fx)
+ _ultimate_fx = UltimateVisual.new()
+ _ultimate_fx.name = "UltimateEffects"
+ add_child(_ultimate_fx)
  for key in ["armor","air","helicopter"]:
   var path: String = MESH_PATH+key+".glb"
   if ResourceLoader.exists(path):
@@ -63,15 +74,26 @@ func _update_selection(node: Node3D, id: int) -> void:
  if marker != null:
   marker.visible = _selected.has(id)
 
-func sync(state: Dictionary, sim, dt: float) -> void:
+func sync(state: Dictionary, sim, dt: float, land: Node3D = null) -> void:
  if not is_inside_tree() or _marker_colors.is_empty():
   return
  var keep: Dictionary = {}
+ var shots: Dictionary = {}
+ for effect in state.get("fx",[]):
+  if not effect.has("unit_id"):
+   continue
+  var unit: int = int(effect.unit_id)
+  if not shots.has(unit) or float(effect.shot_at)>float(shots[unit].shot_at):
+   shots[unit] = effect
  for u in state.get("units",[]):
   var id: String = "u%s" % u.id
   var p: Vector2 = u.p
   var kind: String = str(u.kind)
-  var pos := Vector3(p.x,1.08 if kind in ["air","helicopter"] else 0.0,p.y)
+  var airborne := kind in AirVisual.AIR_KINDS
+  var y: float = AirVisual.altitude(u) if airborne else 0.0
+  if kind in Infantry.ARMED_KINDS and is_instance_valid(land):
+   y = land.ground_height(p)
+  var pos := Vector3(p.x,y,p.y)
   var node: Node3D = _spawn(id,kind,pos,true)
   if not node.has_meta("unit_id"):
    node.set_meta("unit_id",int(u.id))
@@ -80,12 +102,31 @@ func sync(state: Dictionary, sim, dt: float) -> void:
   var delta: Vector3 = pos-previous
   var k: float = minf(1.0,dt*13.0)
   node.position = pos if delta.length_squared()>16.0 else previous.lerp(pos,k)
-  if Vector2(delta.x,delta.z).length_squared()>0.0003:
-   var a := atan2(-delta.z,delta.x)
-   var model: Node3D = node.get_node("Model")
-   model.rotation.y = lerp_angle(model.rotation.y,a,minf(1.0,dt*8.0))
+  var heading := Vector2(delta.x,delta.z)
+  var model: Node3D = node.get_node("Model")
+  var actor := model.get_node_or_null("InfantryRig")
+  if actor != null:
+   var speed := Vector2(node.position.x-previous.x,node.position.z-previous.z).length()/maxf(dt,0.00001)
+   actor.tick(dt,speed,shots.get(int(u.id),{}),land)
+   var target: Vector2 = actor.target_direction()
+   if target.is_finite():
+    heading = target-Vector2(node.position.x,node.position.z)
+  if airborne:
+   AirVisual.animate(model,u,heading,delta.y,dt)
+   var ground: float = land.ground_height(p) if is_instance_valid(land) else 0.0
+   var marker := node.get_node("Team") as Node3D
+   var selected := node.get_node("Selected") as Node3D
+   marker.position.y = ground-node.position.y+0.10
+   selected.position.y = marker.position.y+0.006
+  elif heading.length_squared()>0.0003:
+   var a := atan2(-heading.y,heading.x)
+   model.rotation.y = lerp_angle(model.rotation.y,a,minf(1.0,dt*(20.0 if actor!=null else 8.0)))
+  if actor != null:
+   actor.update_pose(dt)
   _set_marker(node,int(u.f))
   keep[id] = true
+ _air_fx.sync(state.get("fx",[]),land)
+ _ultimate_fx.sync(state.get("fx",[]),land)
  var cities: Array = state.get("sites",[])
  for i in cities.size():
   var data: Dictionary = cities[i]
@@ -103,6 +144,24 @@ func sync(state: Dictionary, sim, dt: float) -> void:
   model.scale = Vector3(1.0,clampf(float(b.ready),0.25,1.0),1.0)
   _set_marker(node,int(b.f))
   keep[id] = true
+ for rubble in state.get("ruins",[]):
+  if not (rubble is Dictionary) or not (rubble.get("p") is Vector2i or rubble.get("p") is Vector2):
+   continue
+  var cell := Vector2i(rubble.p)
+  var center := Vector2(cell)+Vector2(0.5,0.5)
+  var spread := 0.62 if str(rubble.get("kind")) in ["wall","aa","mg"] else 1.0
+  var debris_count := 2 if spread<1.0 else 3
+  for i in debris_count:
+   var id := "debris%d:%d:%s" % [cell.x,cell.y,i]
+   var phase := float(posmod(cell.x*19+cell.y*27+i*47,360))*PI/180.0
+   var offset := (Vector2(cos(phase),sin(phase))*float(i)*0.18)*spread
+   var p := center+offset
+   var height: float = land.ground_height(p) if is_instance_valid(land) else 0.0
+   var node := _spawn(id,"ruin",Vector3(p.x,height+0.026,p.y),false)
+   var model := node.get_node("Model") as Node3D
+   model.rotation.y = phase
+   model.scale = Vector3.ONE*(0.68-float(i)*0.14)*spread
+   keep[id] = true
  var resources = state.get("resource_sites",[])
  if resources is Dictionary:
   var converted: Array = []
@@ -152,7 +211,12 @@ func _spawn(id: String, kind: String, pos: Vector3, moving: bool) -> Node3D:
  model.name = "Model"
  node.add_child(model)
  var scene: PackedScene = _scenes.get(kind)
- if scene != null:
+ if kind in Infantry.ARMED_KINDS:
+  var actor := Infantry.new()
+  actor.name = "InfantryRig"
+  model.add_child(actor)
+  actor.configure(kind,int(id.trim_prefix("u")))
+ elif scene != null:
   var asset := scene.instantiate() as Node3D
   if asset:
    model.add_child(asset)
@@ -164,13 +228,17 @@ func _spawn(id: String, kind: String, pos: Vector3, moving: bool) -> Node3D:
    _finish_materials(asset,kind in ["armor","air","helicopter"])
  else:
   _placeholder(model,kind)
+ if kind=="ruin":
+  _entries[id] = node
+  return node
  var marker := MeshInstance3D.new()
  marker.name = "Team"
  marker.mesh = _ring
  marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
  marker.position.y = -0.98 if kind in ["air","helicopter"] else 0.10
- if kind in ["infantry","grenadier"]:
-  marker.scale *= 0.83
+ if kind in Infantry.ARMED_KINDS:
+  marker.scale *= 0.76
+  marker.position.y = 0.037
  if not moving:
   marker.scale *= 1.18
  node.add_child(marker)
@@ -250,8 +318,6 @@ func _placeholder(model: Node3D, kind: String) -> void:
   _resource_prop(model,kind.trim_prefix("resource_"))
   return
  match kind:
-  "infantry","grenadier":
-   _toy_squad(model,kind=="grenadier")
   "aa","mg":
    _box(model,Vector3(.66,.09,.63),Vector3(0,.045,0),Color("#394349"))
    _box(model,Vector3(.52,.20,.49),Vector3(0,.19,0),Color("#6e7c7d"))
@@ -281,19 +347,6 @@ func _placeholder(model: Node3D, kind: String) -> void:
    _box(model,Vector3(0.51,0.12,0.018),Vector3(0,0.19,-0.305),Color("#70cfd6"))
   _:
    _box(model,Vector3(0.59,0.33,0.50),Vector3(0,0.165,0),Color("#4f788a"))
-
-func _toy_squad(model: Node3D, heavy: bool) -> void:
- var cloth := Color("#555d48") if not heavy else Color("#646473")
- var hat := Color("#7d865d") if not heavy else Color("#9b7551")
- for side in [-1,1]:
-  var at := Vector3(-0.02*float(side),0,0.15*float(side))
-  _box(model,Vector3(.12,.22,.11),at+Vector3(-.025,.11,-.041),Color("#364145"))
-  _box(model,Vector3(.12,.22,.11),at+Vector3(.025,.11,.041),Color("#364145"))
-  _box(model,Vector3(.19,.21,.16),at+Vector3(0,.31,0),cloth)
-  _box(model,Vector3(.145,.14,.15),at+Vector3(.02,.47,0),Color("#b09a79"))
-  _box(model,Vector3(.17,.085,.18),at+Vector3(.01,.535,0),hat)
-  _box(model,Vector3(.10,.12,.19),at+Vector3(-.11,.34,0),Color("#455963"))
-  _box(model,Vector3(.24,.062,.057),at+Vector3(.18,.32,0),Color("#303e44") if not heavy else Color("#817362"))
 
 func _resource_prop(model: Node3D, kind: String) -> void:
  _box(model,Vector3(.85,.10,.80),Vector3(0,.05,0),Color("#564f42"))
