@@ -17,6 +17,19 @@ func _run() -> void:
  g.reduced_motion = true
  if is_instance_valid(g.menu_tween):
   g.menu_tween.kill()
+ # The hover should take one route. Replaying a quick pointer traverse must not
+ # schedule tint tweens on top of the theme's hover style.
+ g.reduced_motion = false
+ var hover_probe: Button = g.menu_nav_solo
+ hover_probe.mouse_entered.emit()
+ await create_timer(0.06).timeout
+ hover_probe.mouse_exited.emit()
+ hover_probe.mouse_entered.emit()
+ await create_timer(0.06).timeout
+ check(hover_probe.self_modulate.is_equal_approx(Color.WHITE),"rapid hover uses native theme without competing tint")
+ check(hover_probe.get_theme_stylebox("normal").get_minimum_size().is_equal_approx(hover_probe.get_theme_stylebox("hover").get_minimum_size()),"hover keeps layout and hit target stable")
+ hover_probe.mouse_exited.emit()
+ g.reduced_motion = true
  check(g.menu_page=="home" and g.menu_nav_solo.is_visible_in_tree() and g.menu_nav_multi.is_visible_in_tree(),"home separates solo and multiplayer")
  check(g.settings_btn.is_visible_in_tree() and g.quit_btn.is_visible_in_tree() and not g.ip_edit.is_visible_in_tree(),"home contains settings and quit, not network forms")
  g.menu_nav_solo.pressed.emit()

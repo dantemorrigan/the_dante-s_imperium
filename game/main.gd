@@ -6,16 +6,16 @@ const MenuMusic = preload("res://game/menu_music.gd")
 const CombatAudio = preload("res://game/combat_audio.gd")
 const NetAddress := preload("res://game/net_address.gd")
 const PORT := NetAddress.DEFAULT_PORT
-const PROTO := 6
+const PROTO := 7
 const BUILD_VERSION := "0.5.1-dev"
 const JOIN_DEADLINE := 10.0
 const CHUNK := 960
 const MAX_STATE := 160000
 const FIXED := 0.1
 const SHADE := [Color("#49bcff"),Color("#e96268"),Color("#ffcc70"),Color("#66edab")]
-const LABELS := {"market":"Торговый центр","factory":"Завод","rig":"Топливный узел","wall":"Стена","hangar":"Аэродром","armor":"Бронегруппа","air":"Авиация","pulse":"Ядерный удар","silo":"Ядерный центр","aa":"ПВО","mg":"Пулемётный пост","infantry":"Пехота","grenadier":"Гранатомётчики"}
-const HOT := [KEY_Q,KEY_G,KEY_E,KEY_R,KEY_T,KEY_Z,KEY_F,KEY_X,KEY_1,KEY_2,KEY_3,KEY_4,KEY_Y]
-const KINDS := ["market","factory","rig","wall","hangar","armor","air","pulse","aa","mg","infantry","grenadier","silo"]
+const LABELS := {"market":"Торговый центр","factory":"Завод","rig":"Топливный узел","wall":"Стена","hangar":"Аэродром","armor":"Бронегруппа","air":"Авиация","pulse":"Ядерный удар","silo":"Ядерный центр","barracks":"Казарма","aa":"ПВО","mg":"Пулемётный пост","infantry":"Пехота","grenadier":"Гранатомётчики"}
+const HOT := [KEY_Q,KEY_G,KEY_E,KEY_R,KEY_T,KEY_Z,KEY_F,KEY_X,KEY_1,KEY_2,KEY_3,KEY_4,KEY_Y,KEY_B]
+const KINDS := ["market","factory","rig","wall","hangar","armor","air","pulse","aa","mg","infantry","grenadier","silo","barracks"]
 var sim = Sim.new()
 var view: Dictionary = {}
 var seats: Dictionary = {}
@@ -78,8 +78,10 @@ var faction_claims: Dictionary = {}
 var factions: Dictionary = {}
 var hud_group := 0
 var edge_velocity := Vector2.ZERO
+var wall_start := Vector2i(-1,-1)
+var wall_end := Vector2i(-1,-1)
 const CAPITAL_NAMES := ["Вашингтон","Москва","Пекин","Тегеран"]
-const HUD_GROUPS := [[0,1,2,3,4,8,9,12],[5,6,10,11,7]]
+const HUD_GROUPS := [[0,1,13,2,3,4,8,9,12],[5,6,10,11,7]]
 var test_mode := ""
 var test_time := 0.0
 var test_actions := false
@@ -425,7 +427,7 @@ func camera_push(dt: float, direction: Vector2) -> void:
   atlas.pan(edge_velocity*dt)
 
 func camera_edge(dt: float) -> void:
- if not running or loading or mobile or menu.visible or settings.visible or not get_window().has_focus() or dragging_camera or drag_from.x >= 0:
+ if not running or loading or mobile or menu.visible or settings.visible or not get_window().has_focus() or dragging_camera or drag_from.x >= 0 or sim.inside(wall_start):
   edge_velocity = Vector2.ZERO
   return
  var dir := camera_direction_keyboard_or_edge(camera_keyboard_direction(),get_viewport().get_mouse_position(),get_viewport_rect().size)
@@ -481,15 +483,14 @@ func button(row: Container, label: String, fn: Callable) -> Button:
  b.add_theme_stylebox_override("hover",button_style(Color("#204762"),Color("#7ac6e8")))
  b.add_theme_stylebox_override("pressed",button_style(Color("#102230"),Color("#b9edff")))
  b.add_theme_stylebox_override("disabled",button_style(Color("#101e2b"),Color("#293849")))
- b.mouse_entered.connect(func(): tint_button(b,Color("#d5faff")))
- b.mouse_exited.connect(func(): tint_button(b,Color.WHITE))
+ # Native hover/pressed states are the only visual owner. Extra enter/exit
+ # tweens used to compete while the cursor crossed a button edge.
+ var focus := button_style(Color.TRANSPARENT,Color("#83bed0"))
+ focus.draw_center = false
+ b.add_theme_stylebox_override("focus",focus)
  b.pressed.connect(fn)
  row.add_child(b)
  return b
-
-func tint_button(b: Button, color: Color) -> void:
- if not reduced_motion:
-  b.create_tween().tween_property(b,"self_modulate",color,0.12)
 
 func animate_modal(panel: PanelContainer) -> void:
  if is_instance_valid(menu_tween):
@@ -1081,8 +1082,41 @@ func choose(i: int) -> void:
    note = "Для удара нужен целый ядерный центр и запас ресурсов."
    return
   hud_group = 0 if i in HUD_GROUPS[0] else 1
+  stop_wall_drag()
   action = "" if action == k else k
   note = ("Выберите клетку: "+LABELS[k]) if action != "" else ""
+  if action in ["infantry","grenadier"]:
+   note = "Для набора выберите свой город, штаб или готовую казарму."
+  elif action=="wall":
+   note = "Зажмите ЛКМ и протяните стену по клеткам. Отпустите, чтобы построить." if not mobile else "Проведите одним пальцем по клеткам, чтобы построить стену."
+
+func wall_preview_cells() -> Array[Vector2i]:
+ if not sim.inside(wall_start) or not sim.inside(wall_end):
+  return []
+ return Sim.wall_line_cells(wall_start,wall_end)
+
+func stop_wall_drag() -> void:
+ wall_start=Vector2i(-1,-1)
+ wall_end=Vector2i(-1,-1)
+
+func begin_wall_drag(p: Vector2i) -> void:
+ if sim.inside(p):
+  wall_start=p
+  wall_end=p
+
+func update_wall_drag(screen: Vector2) -> void:
+ if sim.inside(wall_start) and atlas.map_accept(screen):
+  var tile: Vector2i = atlas.cell(screen)
+  if sim.inside(tile):
+   wall_end=tile
+
+func finish_wall_drag(screen: Vector2) -> void:
+ update_wall_drag(screen)
+ var from := wall_start
+ var finish := wall_end
+ stop_wall_drag()
+ if sim.inside(from) and sim.inside(finish):
+  order("wall_line",from,"wall",[finish.x,finish.y])
 
 func _unhandled_input(e: InputEvent) -> void:
  if is_instance_valid(settings) and settings.visible:
@@ -1121,6 +1155,7 @@ func _unhandled_input(e: InputEvent) -> void:
    get_viewport().set_input_as_handled()
   return
  if e is InputEventMouseMotion:
+  update_wall_drag(e.position)
   if dragging_camera:
    atlas.pan(e.relative)
   return
@@ -1151,10 +1186,14 @@ func _unhandled_input(e: InputEvent) -> void:
    if ui_press(m):
     return
    if atlas.map_accept(m) and sim.inside(p):
-    if action != "":
-     place_action(p)
+    if action=="wall":
+     begin_wall_drag(p)
+    elif action != "":
+     place_action(atlas.training_target(p,m,action))
     else:
      drag_from = m
+  elif sim.inside(wall_start):
+   finish_wall_drag(m)
   elif drag_from.x >= 0:
    var target := Vector2(m.x,minf(m.y,atlas.hud.position.y-1))
    select_rect(drag_from,target)
@@ -1213,6 +1252,7 @@ func _target_building(p: Vector2i, screen: Vector2) -> Dictionary:
  return best
 
 func issue_secondary(p: Vector2i, screen: Vector2 = Vector2.INF, request_capture: bool = false, touch_auto: bool = false) -> void:
+ stop_wall_drag()
  if action != "":
   action = ""
   note = ""
@@ -1241,6 +1281,7 @@ func issue_secondary(p: Vector2i, screen: Vector2 = Vector2.INF, request_capture
 func ui_press(m: Vector2) -> bool:
  var tab: int = atlas.group_at(m)
  if tab >= 0:
+  stop_wall_drag()
   hud_group = tab
   if action != "" and KINDS.find(action) not in HUD_GROUPS[tab]:
    action = ""
@@ -1285,6 +1326,7 @@ func place_action(p: Vector2i) -> void:
  action = ""
 
 func toggle_pause() -> void:
+ stop_wall_drag()
  if not running:
   return
  if action != "" and not menu.visible:
@@ -1298,6 +1340,7 @@ func toggle_pause() -> void:
   animate_modal(menu)
 
 func reset_touch() -> void:
+ stop_wall_drag()
  fingers.clear()
  touch_owner = -1
  touch_pan = false
@@ -1312,7 +1355,7 @@ func tap_map(m: Vector2) -> void:
  if not sim.inside(p):
   return
  if action != "":
-  place_action(p)
+  place_action(atlas.training_target(p,m,action))
   return
  var previous := selected.duplicate()
  select_rect(m,m)
@@ -1337,10 +1380,13 @@ func touch(e: InputEvent) -> void:
     touch_owner = id
     touch_start = m
     touch_pan = false
-    if box_mode:
+    if action=="wall":
+     begin_wall_drag(atlas.cell(m))
+    elif box_mode:
      drag_from = m
      atlas.drag_end = m
    elif fingers.size() == 2:
+    stop_wall_drag()
     touch_pan = true
     drag_from = Vector2(-1,-1)
    return
@@ -1351,7 +1397,9 @@ func touch(e: InputEvent) -> void:
    return
   if not tracked or id != touch_owner:
    return
-  if not touch_pan and atlas.map_accept(m):
+  if not touch_pan and sim.inside(wall_start):
+   finish_wall_drag(m)
+  elif not touch_pan and atlas.map_accept(m):
    if box_mode and drag_from.x >= 0.0:
     select_rect(drag_from,m)
     box_mode = false
@@ -1374,7 +1422,9 @@ func touch(e: InputEvent) -> void:
    atlas.change_zoom(clampf(new_distance/old_distance,0.7,1.4),(from+other)/2.0)
    atlas.pan((m-from)*0.5)
  elif id == touch_owner:
-  if box_mode:
+  if sim.inside(wall_start):
+   update_wall_drag(m)
+  elif box_mode:
    atlas.drag_end = m
   elif touch_pan or touch_start.distance_to(m) > 15.0:
    touch_pan = true

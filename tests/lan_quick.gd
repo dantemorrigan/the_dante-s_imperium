@@ -3,6 +3,7 @@ var game
 var args: PackedStringArray
 var elapsed := 0.0
 var made_order := false
+var made_wall := false
 var finishing := false
 var host_saw_at := -1.0
 var loopback_port := 17777
@@ -40,13 +41,10 @@ func _process(dt: float) -> bool:
    game.begin()
   if game.running and game.sim.s.build.any(func(b): return b.kind == "market"):
    var right_faction := 1 if expected == "duel" else 3
-   var passed: bool = game.sim.s.build.any(func(b): return b.f == right_faction and b.kind == "market")
-   if not passed:
-    finish(1)
-   elif host_saw_at<0.0:
+   var walls: int = game.sim.s.build.filter(func(b):return b.kind=="wall" and b.f==right_faction).size()
+   if walls>=2 and host_saw_at<0.0:
     host_saw_at=elapsed
-    print("LAN HOST ",expected," command accepted as slot ",right_faction,": ",passed)
-   # Wait for the guest to confirm by closing its temporary connection after seeing the snapshot.
+    print("LAN HOST ",expected," accepted peer construction and one two-cell wall order")
   if host_saw_at>=0.0 and game.seats.size()==1:
    finish(0)
  else:
@@ -59,8 +57,12 @@ func _process(dt: float) -> bool:
    var p: Vector2i = game.sim.capitals[game.slot]+Vector2i(-1,0)
    game.order("build",p,"market",[])
    print("LAN GUEST ",game.sim.map_id," slot=",game.slot," sent first construction")
-  if game.running and made_order and game.view.build.any(func(b):return b.f==game.slot and b.kind=="market"):
-   print("LAN GUEST ",expected," verified authoritative construction snapshot")
+  if game.running and made_order and not made_wall and game.view.build.any(func(b):return b.f==game.slot and b.kind=="market"):
+   var start: Vector2i = game.sim.capitals[game.slot]+Vector2i(0,-1)
+   game.order("wall_line",start,"wall",[start.x+1,start.y])
+   made_wall=true
+  if game.running and made_wall and game.view.build.filter(func(b):return b.f==game.slot and b.kind=="wall").size()>=2:
+   print("LAN GUEST ",expected," verified authoritative snapshots for building and wall")
    finish(0)
  return false
 

@@ -13,7 +13,7 @@ const NAMES := ["США","Россия","Китай","Иран"]
 const BUILD := {
  "market":[45,15,0,80], "factory":[35,25,0,90], "rig":[40,20,0,75],
  "wall":[10,20,0,130], "hangar":[65,45,10,110],
- "aa":[58,43,12,94], "mg":[48,35,0,95], "silo":[175,100,70,200]
+ "aa":[58,43,12,94], "mg":[48,35,0,95], "silo":[175,100,70,200], "barracks":[40,20,0,84]
 }
 const ULTIMATE_COST := [150,40,90]
 const ULTIMATE_RADIUS := 6.6
@@ -253,7 +253,7 @@ func _spawn_slot(f: int, kind: String, p: Vector2) -> Vector2:
   for i in count:
    var offset := Vector2.RIGHT.rotated(TAU*float(i)/count)*float(ring)*0.47
    var point := p+offset
-   if not _walkable(point,f):
+   if not _walkable(point,f) or not build_at(_body_cell(point)).is_empty():
     continue
    var free := true
    for other in s.units:
@@ -322,6 +322,38 @@ func _formation(center: Vector2, f: int, needed: int, reserve_center: bool) -> A
     return slots
  return slots
 
+const WALL_LINE_LIMIT := 32
+
+static func wall_line_cells(start: Vector2i, finish: Vector2i) -> Array[Vector2i]:
+ var cells: Array[Vector2i] = [start]
+ var span := (finish-start).abs()
+ var sign_x := signi(finish.x-start.x)
+ var sign_y := signi(finish.y-start.y)
+ var used := Vector2i.ZERO
+ var p := start
+ while p!=finish and cells.size()<WALL_LINE_LIMIT:
+  if used.x<span.x and (used.y>=span.y or (2*used.x+1)*span.y<=(2*used.y+1)*span.x):
+   p.x+=sign_x
+   used.x+=1
+  else:
+   p.y+=sign_y
+   used.y+=1
+  cells.append(p)
+ return cells
+
+func _build_wall_line(f: int, start: Vector2i, finish: Vector2i) -> bool:
+ if not inside(finish):
+  return false
+ var placed := false
+ for p in wall_line_cells(start,finish):
+  var present := build_at(p)
+  if not present.is_empty() and present.kind=="wall" and present.f==f and present.hp>0:
+   continue
+  if not command(f,"build",p,"wall",[]):
+   break
+  placed=true
+ return placed
+
 func command(f: int, action: String, where: Vector2i, choice: String, ids: Array) -> bool:
  if f not in active_factions or not inside(where) or s.get("ended",false) or s.winner >= 0:
   return false
@@ -380,6 +412,12 @@ func command(f: int, action: String, where: Vector2i, choice: String, ids: Array
     var position: Vector2 = marks.pop_at(nearest)
     route(u,_body_cell(position),position)
    return not group.is_empty()
+  "wall_line":
+   if ids.size()!=2 or typeof(ids[0])!=TYPE_INT or typeof(ids[1])!=TYPE_INT:
+    return false
+   if ids[0]<0 or ids[0]>=width or ids[1]<0 or ids[1]>=height:
+    return false
+   return _build_wall_line(f,where,Vector2i(ids[0],ids[1]))
   "build":
    if not BUILD.has(choice) or terrain[idx(where)] == 2 or s.owner[idx(where)] != f or where in sites or resource_tiles.has(where) or not build_at(where).is_empty() or s.build.size() >= 160:
     return false
@@ -398,12 +436,16 @@ func command(f: int, action: String, where: Vector2i, choice: String, ids: Array
     for city in s.sites:
      if city.p == where and city.f == f:
       anchor = true
+    if not anchor and _foot(choice):
+     var academy := build_at(where)
+     anchor = not academy.is_empty() and academy.kind=="barracks" and academy.f==f and academy.ready>=1.0 and academy.hp>0
    else:
     var b := build_at(where)
     anchor = not b.is_empty() and b.kind == "hangar" and b.f == f and b.ready >= 1.0 and s.owner[idx(where)] == f
-   if not anchor or not pay(f,TROOP[choice]):
+   var origin := Vector2(where)+Vector2(0.5,0.5)
+   if not anchor or not _spawn_slot(f,choice,origin).is_finite() or not pay(f,TROOP[choice]):
     return false
-   spawn(f,choice,Vector2(where)+Vector2(0.5,0.5))
+   spawn(f,choice,origin)
    return true
   "pulse":
    var center := launch_center(f)
@@ -755,6 +797,32 @@ func influence(dt: float) -> void:
    _capture(site,control[idx(site.p)],dt)
  for resource in s.resource_sites:
   _capture(resource,control[idx(resource.p)],dt)
+
+ # Completed infrastructure extends controlled land, not plans, walls or empty space over water.
+ for structure in s.build:
+  if structure.hp<=0 or structure.ready<1.0 or structure.kind in ["wall","aa","mg"]:
+   continue
+  var frontier: Array[Vector2i] = [structure.p]
+  var visited := {structure.p:true}
+  for depth in range(2):
+   var next: Array[Vector2i] = []
+   for origin in frontier:
+    for step in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i.UP,Vector2i.DOWN]:
+     var tile: Vector2i = origin+step
+     if not inside(tile) or visited.has(tile):
+      continue
+     visited[tile]=true
+     var j := idx(tile)
+     if terrain[j]==2 or tile in sites or resource_tiles.has(tile):
+      continue
+     if control[j]!=0 and _sole_team(control[j])!=team_for(structure.f):
+      continue
+     if s.owner[j]<0:
+      s.owner[j]=structure.f
+     if allied(int(s.owner[j]),structure.f):
+      next.append(tile)
+   frontier=next
+
 
 func _capture(site: Dictionary, mask: int, dt: float) -> void:
  var p: Vector2i = site.p

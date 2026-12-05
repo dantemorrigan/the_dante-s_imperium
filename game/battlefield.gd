@@ -144,10 +144,23 @@ func zoom_about(value: float, point: Vector2) -> void:
  camera.transform = old_transform
 
 func _bounded(p: Vector2) -> Vector2:
- if not _extent.x>0.0 or not _extent.y>0.0:
+ return _bounded_at(p,_wanted_zoom,yaw)
+
+func _bounded_at(p: Vector2, camera_zoom: float, heading: float) -> Vector2:
+ if _extent.x <= 0.0 or _extent.y <= 0.0:
   return p
- var pad := Vector2(1.0,1.0).min(_extent*0.25)
- return p.clamp(pad,_extent-pad)
+ # Limit the *focus* by the approximate ground footprint at this zoom.
+ # Roughly 45% of a half-footprint can still extend beyond an edge, so
+ # border tiles are easy to reach without drifting into an empty apron.
+ var half_lens := BASE_DISTANCE/clampf(camera_zoom,1.0,2.85)*tan(deg_to_rad(LENS/2.0))
+ var aspect := clampf(size_on_screen.x/maxf(1.0,size_on_screen.y),1.0,2.4)
+ var lateral := half_lens*aspect
+ var longitudinal := half_lens/sin(PITCH)
+ var sides := Vector2(lateral,longitudinal).rotated(heading)
+ var delta := Vector2(-lateral,longitudinal).rotated(heading)
+ var footprint := sides.abs().max(delta.abs())
+ var margin := (footprint*0.52).clamp(Vector2.ONE,Vector2(7.7,7.7)).min(_extent*0.29)
+ return p.clamp(margin,_extent-margin)
 
 func _place(target: Vector2, angle: float, z: float) -> void:
  var flat := Vector3(sin(angle),0,cos(angle))
@@ -186,11 +199,12 @@ func frame_camera(sim, screen_size: Vector2, usable: Rect2, zoom: float, _shift:
   _shown_focus = _shown_focus.lerp(_focus,k)
   _shown_yaw = lerp_angle(_shown_yaw,yaw,k)
   _shown_zoom = lerpf(_shown_zoom,_wanted_zoom,k)
+ _shown_focus = _bounded_at(_shown_focus,_shown_zoom,_shown_yaw)
  _place(_shown_focus,_shown_yaw,_shown_zoom)
  if _smooth_anchor.is_finite():
   var under := ground(_smooth_pointer)
   if under.is_finite():
-   var corrected := _bounded(_shown_focus+_smooth_anchor-under)
+   var corrected := _bounded_at(_shown_focus+_smooth_anchor-under,_shown_zoom,_shown_yaw)
    if corrected.distance_squared_to(_shown_focus)>0.000001:
     _shown_focus = corrected
     _place(_shown_focus,_shown_yaw,_shown_zoom)
@@ -224,5 +238,17 @@ func ground(p: Vector2) -> Vector2:
  return Vector2(ray.x,ray.z)
 
 func ground_outline(cell: Vector2i) -> PackedVector2Array:
+ if not active:
+  return PackedVector2Array()
  var p := Vector2(cell)
- return PackedVector2Array([project(p),project(p+Vector2.RIGHT),project(p+Vector2.ONE),project(p+Vector2.DOWN)])
+ var result := PackedVector2Array()
+ for offset in [Vector2.ZERO,Vector2.RIGHT,Vector2.ONE,Vector2.DOWN]:
+  var corner: Vector2 = p+offset
+  var point := Vector3(corner.x,0.04,corner.y)
+  if camera.to_local(point).z >= -maxf(0.60,camera.near*3.0):
+   return PackedVector2Array()
+  var screen := project_visual(point)
+  if not screen.is_finite():
+   return PackedVector2Array()
+  result.append(screen)
+ return result

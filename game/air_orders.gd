@@ -54,13 +54,21 @@ static func step(sim, u: Dictionary, dt: float, speed: float) -> void:
   goal = pos+Vector2(u.get("exit_heading",heading))*4.3
  else:
   var anchor: Vector2 = u.get("air_anchor",pos+heading*.7)
-  if pos.distance_to(anchor)<0.80:
+  # Hold as a forward-moving racetrack. Aim toward its tangent and correct
+  # distance gradually so reaching a waypoint never asks for a U-turn in place.
+  var orbit := 1.67+float(wing%4)*0.20
+  anchor = anchor.clamp(Vector2(orbit+.56,orbit+.56),Vector2(sim.width,sim.height)-Vector2(orbit+.56,orbit+.56))
+  var gap := pos.distance_to(anchor)
+  if gap<orbit+0.12:
    u["air_hold"] = true
   if bool(u.get("air_hold",true)):
-   var arm := pos-anchor
-   if arm.length_squared()<.04:
-    arm = -heading
-   goal = anchor+arm.normalized().rotated((1.0 if wing%2==0 else -1.0)*.63)*(1.12+float(wing%4)*0.22)
+   var radial := pos-anchor
+   if radial.length_squared()<.04:
+    radial = heading.orthogonal()
+   var sign := 1.0 if wing%2==0 else -1.0
+   var tangent := radial.normalized().orthogonal()*sign
+   var correction := clampf((gap-orbit)*0.69,-0.83,0.83)
+   goal = pos+(tangent-radial.normalized()*correction).normalized()*3.2
   else:
    goal = anchor
  # An aircraft travelling without a structure order still engages close enemy units.
@@ -80,13 +88,31 @@ static func step(sim, u: Dictionary, dt: float, speed: float) -> void:
    sim.s.fx.append({"a":pos,"b":opponent.p,"life":0.26,"f":u.f,"kind":"air"})
  var lo := Vector2(.42,.42)
  var hi := Vector2(sim.width,sim.height)-lo
- goal = goal.clamp(lo,hi)
- if pos.x<.66 or pos.y<.66 or pos.x>hi.x-.23 or pos.y>hi.y-.23:
-  goal = goal.clamp(Vector2(1.0,1.0),hi-Vector2(.58,.58))
  var direction := pos.direction_to(goal)
- if direction.length_squared()>0.01:
-  heading = Vector2.from_angle(lerp_angle(heading.angle(),direction.angle(),clampf(dt*(7.1 if phase=="strike" else 5.3),0.0,1.0)))
- u.p = (pos+heading*speed*dt*(1.12 if phase=="egress" else 1.0)).clamp(lo,hi)
+ if direction.length_squared()<0.01:
+  direction = heading
+ # Anticipate the boundary over the next part of the arc, rather than sticking
+ # to a clamp until the nose happens to swing back inside.
+ var rate := 3.04 if phase=="strike" else 2.81
+ var pace := speed*(1.12 if phase=="egress" else 1.0)
+ var lookahead := pace/rate+.52
+ var ahead := pos+heading*lookahead
+ var inner := Vector2(.51,.51)
+ var inner_high := Vector2(sim.width,sim.height)-inner
+ var turning_in := bool(u.get("edge_curve",false))
+ if ahead.x<inner.x or ahead.y<inner.y or ahead.x>inner_high.x or ahead.y>inner_high.y:
+  turning_in = true
+ elif turning_in:
+  var clear := pos+heading*(lookahead+.38)
+  turning_in = not Rect2(inner,inner_high-inner).has_point(clear)
+ if turning_in:
+  var recovery := pos.clamp(Vector2(3.1,3.1),Vector2(sim.width,sim.height)-Vector2(3.1,3.1))
+  if recovery.distance_squared_to(pos)>.0001:
+   direction = pos.direction_to(recovery)
+ u["edge_curve"] = turning_in
+ var delta := wrapf(direction.angle()-heading.angle(),-PI,PI)
+ heading = heading.rotated(clampf(delta,-rate*dt,rate*dt)).normalized()
+ u.p = (pos+heading*pace*dt).clamp(lo,hi)
  u["heading"] = heading
  u["altitude"] = lerpf(float(u.get("altitude",CRUISE_HEIGHT)),alt,minf(1.0,dt*4.5))
  u["air_phase"] = phase

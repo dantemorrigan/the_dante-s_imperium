@@ -10,7 +10,7 @@ const MESH_PATH := "res://game/assets/meshes/"
 const TEAM := [Color("#56bcff"),Color("#e87478"),Color("#eab76b"),Color("#5ed5a7")]
 const FOOTPRINTS := {"armor":0.84,"air":1.03,"helicopter":1.08,"capital":1.22,"city":0.83,"factory":0.87,"hangar":0.96,"resource_fuel":0.76,"resource_alloy":0.65,"resource_credits":0.76,"silo":1.09,"wall":0.91,"market":0.94,"rig":0.83,"ruin":0.83}
 const FIELD := "res://game/assets/field/"
-const BODY_ASSETS := {"capital":"command_center","city":"service_hut","factory":"industrial_factory","hangar":"industrial_hangar","resource_fuel":"fuel_tank","resource_alloy":"pallets","resource_credits":"container","silo":"strategic_center","market":"container","rig":"fuel_tank","wall":"barrier","ruin":"rubble"}
+const BODY_ASSETS := {"capital":"command_center","city":"service_hut","factory":"industrial_factory","hangar":"industrial_hangar","resource_fuel":"fuel_tank","resource_alloy":"pallets","resource_credits":"container","silo":"strategic_center","barracks":"infantry_barracks","market":"container","rig":"fuel_tank","wall":"barrier","ruin":"rubble"}
 var _scenes: Dictionary = {}
 var _entries: Dictionary = {}
 var _marker_colors: Array[StandardMaterial3D] = []
@@ -138,12 +138,18 @@ func sync(state: Dictionary, sim, dt: float, land: Node3D = null) -> void:
   node.position = Vector3(p.x,0,p.y)
   _set_marker(node,int(data.f))
   keep[id] = true
+ var wall_tiles := {}
+ for piece in state.get("build",[]):
+  if piece.kind=="wall":
+   wall_tiles[piece.p]=piece.f
  for b in state.get("build",[]):
   var id: String = "b%s" % b.p
   var p := Vector2(b.p)+Vector2(0.5,0.5)
   var node: Node3D = _spawn(id,str(b.kind),Vector3(p.x,0,p.y),false)
   var model: Node3D = node.get_node("Model")
   model.scale = Vector3(1.0,clampf(float(b.ready),0.25,1.0),1.0)
+  if b.kind=="wall":
+   _orient_wall(model,b,wall_tiles)
   _set_marker(node,int(b.f))
   keep[id] = true
  for rubble in state.get("ruins",[]):
@@ -256,6 +262,22 @@ func _spawn(id: String, kind: String, pos: Vector3, moving: bool) -> Node3D:
   node.add_child(selected)
  _entries[id] = node
  return node
+
+func _orient_wall(model: Node3D, piece: Dictionary, walls: Dictionary) -> void:
+ var at: Vector2i = piece.p
+ var horizontal: bool = walls.get(at+Vector2i.LEFT,-1)==piece.f or walls.get(at+Vector2i.RIGHT,-1)==piece.f
+ var vertical: bool = walls.get(at+Vector2i.UP,-1)==piece.f or walls.get(at+Vector2i.DOWN,-1)==piece.f
+ model.rotation.y = PI*.5 if vertical and not horizontal else 0.0
+ var branch := model.get_node_or_null("CornerArm") as Node3D
+ if horizontal and vertical and branch==null and _scenes.has("wall") and model.get_child_count()>0:
+  var main_arm := model.get_child(0) as Node3D
+  if main_arm:
+   branch=main_arm.duplicate() as Node3D
+   branch.name="CornerArm"
+   branch.rotation.y=PI*.5
+   model.add_child(branch)
+ if branch:
+  branch.visible=horizontal and vertical
 
 func _set_marker(node: Node3D, team: int) -> void:
  if node.get_meta("team",-2)==team:

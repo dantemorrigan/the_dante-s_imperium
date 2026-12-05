@@ -30,6 +30,7 @@ const EFFECT := Color("#e6bc76")
 const CARDS := {
  "market":["Торговля","Доход кредитов"],
  "factory":["Завод","Производство сплава"],
+ "barracks":["Казарма","Точка набора пехоты"],
  "rig":["Топливный","Производство топлива"],
  "wall":["Стена","Защита рубежа"],
  "hangar":["Аэродром","База для авиации"],
@@ -38,8 +39,8 @@ const CARDS := {
  "pulse":["Ядр. удар","Удар по области"],
  "aa":["ПВО","Защита от авиации"],
  "mg":["Пулемёт","Защита от наземных отрядов"],
- "infantry":["Пехота","Разведка и захват"],
- "grenadier":["Гранатомёт","Против брони и зданий"],
+ "infantry":["Пехота","Набор: город, штаб или казарма"],
+ "grenadier":["Гранатомёт","Набор: город, штаб или казарма"],
  "silo":["Ядр. центр","Запуск требует полного здоровья"],
 }
 
@@ -62,7 +63,8 @@ const BUILDING_PATHS := {
  "market":"res://game/assets/field/container_icon.png",
  "rig":"res://game/assets/field/fuel_tank_icon.png",
  "wall":"res://game/assets/field/barrier_icon.png",
- "silo":"res://game/assets/field/strategic_center_icon.png"
+ "silo":"res://game/assets/field/strategic_center_icon.png",
+ "barracks":"res://game/assets/field/infantry_barracks_icon.png"
 }
 var models: Dictionary = {}
 
@@ -302,18 +304,31 @@ func draw_map_inside() -> void:
   var sel := Rect2(game.drag_from,dest-game.drag_from).abs()
   paint.draw_rect(sel,Color(0.36,0.76,1,0.14))
   paint.draw_rect(sel,Color("#80d9ff"),false,1)
+ var wall: Array[Vector2i] = game.wall_preview_cells()
+ if not wall.is_empty():
+  var balance: Array = game.view.budget[game.slot]
+  var possible := mini(int(balance[0]/Sim.BUILD.wall[0]),int(balance[1]/Sim.BUILD.wall[1]))
+  var blocked := false
+  for p in wall:
+   var existing: bool = game.view.build.any(func(b):return b.p==p and b.f==game.slot and b.kind=="wall")
+   if existing and not blocked:
+    draw_cell_outline(p,Color("#8cc9ec"),0.12)
+    continue
+   blocked = blocked or possible<=0 or not placement_valid(p,"wall")
+   draw_cell_outline(p,Color("#ff8b79") if blocked else Color("#63e2ac"),0.16)
+   possible-=1
+  return
  var mouse := get_global_mouse_position()
  var pointer: Vector2 = game.touch_cursor if game.mobile else mouse
  if map_accept(pointer) and game.sim.inside(cell(pointer)):
   if field3d.active:
-   var p := cell(pointer)
-   var outline: PackedVector2Array = field3d.ground_outline(p)
+   var p := training_target(cell(pointer),pointer,game.action)
    var color := Color(0.82,0.93,0.98,0.58)
+   var fill := 0.0
    if game.action != "":
     color = Color("#63e2ac") if placement_valid(p,game.action) else Color("#ff8b79")
-    paint.draw_colored_polygon(outline,Color(color,0.26))
-   outline.append(outline[0])
-   paint.draw_polyline(outline,color,2.1,true)
+    fill = 0.16
+   draw_cell_outline(p,color,fill)
    return
   var at := world(Vector2(cell(pointer)))
   var ghost: Color = Color("#d0efff")
@@ -325,6 +340,25 @@ func draw_map_inside() -> void:
     draw_building(at+step_size/2.0,game.action,ghost,tile*0.75,0.64)
   elif not game.mobile:
    paint.draw_rect(Rect2(at,step_size).grow(-1),Color(ghost,0.45),false,1)
+func draw_cell_outline(tile_at: Vector2i, color: Color, fill: float) -> void:
+ if not field3d.active:
+  var rect := Rect2(world(Vector2(tile_at)),step_size)
+  if fill>0.0:
+   paint.draw_rect(rect,Color(color,fill))
+  paint.draw_rect(rect,color,false,2)
+  return
+ var outline: PackedVector2Array = field3d.ground_outline(tile_at)
+ if outline.size()!=4:
+  return
+ var max_side := get_viewport_rect().size.length()*.34
+ for i in range(4):
+  if not outline[i].is_finite() or outline[i].distance_to(outline[(i+1)%4])>max_side:
+   return
+ if fill>0.0:
+  paint.draw_colored_polygon(outline,Color(color,fill))
+ outline.append(outline[0])
+ paint.draw_polyline(outline,color,2.1,true)
+
 func background() -> void:
  var seconds: float = 0.0 if game.reduced_motion else float(Time.get_ticks_msec())/1000.0
  var field := board
@@ -693,6 +727,20 @@ func ultimate_ready() -> bool:
  var state: Dictionary = game.view
  return state.pulse[faction_id]<=0.0 and not state.get("ultimates",[]).any(func(e):return e.f==faction_id) and state.get("build",[]).any(func(b):return b.f==faction_id and b.kind=="silo" and b.ready>=1.0 and b.hp>=Sim.BUILD.silo[3])
 
+func training_target(p: Vector2i, screen: Vector2, kind: String) -> Vector2i:
+ if kind not in ["infantry","grenadier","armor","air"] or placement_valid(p,kind) or not field3d.active:
+  return p
+ var nearest := p
+ var distance := 32.0
+ for b in game.view.sites+game.view.build:
+  if b.f!=game.slot or not placement_valid(b.p,kind):
+   continue
+  var q: Vector2 = field3d.project(Vector2(b.p)+Vector2(.5,.5),.40)
+  if q.distance_to(screen)<distance:
+   distance=q.distance_to(screen)
+   nearest=b.p
+ return nearest
+
 func placement_valid(p: Vector2i, kind: String) -> bool:
  if not game.sim.inside(p) or not affordable(kind):
   return false
@@ -702,7 +750,7 @@ func placement_valid(p: Vector2i, kind: String) -> bool:
  if kind=="silo" and game.view.build.any(func(b):return b.kind=="silo" and b.f==slot):
   return false
  if kind in ["armor","infantry","grenadier"]:
-  return game.view.sites.any(func(c): return c.p == p and c.f == slot)
+  return game.view.sites.any(func(c): return c.p == p and c.f == slot and not c.get("destroyed",false)) or (kind!="armor" and game.view.build.any(func(b):return b.p==p and b.f==slot and b.kind=="barracks" and b.ready>=1.0 and b.hp>0))
  if kind == "air":
   return game.view.owner[game.sim.idx(p)] == slot and game.view.build.any(func(b):
    return b.p == p and b.kind == "hangar" and b.f == slot and b.ready >= 1.0)
