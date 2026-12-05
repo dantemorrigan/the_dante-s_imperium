@@ -61,7 +61,8 @@ const BUILDING_PATHS := {
  "hangar":"res://game/assets/field/industrial_hangar_icon.png",
  "market":"res://game/assets/field/container_icon.png",
  "rig":"res://game/assets/field/fuel_tank_icon.png",
- "wall":"res://game/assets/field/barrier_icon.png"
+ "wall":"res://game/assets/field/barrier_icon.png",
+ "silo":"res://game/assets/field/strategic_center_icon.png"
 }
 var models: Dictionary = {}
 
@@ -274,12 +275,14 @@ func draw_interface() -> void:
  paint = hud_canvas
  draw_top()
  draw_dock()
- if game.view.winner >= 0:
-  var f: int = game.view.winner
+ if game.view.get("ended",false):
   var banner := Rect2(Vector2(board.get_center().x-230,hud.position.y-58),Vector2(460,47))
-  plate(banner,Color("#172334"),faction(f))
-  var won: bool = game.sim.team_for(game.slot)==int(game.view.get("winner_team",f))
-  letter(banner.position+Vector2(17,31),("ПОБЕДА" if won else "ПОРАЖЕНИЕ")+"  /  "+team_label(f),24,faction(f),true)
+  var winner: int = int(game.view.get("winner_team",-1))
+  var color := Color("#aabbbb") if winner<0 else faction(winner)
+  plate(banner,Color("#172334"),color)
+  var won: bool = winner>=0 and game.sim.team_for(game.slot)==winner
+  var result := "НИЧЬЯ" if winner<0 else (("ПОБЕДА" if won else "ПОРАЖЕНИЕ")+"  /  "+team_label(winner))
+  letter(banner.position+Vector2(17,31),result,24,color,true)
 
 func draw_map_inside() -> void:
  if not is_instance_valid(clip):
@@ -495,14 +498,14 @@ func world_overlay() -> void:
   var city: Dictionary = s.sites[i]
   var p := Vector2(city.p)+Vector2.ONE*0.5
   var cap: bool = city.get("is_capital",false)
+  if city.get("destroyed",false) or visibility_at(city.p)==0:
+   continue
   var rgb := faction(city.f)
   var base: Vector2 = field3d.project(p)
-  if city.prog > 0.0:
-   paint.draw_arc(base,19.5,-PI/2,-PI/2+TAU*(city.prog/float(city.get("capture_seconds",5.0 if cap else 2.5))),24,faction(city.claim),3,true)
+  if city.prog > 0.0 and not cap:
+   paint.draw_arc(base,19.5,-PI/2,-PI/2+TAU*(city.prog/float(city.get("capture_seconds",2.5))),24,faction(city.claim),3,true)
   var at: Vector2 = field3d.project(p,1.53 if cap else 0.87)
   if not map_accept(at):
-   continue
-  if visibility_at(city.p) == 0:
    continue
   var capital_slot: int = game.sim.capitals.find(city.p)
   var city_name: String = game.capital_name(capital_slot) if cap and capital_slot >= 0 else game.sim.city_names[i]
@@ -512,6 +515,11 @@ func world_overlay() -> void:
   plate(plaque,Color(0.032,0.057,0.081,0.94),Color(rgb,0.78))
   if cap:
    paint.draw_rect(Rect2(plaque.position,Vector2(3,plaque.size.y)),rgb)
+   var fraction := clampf(float(city.get("hp",Sim.HQ_HP))/Sim.HQ_HP,0.0,1.0)
+   if fraction<.999 and visibility_at(city.p)==2:
+    var health_at := plaque.position+Vector2(1,plaque.size.y+3)
+    paint.draw_rect(Rect2(health_at,Vector2(plaque.size.x-2,3)),Color("#111b24"))
+    paint.draw_rect(Rect2(health_at,Vector2((plaque.size.x-2)*fraction,3)),rgb)
   letter(plaque.position+Vector2(9,sz),city_name,sz,INK,true)
 
  for node in s.get("resource_sites",[]):
@@ -710,39 +718,35 @@ func draw_top() -> void:
  var s: Dictionary = game.view
  var f: int = game.slot
  var r := top_bar
- var rail := Color("#304757")
- var left := Rect2(r.position,Vector2(246,r.size.y))
- plate(left,Color("#111d29"),rail)
- paint.draw_rect(Rect2(left.position,Vector2(4,left.size.y)),faction(f))
- var mins := int(s.time/60)
- var sec := int(s.time)%60
- letter(left.position+Vector2(14,22),game.faction_name(f).to_upper(),22,INK,true)
- letter(left.position+Vector2(15,42),"%02d:%02d    /    %s" % [mins,sec,"СОЛО" if game.offline else "LAN"],15,DIM)
- var cx := left.end.x+10.0
+ var left_width := clampf(r.size.x*.21,130.0,212.0)
+ var right_width := clampf(r.size.x*.25,160.0,260.0)
+ var base := Color("#121e28")
+ var muted := Color("#293946")
+ plate(r,base,muted)
+ var x := r.position.x
+ var y := r.position.y
+ paint.draw_rect(Rect2(Vector2(x,y),Vector2(3,r.size.y)),faction(f))
+ var elapsed := int(s.time)
+ letter(Vector2(x+13,y+20),game.faction_name(f).to_upper(),17,INK,true,left_width-22)
+ letter(Vector2(x+13,y+39),"%02d:%02d  ·  %s" % [elapsed/60,elapsed%60,"СОЛО" if game.offline else "СЕТЬ"],13,DIM,false,left_width-22)
+ var resource_width := (r.size.x-left_width-right_width)/3.0
  var bank: Array = s.budget[f]
  var labels := ["КРЕДИТЫ","СПЛАВ","ТОПЛИВО"]
  var colors := [Color("#edc584"),Color("#96d2ed"),Color("#9de0a5")]
  for i in range(3):
-  var pill := Rect2(Vector2(cx+i*121,r.position.y),Vector2(115,r.size.y))
-  plate(pill,Color("#111d29"),rail)
-  letter(pill.position+Vector2(10,18),labels[i],13,DIM,true)
-  letter(pill.position+Vector2(10,44),str(int(bank[i])),25,colors[i],true)
-  var count := 0
-  for node in s.get("resource_sites",[]):
-   if node.f == f and node.kind == ["credits","alloy","fuel"][i]:
-    count += 1
-  if count > 0:
-   letter(pill.position+Vector2(77,42),"+%d" % count,16,colors[i],true)
- var goal := Rect2(Vector2(r.end.x-314,r.position.y),Vector2(314,r.size.y))
- plate(goal,Color("#152431"),rail)
- letter(goal.position+Vector2(12,21),"%d СТОЛИЦЫ  /  45 СЕК." % game.sim.victory_target,17,EFFECT,true)
- var extra := "УДЕРЖИТЕ СТОЛИЦЫ"
- if s.leader >= 0:
-  extra = team_label(s.leader)+"   %d/45" % int(s.hold)
-  paint.draw_rect(Rect2(goal.position+Vector2(0,goal.size.y-3),Vector2(goal.size.x*clampf(s.hold/45.0,0,1),3)),faction(s.leader))
- letter(goal.position+Vector2(12,42),extra,15,INK)
- if goal.position.x-cx-367.0 > 215:
-  letter(Vector2(cx+374,r.position.y+32),"THE DANTE’S IMPERIUM",17,Color("#c3d6e0"),true)
+  var at := x+left_width+resource_width*i
+  paint.draw_line(Vector2(at,y+7),Vector2(at,y+r.size.y-7),muted,1.0)
+  letter(Vector2(at+12,y+17),labels[i],11,DIM,true,resource_width-18)
+  letter(Vector2(at+12,y+41),str(int(bank[i])),22,colors[i],true,resource_width-18)
+ var ours: int = game.sim.team_for(f)
+ var remaining := 0
+ for i in range(s.get("base_counts",[]).size()):
+  if i!=ours:
+   remaining+=int(s.base_counts[i])
+ var edge := r.end.x-right_width
+ paint.draw_line(Vector2(edge,y+7),Vector2(edge,y+r.size.y-7),muted,1.0)
+ letter(Vector2(edge+12,y+20),"УНИЧТОЖИТЬ ШТАБЫ",14,EFFECT,true,right_width-20)
+ letter(Vector2(edge+12,y+39),"Вражеских осталось: %d" % remaining,13,DIM,false,right_width-20)
 
 func refresh_minimap() -> void:
  var owners: PackedInt32Array = game.view.owner
@@ -803,25 +807,27 @@ func draw_minimap() -> void:
   paint.draw_rect(camera.intersection(r).grow(-1),Color("#d3f0f8"),false,1.4)
 
 func draw_dock() -> void:
- plate(hud.grow(5),Color(0.02,0.035,0.052,0.77),Color("#1c2933"))
- plate(hud,Color("#14212d"),Color("#4b6574"))
- paint.draw_rect(Rect2(hud.position,Vector2(hud.size.x,3)),Color("#79929d"))
- paint.draw_line(hud.position+Vector2(12,45),Vector2(hud.end.x-12,hud.position.y+45),Color("#455867"),1)
- letter(hud.position+Vector2(14,32),"МИНИ-КАРТА",17,Color("#a1c9de"),true)
+ paint.draw_rect(hud.grow(3),Color(0.026,0.041,0.055,0.84))
+ paint.draw_rect(hud,Color("#131f29"))
+ paint.draw_line(hud.position,Vector2(hud.end.x,hud.position.y),Color("#49606d"),1.0)
+ letter(hud.position+Vector2(14,32),"МИНИ-КАРТА",15,Color("#a8bbc6"),true)
  for j in range(2):
   var tab := group_rect(j)
   var is_active: bool = j == game.hud_group
-  plate(tab,Color("#305165") if is_active else Color("#1b2c39"),Color("#779caf") if is_active else Color("#435b69"))
-  letter(tab.position+Vector2(12,25),"СТРОЙКА" if j == 0 else "АРМИЯ",16,INK,true)
+  if is_active:
+   paint.draw_rect(tab,Color("#233848"))
+   paint.draw_rect(Rect2(tab.position+Vector2(12,tab.size.y-3),Vector2(tab.size.x-24,2)),Color("#87c8de"))
+  letter(tab.position+Vector2(12,25),"СТРОЙКА" if j == 0 else "АРМИЯ",16,INK if is_active else DIM,true)
  var hint: String = game.note
- if hint.is_empty():
-  hint = "WASD / край экрана: камера"
- var status_color := EFFECT if hint.begins_with("Приказ") or hint.begins_with("Нельзя") else DIM
- var sx := group_rect(1).end.x+10.0
- letter(Vector2(sx,hud.position.y+31),hint,15,status_color,true,maxf(0,tools_area.position.x-sx-8.0))
+ if not hint.is_empty():
+  var status_color := EFFECT if hint.begins_with("Приказ") or hint.begins_with("Нельзя") else DIM
+  var sx := group_rect(1).end.x+10.0
+  letter(Vector2(sx,hud.position.y+31),hint,15,status_color,true,maxf(0,tools_area.position.x-sx-8.0))
  for i in range(TOOLS.size()):
   var r := tool_rect(i)
-  plate(r,Color("#274559") if (i == 1 and game.box_mode) else Color("#203244"),Color("#4f7183"))
+  var engaged: bool = i == 1 and game.box_mode
+  var hovered: bool = not game.mobile and r.has_point(get_global_mouse_position())
+  paint.draw_rect(r,Color("#2b4a5e") if engaged else (Color("#253b4b") if hovered else Color("#1b2b38")))
   var label: String = TOOLS[i]
   var w := strong_font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,17).x
   letter(r.position+Vector2((r.size.x-w)/2,25),label,17,INK,true)
@@ -865,13 +871,14 @@ func draw_command(i: int) -> void:
  var over: bool = not game.mobile and r.has_point(mouse)
  var budgeted := ultimate_ready() if k=="pulse" else affordable(k)
  var tint := faction(game.slot)
- var rim := tint if active else (Color("#749bae") if over else Color("#435b69"))
- plate(r,Color("#274051") if active else (Color("#263845") if over else Color("#1b2b38")),rim)
- paint.draw_rect(Rect2(r.position,Vector2(r.size.x,4)),tint if active else Color("#738a97"))
+ var fill := Color("#233847") if active else (Color("#253744") if over else Color("#1a2934"))
+ paint.draw_rect(r,fill)
+ if active:
+  paint.draw_rect(Rect2(r.position,Vector2(r.size.x,3)),tint)
+ elif over:
+  paint.draw_rect(r,Color("#496373"),false,1)
  if not game.mobile:
-  var key_box := Rect2(r.position+Vector2(5,8),Vector2(18,18))
-  plate(key_box,Color("#131d25"),Color("#546777"))
-  letter(key_box.position+Vector2(5,14),char(game.HOT[i]),13,DIM,true)
+  letter(r.position+Vector2(8,19),char(game.HOT[i]),13,Color("#819baa"),true)
  var glyph := r.get_center()-Vector2(0,15)
  art_icon(k,glyph,minf(r.size.x*0.91,82),tint)
  var name: String = CARDS.get(k,[str(game.LABELS.get(k,k)),""])[0]
@@ -879,17 +886,18 @@ func draw_command(i: int) -> void:
  var w := strong_font.get_string_size(name,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x
  letter(Vector2(r.position.x+maxf(3,(r.size.x-w)/2),r.end.y-28),name,px,INK,true,r.size.x-5)
  var cost := cost_of(k)
- var price := "%d/%d/%d" % [cost[0],cost[1],cost[2]]
+ var price := "%d / %d / %d" % [cost[0],cost[1],cost[2]] if r.size.x>=88.0 else "%d/%d/%d" % [cost[0],cost[1],cost[2]]
  if k == "pulse" and game.view.pulse[game.slot] > 0.0:
   price = "%d сек." % ceili(game.view.pulse[game.slot])
- elif k=="pulse" and not ultimate_ready():
+ elif k=="pulse" and not budgeted:
   price = "Не готов"
  w = font.get_string_size(price,HORIZONTAL_ALIGNMENT_LEFT,-1,14).x
- letter(Vector2(r.position.x+maxf(3,(r.size.x-w)/2),r.end.y-9),price,14,Color("#bbd2df") if budgeted else Color("#ff9a83"),false,r.size.x-5)
+ letter(Vector2(r.position.x+maxf(3,(r.size.x-w)/2),r.end.y-9),price,14,Color("#a0b7c5") if budgeted else Color("#deb198"),false,r.size.x-5)
 
 func draw_preview() -> void:
  var r := preview_area
- plate(r,Color("#101d29"),Color("#506777"))
+ paint.draw_rect(r,Color("#111d27"))
+ paint.draw_line(r.position+Vector2(0,4),Vector2(r.position.x,r.end.y-4),Color("#354a58"),1.0)
  var tint := faction(game.slot)
  var k: String = game.action
  var mouse := get_global_mouse_position()
@@ -898,26 +906,46 @@ func draw_preview() -> void:
   if i >= 0:
    k = game.KINDS[i]
  var own: Array = game.view.units.filter(func(u): return u.id in game.selected and u.f == game.slot)
- var title := "ШТАБ"
+ var context := "УПРАВЛЕНИЕ"
+ var title := "Командный центр"
  var detail := "Выберите команду"
  var hint := "Цена: кредиты / сплав / топливо"
  var kind := "capital"
  if not k.is_empty():
+  context = "КОМАНДА"
   kind = k
   title = str(game.LABELS.get(k,k))
   detail = str(CARDS.get(k,[title,""])[1])
-  hint = "Выберите клетку" if game.action == k else "Нажмите для выбора"
+  hint = "Выберите клетку" if game.action == k else ""
   if not affordable(k):
    hint = "Не хватает ресурсов"
+  elif k=="pulse" and not ultimate_ready():
+   hint = "Удар ещё не готов"
  elif own.size() > 0:
+  context = "ОТРЯДЫ"
   kind = own[0].kind
   title = "Выбрано: %d" % own.size()
   detail = "Тап: приказ" if game.mobile else ("2 пальца / Ctrl-клик: приказ" if game.mac_trackpad else "ПКМ по карте: приказ")
-  hint = "Отряды вашей фракции"
- var icon_r := Rect2(r.position+Vector2(8,26),Vector2(71,71))
- plate(icon_r,Color("#1e3140"),Color("#3a5365"))
- art_icon(kind,icon_r.get_center(),70,tint)
- letter(r.position+Vector2(9,18),"ПРЕВЬЮ",13,Color("#9cb8cb"),true)
- letter(r.position+Vector2(85,48),title,17,INK,true,r.size.x-90)
- letter(r.position+Vector2(85,69),detail,14,DIM,false,r.size.x-89)
- letter(r.position+Vector2(10,minf(r.size.y-8,120)),hint,14,EFFECT,false,r.size.x-18)
+  hint = ""
+ art_icon(kind,r.position+Vector2(40,61),64,tint)
+ letter(r.position+Vector2(12,20),context,12,Color("#9ab2c2"),true)
+ var text_room := r.size.x-85.0
+ var title_size := 17
+ while title_size>14 and strong_font.get_string_size(title,HORIZONTAL_ALIGNMENT_LEFT,-1,title_size).x>text_room:
+  title_size -= 1
+ letter(r.position+Vector2(77,50),title,title_size,INK,true,text_room)
+ var line := ""
+ var paragraph := PackedStringArray()
+ for word in detail.split(" ",false):
+  var proposed := word if line.is_empty() else line+" "+word
+  if not line.is_empty() and font.get_string_size(proposed,HORIZONTAL_ALIGNMENT_LEFT,-1,14).x>text_room:
+   paragraph.append(line)
+   line = word
+  else:
+   line = proposed
+ if not line.is_empty():
+  paragraph.append(line)
+ for j in mini(2,paragraph.size()):
+  letter(r.position+Vector2(77,71+17*j),paragraph[j],14,DIM,false,text_room)
+ if not hint.is_empty():
+  letter(r.position+Vector2(12,minf(r.size.y-9,118)),hint,14,EFFECT if not k.is_empty() else DIM,false,r.size.x-23)

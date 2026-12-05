@@ -111,5 +111,5 @@ def render(path, destination):
     print(destination, len(tris), 'triangles, RGBA',image.size, 'ground anchor', (0.5,GROUND/SIZE))
 
 if __name__ == '__main__':
-    for ident in ('command_center','industrial_factory','industrial_hangar','container','fuel_tank','barrier'):
+    for ident in ('command_center','industrial_factory','industrial_hangar','container','fuel_tank','barrier','strategic_center'):
         render(Path('game/assets/field')/f'{ident}.glb', Path('game/assets/field')/f'{ident}_icon.png')

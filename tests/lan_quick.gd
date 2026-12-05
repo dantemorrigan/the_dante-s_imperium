@@ -5,20 +5,25 @@ var elapsed := 0.0
 var made_order := false
 var finishing := false
 var host_saw_at := -1.0
+var loopback_port := 17777
 
 func _initialize() -> void:
  call_deferred("start")
 
 func start() -> void:
  args = OS.get_cmdline_user_args()
+ for arg in args:
+  if arg.begins_with("--port="):
+   loopback_port = int(arg.trim_prefix("--port="))
  game = load("res://game/main.tscn").instantiate()
  root.add_child(game)
  if "server" in args:
+  game.host_port_edit.value=loopback_port
   game.map_choice.select(0 if "duel" in args else 1)
   game.make_host(false)
  else:
   game.faction_choice.select(3 if "duel" in args else 2)
-  game.ip_edit.text = "127.0.0.1"
+  game.ip_edit.text = "127.0.0.1:%d" % loopback_port
   game.join_game()
 
 func _process(dt: float) -> bool:
@@ -36,11 +41,14 @@ func _process(dt: float) -> bool:
   if game.running and game.sim.s.build.any(func(b): return b.kind == "market"):
    var right_faction := 1 if expected == "duel" else 3
    var passed: bool = game.sim.s.build.any(func(b): return b.f == right_faction and b.kind == "market")
-   if host_saw_at<0.0:
+   if not passed:
+    finish(1)
+   elif host_saw_at<0.0:
     host_saw_at=elapsed
     print("LAN HOST ",expected," command accepted as slot ",right_faction,": ",passed)
-   if elapsed-host_saw_at>.35:
-    finish(0 if passed else 1)
+   # Wait for the guest to confirm by closing its temporary connection after seeing the snapshot.
+  if host_saw_at>=0.0 and game.seats.size()==1:
+   finish(0)
  else:
   if game.running and not game.loading and not made_order:
    if game.sim.map_id != expected or game.faction_name(game.slot) != ("Иран" if expected == "duel" else "Китай") or not game.view.has("visibility"):

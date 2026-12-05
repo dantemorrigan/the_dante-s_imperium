@@ -31,9 +31,9 @@ func _run() -> void:
      var own: Array = sim.s.sites.filter(func(c):return c.f==f)
      var mine: Array = sim.s.units.filter(func(u):return u.f==f)
      var objective: Vector2i = sim.capitals[1 if f==0 else 2]
-     if sim.allied(f,sim.s.sites[1 if f==0 else 2].f):
+     if sim.s.sites[1 if f==0 else 2].get("destroyed",false):
       for e in enemies:
-       if not sim.allied(f,sim.s.sites[e].f):
+       if not sim.s.sites[e].get("destroyed",false):
         objective=sim.capitals[e]
         break
      if own.size()>0 and mine.size()<25:
@@ -46,8 +46,8 @@ func _run() -> void:
         recruit += 1
         break
      if mine.size()>0 and (mine.size()>=4 or i>950):
-      var wave: Array = mine.filter(func(u):return u.path.is_empty() and u.p.distance_to(Vector2(objective)+Vector2(.5,.5))>1.0)
-      if not wave.is_empty() and sim.command(f,"order",objective,"",wave.map(func(u):return u.id)):
+      var wave: Array = mine.filter(func(u):return u.get("building_cell",Vector2i(-1,-1))!=objective)
+      if not wave.is_empty() and sim.command(f,"strike",objective,"",wave.map(func(u):return u.id)):
        orders += 1
    sim.tick(.10,enemies)
    if sim.s.winner>=0:
@@ -56,7 +56,7 @@ func _run() -> void:
   check(sim.s.winner>=0,map+": reaches victory through gameplay in %.1f in-game seconds" % sim.s.time)
   if sim.s.winner>=0:
    var won: int = sim.s.winner
-   check(sim.s.hold>=45.0 and sim.s.sites.filter(func(c):return c.is_capital and sim.team_for(c.f)==won).size()>=sim.victory_target,map+": correct capitals held for 45 seconds")
+   check(sim.s.sites.filter(func(c):return c.is_capital and sim.team_for(c.home_f)!=won and not c.destroyed).is_empty(),map+": every enemy HQ destroyed without a capture timer")
    var end: float = sim.s.time
    sim.tick(.10,enemies)
    check(sim.s.time==end and not sim.command(0,"order",sim.capitals[0],"",[]),map+": completed state is frozen")

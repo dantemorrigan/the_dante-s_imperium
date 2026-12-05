@@ -6,8 +6,8 @@ const MenuMusic = preload("res://game/menu_music.gd")
 const CombatAudio = preload("res://game/combat_audio.gd")
 const NetAddress := preload("res://game/net_address.gd")
 const PORT := NetAddress.DEFAULT_PORT
-const PROTO := 5
-const BUILD_VERSION := "0.5.0-dev"
+const PROTO := 6
+const BUILD_VERSION := "0.5.1-dev"
 const JOIN_DEADLINE := 10.0
 const CHUNK := 960
 const MAX_STATE := 160000
@@ -708,7 +708,7 @@ func refresh_menu() -> void:
  roster.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
  status.text = hints[page] if note.is_empty() else note
  if running:
-  status.text = "Матч продолжается, пока меню открыто. Выход из матча вернёт в главное меню."
+  status.text = "Матч завершён." if view.get("ended",false) else "Матч продолжается, пока меню открыто. Выход из матча вернёт в главное меню."
 
 func local_ip() -> String:
  var addresses := PackedStringArray()
@@ -1198,8 +1198,9 @@ func group_key(which: int, save: bool) -> void:
 func _target_building(p: Vector2i, screen: Vector2) -> Dictionary:
  var best := {}
  var distance := 22.0
- for b in view.get("build",[]):
-  if sim.allied(b.f,slot) or b.hp<=0:
+ var objectives: Array = view.get("build",[])+view.get("sites",[]).filter(func(c):return c.get("is_capital",false) and not c.get("destroyed",false))
+ for b in objectives:
+  if sim.allied(b.f,slot) or float(b.get("hp",0.0))<=0.0 or atlas.visibility_at(b.p)!=2:
    continue
   if b.p==p:
    return b
@@ -1229,7 +1230,10 @@ func issue_secondary(p: Vector2i, screen: Vector2 = Vector2.INF, request_capture
     foot = true
    else:
     foot_only = false
-  var capture: bool = foot and (request_capture or (touch_auto and foot_only)) and building.kind!="wall" and building.ready>=1.0
+  if building.get("is_capital",false) and request_capture:
+   note = "Штаб нельзя захватить. ПКМ по штабу: атака."
+   return
+  var capture: bool = foot and not building.get("is_capital",false) and (request_capture or (touch_auto and foot_only)) and building.get("kind","")!="wall" and float(building.get("ready",0.0))>=1.0
   order("capture_building" if capture else "strike",building.p,"",selected)
   if note.is_empty():
    note = "Пехота: захват здания" if capture else "Атака по зданию"

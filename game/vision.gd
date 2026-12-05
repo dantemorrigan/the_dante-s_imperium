@@ -64,12 +64,16 @@ func frame(sim, faction: int) -> Dictionary:
  var clean_sites: Array = []
  for city: Dictionary in state.sites:
   var c := city.duplicate(true)
-  if not _is_visible(vis,Vector2(city.p)+Vector2(0.5,0.5)):
+  var ours: bool = city.get("is_capital",false) and sim.allied(faction,int(city.get("home_f",-1)))
+  if not ours and not _is_visible(vis,Vector2(city.p)+Vector2(0.5,0.5)):
    var at := Vector2i(city.p)
    c["f"] = masked_owner[at.y*size.x+at.x] if _inside(at) else -1
    c["claim"] = -1
    c["claim_team"] = -1
    c["prog"] = 0.0
+   if c.get("is_capital",false):
+    c["hp"] = sim.HQ_HP
+    c["destroyed"] = false
   clean_sites.append(c)
  state.sites = clean_sites
  state.build = state.build.filter(func(b): return sim.allied(faction,int(b.f)) or _is_visible(vis,Vector2(b.p)+Vector2(0.5,0.5))).duplicate(true)

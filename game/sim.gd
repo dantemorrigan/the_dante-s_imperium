@@ -18,6 +18,7 @@ const BUILD := {
 const ULTIMATE_COST := [150,40,90]
 const ULTIMATE_RADIUS := 6.6
 const ULTIMATE_COUNTDOWN := 2.3
+const HQ_HP := 470.0
 const TROOP := {
  "armor":[35,20,5,85,1.65,14,1.9], "air":[55,20,25,53,3.8,12,2.7],
  "infantry":[21,8,0,37,2.38,7,1.55], "grenadier":[32,14,3,42,1.92,12,2.22],
@@ -32,7 +33,6 @@ var sites: Array = SITES.duplicate()
 var city_names: Array = CITIES.duplicate()
 var capitals: Array = CAP.duplicate()
 var active_factions: Array = [0,1,2,3]
-var victory_target := 3
 var roads: Array = [[0,4],[1,5],[2,6],[3,7],[4,8],[5,11],[6,9],[7,10]]
 var resources: Array = []
 var resource_tiles: Dictionary = {}
@@ -61,7 +61,6 @@ func configure_map(id: String) -> bool:
   active_factions = [0,1,2,3]
   initial_owners = [0,1,2,3,0,1,2,3,-1,-1,-1,-1]
   roads = [[0,4],[1,5],[2,6],[3,7],[4,8],[5,11],[6,9],[7,10]]
-  victory_target = 3
   resources = []
  else:
   var metadata: Dictionary = MapData.DUEL if id == "duel" else MapData.TEAMS
@@ -74,7 +73,6 @@ func configure_map(id: String) -> bool:
   initial_owners = metadata.starts.duplicate()
   roads = metadata.roads.duplicate()
   resources = metadata.resources.duplicate(true)
-  victory_target = 2 if id == "duel" else 3
  resource_tiles.clear()
  for resource in resources:
   resource_tiles[resource.p] = true
@@ -128,7 +126,7 @@ func start() -> Dictionary:
  owner.resize(width * height)
  owner.fill(-1)
  var budget: Array = [[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0],[0.0,0.0,0.0]]
- s = {"map_id":map_id,"owner":owner,"sites":[],"resource_sites":[],"build":[],"ruins":[],"units":[],"budget":budget,"fx":[],"time":0.0,"winner":-1,"winner_team":-1,"hold":0.0,"leader":-1,"leader_team":-1,"ultimates":[],"pulse":[0.0,0.0,0.0,0.0]}
+ s = {"map_id":map_id,"owner":owner,"sites":[],"resource_sites":[],"build":[],"ruins":[],"units":[],"budget":budget,"fx":[],"time":0.0,"winner":-1,"winner_team":-1,"ended":false,"draw":false,"base_counts":[0,0,0,0],"hold":0.0,"leader":-1,"leader_team":-1,"ultimates":[],"pulse":[0.0,0.0,0.0,0.0]}
  for i: int in active_factions:
   budget[i] = [105.0,75.0,50.0]
   var home: Vector2i = capitals[i]
@@ -147,7 +145,13 @@ func start() -> Dictionary:
   var p: Vector2i = sites[i]
   var is_capital := i < capitals.size()
   var duration := (5.0 if is_capital else 2.5) if map_id == "classic" else (6.0 if is_capital else 4.0)
-  s.sites.append({"p":p,"f":f,"claim":-1,"claim_team":-1,"prog":0.0,"is_capital":is_capital,"capture_seconds":duration,"unlock_at":NEUTRAL_OPEN if f < 0 and map_id != "classic" else 0.0})
+  var story := {"p":p,"f":f,"claim":-1,"claim_team":-1,"prog":0.0,"is_capital":is_capital,"capture_seconds":duration,"unlock_at":NEUTRAL_OPEN if f < 0 and map_id != "classic" else 0.0}
+  if is_capital:
+   story["hp"] = HQ_HP
+   story["home_f"] = i
+   story["destroyed"] = false
+   s.base_counts[team_for(i)] += 1
+  s.sites.append(story)
   s.owner[idx(p)] = f
  for resource in resources:
   s.resource_sites.append({"p":resource.p,"f":-1,"kind":resource.kind,"claim":-1,"claim_team":-1,"prog":0.0,"capture_seconds":3.55,"unlock_at":NEUTRAL_OPEN})
@@ -319,11 +323,11 @@ func _formation(center: Vector2, f: int, needed: int, reserve_center: bool) -> A
  return slots
 
 func command(f: int, action: String, where: Vector2i, choice: String, ids: Array) -> bool:
- if f not in active_factions or not inside(where) or s.winner >= 0:
+ if f not in active_factions or not inside(where) or s.get("ended",false) or s.winner >= 0:
   return false
  match action:
   "strike","capture_building":
-   var object := build_at(where)
+   var object := attack_object_at(where) if action=="strike" else build_at(where)
    if object.is_empty() or object.hp<=0 or allied(object.f,f) or ids.size()>96:
     return false
    if action=="capture_building" and (object.kind=="wall" or object.ready<1.0):
@@ -440,8 +444,50 @@ func _resolve_ultimates() -> void:
    var p := Vector2(structure.p)+Vector2(.5,.5)
    if not allied(f,structure.f) and p.distance_squared_to(point)<=ULTIMATE_RADIUS*ULTIMATE_RADIUS:
     structure.hp -= 320.0
+  for base in _hq_targets():
+   var location := Vector2(base.p)+Vector2(.5,.5)
+   if not allied(f,base.f) and location.distance_squared_to(point)<=ULTIMATE_RADIUS*ULTIMATE_RADIUS:
+    base.hp -= 230.0
   s.fx.append({"a":point,"b":point,"life":3.2,"duration":3.2,"f":f,"kind":"nuke","radius":ULTIMATE_RADIUS})
  s.ultimates = pending
+
+func attack_object_at(at: Vector2i) -> Dictionary:
+ var building := build_at(at)
+ if not building.is_empty():
+  return building
+ for base in s.sites:
+  if base.get("is_capital",false) and not base.get("destroyed",false) and base.p==at:
+   return base
+ return {}
+
+func _hq_targets() -> Array:
+ return s.sites.filter(func(b):return b.get("is_capital",false) and not b.get("destroyed",false) and float(b.get("hp",0.0))>0.0)
+
+func _ruin_base(b: Dictionary) -> void:
+ b["destroyed"]=true
+ b.f=-1
+ b.hp=0.0
+ if s.ruins.size()>=128:
+  s.ruins.pop_front()
+ s.ruins.append({"p":b.p,"kind":"capital"})
+ var center := Vector2(b.p)+Vector2(.5,.5)
+ s.fx.append({"a":center,"b":center,"life":1.1,"f":int(b.get("home_f",-1)),"kind":"boom"})
+
+func _check_base_victory() -> void:
+ var alive := {}
+ var counts := [0,0,0,0]
+ for base in _hq_targets():
+  var team := team_for(int(base.get("home_f",base.f)))
+  if team>=0:
+   alive[team]=true
+   counts[team]+=1
+ s.base_counts=counts
+ if alive.size()<=1:
+  var surviving: Array = alive.keys()
+  s.ended=true
+  s.draw=surviving.is_empty()
+  s.winner_team=-1 if surviving.is_empty() else int(surviving[0])
+  s.winner=s.winner_team
 
 func _set_objective(u: Dictionary, where: Vector2i, mode: String, lane: int) -> void:
  u["building_order"] = mode
@@ -501,7 +547,7 @@ func _resolve_building_captures(dt: float) -> void:
    s.fx.append({"a":center,"b":center,"life":0.9,"f":faction,"kind":"capture"})
 
 func tick(dt: float, bots: Array) -> void:
- if s.winner >= 0:
+ if s.get("ended",false) or s.winner >= 0:
   return
  s.time += dt
  for f: int in active_factions:
@@ -526,6 +572,7 @@ func tick(dt: float, bots: Array) -> void:
    "rig": earn(b.f,0,0,dt*1.6)
    "aa","mg": _defend(b,dt)
  _crowd_index()
+ var structures: Array = s.build+_hq_targets()
  for u in s.units:
   if u.hp <= 0:
    continue
@@ -539,7 +586,7 @@ func tick(dt: float, bots: Array) -> void:
   var dist: float = spec[6]
   var mode: String = u.get("building_order","")
   var cell: Vector2i = u.get("building_cell",Vector2i(-1,-1))
-  var focus: Dictionary = build_at(cell) if mode!="" else {}
+  var focus: Dictionary = attack_object_at(cell) if mode=="strike" else (build_at(cell) if mode=="capture_building" else {})
   if not focus.is_empty() and (focus.hp<=0 or allied(u.f,focus.f)):
    focus = {}
   if focus.is_empty() and mode!="":
@@ -560,7 +607,7 @@ func tick(dt: float, bots: Array) -> void:
     target = e
     impact = e.p
     dist = d
-  for b in s.build:
+  for b in structures:
    if allied(b.f,u.f) or b.hp <= 0 or (mode=="capture_building" and b.p==cell):
     continue
    var bp := Vector2(b.p)+Vector2(0.5,0.5)
@@ -573,8 +620,8 @@ func tick(dt: float, bots: Array) -> void:
    u.cool = 0.75
    var damage: float = spec[5]
    if u.kind == "grenadier":
-    damage *= 1.65 if target.get("kind") == "armor" or target.has("ready") else 0.85
-   elif u.kind == "armor" and target.has("ready"):
+    damage *= 1.65 if target.get("kind") == "armor" or target.has("ready") or target.get("is_capital",false) else 0.85
+   elif u.kind == "armor" and (target.has("ready") or target.get("is_capital",false)):
     damage *= 1.55
    elif u.kind == "infantry" and target.get("kind") == "armor":
     damage *= 0.54
@@ -604,6 +651,9 @@ func tick(dt: float, bots: Array) -> void:
    s.fx.append({"a":u.p,"b":u.p,"life":0.65,"f":u.f,"kind":"boom"})
  _resolve_building_captures(dt)
  _resolve_ultimates()
+ for base in s.sites:
+  if base.get("is_capital",false) and not base.get("destroyed",false) and float(base.get("hp",0.0))<=0.0:
+   _ruin_base(base)
  for b in s.build:
   if b.hp <= 0:
    if s.ruins.size()>=128:
@@ -614,6 +664,7 @@ func tick(dt: float, bots: Array) -> void:
  s.units = s.units.filter(func(u): return u.hp > 0)
  s.build = s.build.filter(func(b): return b.hp > 0)
  influence(dt)
+ _check_base_victory()
  for event in s.fx:
   event.life -= dt
  s.fx = s.fx.filter(func(e): return e.life > 0)
@@ -696,27 +747,14 @@ func influence(dt: float) -> void:
   var land_owner: int = s.owner[j]
   if team >= 0 and (land_owner < 0 or team_for(land_owner) != team):
    s.owner[j] = _faction_at(mask,land_owner)
- var counts := [0,0,0,0]
  for site in s.sites:
-  _capture(site,control[idx(site.p)],dt)
-  if site.is_capital and site.f >= 0:
-   counts[team_for(site.f)] += 1
+  if site.get("is_capital",false):
+   if not site.get("destroyed",false):
+    s.owner[idx(site.p)] = site.f
+  else:
+   _capture(site,control[idx(site.p)],dt)
  for resource in s.resource_sites:
   _capture(resource,control[idx(resource.p)],dt)
- var leader_team := -1
- for team in range(counts.size()):
-  if counts[team] >= victory_target:
-   leader_team = team
-   break
- if leader_team != s.leader_team or leader_team < 0:
-  s.hold = 0.0
- s.leader_team = leader_team
- s.leader = leader_team
- if leader_team >= 0:
-  s.hold += dt
-  if s.hold >= 45:
-   s.winner_team = leader_team
-   s.winner = leader_team
 
 func _capture(site: Dictionary, mask: int, dt: float) -> void:
  var p: Vector2i = site.p
@@ -775,7 +813,7 @@ func bot(f: int) -> void:
  var best := INF
  var goal := home
  for c in options:
-  if allied(c.f,f):
+  if c.get("destroyed",false) or allied(c.f,f):
    continue
   var weight: float = forward.distance_to(Vector2(c.p))
   if c.f < 0:
@@ -799,7 +837,10 @@ func bot(f: int) -> void:
  for u in mine:
   if u.path.is_empty() or u.path.back() != goal:
    group.append(u.id)
- command(f,"order",goal,"",group)
+ if not attack_object_at(goal).is_empty() and not allied(f,attack_object_at(goal).f):
+  command(f,"strike",goal,"",group)
+ else:
+  command(f,"order",goal,"",group)
 
 # No private simulation paths/cooldowns in the traffic sent to clients.
 func replica() -> Dictionary:

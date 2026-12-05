@@ -15,7 +15,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 [application]
 
 config/name="The Dante’s Imperium"
-config/version="0.5.0-dev"
+config/version="0.5.1-dev"
 run/main_scene="res://game/main.tscn"
 config/quit_on_go_back=false
 config/features=PackedStringArray("4.7", "GL Compatibility")

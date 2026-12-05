@@ -27,7 +27,7 @@ static func step(sim, u: Dictionary, dt: float, speed: float) -> void:
  var valid_target := {}
  var target_cell: Vector2i = u.get("air_target",Vector2i(-1,-1))
  if sim.inside(target_cell):
-  var obj: Dictionary = sim.build_at(target_cell)
+  var obj: Dictionary = sim.attack_object_at(target_cell)
   if not obj.is_empty() and obj.hp > 0 and not sim.allied(u.f,obj.f):
    valid_target = obj
  var attack_pos := Vector2(target_cell)+Vector2(0.5,0.5)

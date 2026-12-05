@@ -130,6 +130,8 @@ func sync(state: Dictionary, sim, dt: float, land: Node3D = null) -> void:
  var cities: Array = state.get("sites",[])
  for i in cities.size():
   var data: Dictionary = cities[i]
+  if data.get("destroyed",false):
+   continue
   var p := Vector2(data.p)+Vector2(0.5,0.5)
   var id: String = "c%d" % i
   var node: Node3D = _spawn(id,"capital" if data.get("is_capital",i<4) else "city",Vector3(p.x,0,p.y),false)
