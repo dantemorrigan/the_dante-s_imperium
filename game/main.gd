@@ -64,6 +64,8 @@ var menu_music: AudioStreamPlayer
 var combat_audio: Node
 var touch_cursor := Vector2(-1,-1)
 var dragging_camera := false
+var left_pan := false
+var mac_trackpad := OS.get_name() == "macOS"
 const MAP_NAMES := ["1×1    •    Узкий рубеж","2×2    •    Двойной фронт"]
 const DISPLAY_SIZES := [Vector2i(1280,720),Vector2i(1440,900),Vector2i(1600,900),Vector2i(1920,1080),Vector2i(2560,1440)]
 var settings: PanelContainer
@@ -347,15 +349,33 @@ func close_settings() -> void:
  animate_modal(menu)
 
 func load_display() -> void:
+ var default_mode := 2 if mac_trackpad and not mobile else 0
  var cfg := ConfigFile.new()
- if cfg.load("user://display.cfg") == OK:
-  window_mode = clampi(int(cfg.get_value("display","mode",0)),0,2)
-  window_size_index = clampi(int(cfg.get_value("display","resolution",1)),0,DISPLAY_SIZES.size()-1)
-  quality = clampi(int(cfg.get_value("display","quality",1)),0,1)
-  reduced_motion = bool(cfg.get_value("display","reduced_motion",false))
-  apply_display()
- else:
-  Engine.max_fps = 60
+ cfg.load("user://display.cfg")
+ # Old settings were saved before the Mac fullscreen default was introduced.
+ window_mode = clampi(int(cfg.get_value("display","mode",default_mode)),0,2)
+ if mac_trackpad and not cfg.has_section_key("display","mac_mode_confirmed"):
+  window_mode = default_mode
+ window_size_index = clampi(int(cfg.get_value("display","resolution",1)),0,DISPLAY_SIZES.size()-1)
+ quality = clampi(int(cfg.get_value("display","quality",1)),0,1)
+ reduced_motion = bool(cfg.get_value("display","reduced_motion",false))
+ var args := OS.get_cmdline_args()
+ if "--windowed" in args:
+  window_mode = 0
+ elif "--fullscreen" in args:
+  window_mode = 2
+ apply_display()
+
+func persist_display() -> void:
+ var cfg := ConfigFile.new()
+ cfg.load("user://display.cfg")
+ cfg.set_value("display","mode",window_mode)
+ cfg.set_value("display","resolution",window_size_index)
+ cfg.set_value("display","quality",quality)
+ cfg.set_value("display","reduced_motion",reduced_motion)
+ if mac_trackpad:
+  cfg.set_value("display","mac_mode_confirmed",true)
+ cfg.save("user://display.cfg")
 
 func save_display() -> void:
  window_mode = mode_select.selected
@@ -363,26 +383,40 @@ func save_display() -> void:
  quality = quality_select.selected
  reduced_motion = reduced_check.button_pressed
  apply_display()
- var cfg := ConfigFile.new()
- cfg.set_value("display","mode",window_mode)
- cfg.set_value("display","resolution",window_size_index)
- cfg.set_value("display","quality",quality)
- cfg.set_value("display","reduced_motion",reduced_motion)
- cfg.save("user://display.cfg")
+ persist_display()
  close_settings()
+
+func embedded_run() -> bool:
+ for arg in OS.get_cmdline_args():
+  if arg == "--wid" or arg.begins_with("--wid="):
+   return true
+ return false
 
 func apply_display() -> void:
  Engine.max_fps = 30 if quality == 0 else 60
- if mobile or DisplayServer.get_name() == "headless":
+ if mobile or DisplayServer.get_name() == "headless" or embedded_run():
   return
  var win := get_window()
- win.mode = Window.MODE_FULLSCREEN if window_mode == 2 else Window.MODE_WINDOWED
- win.borderless = window_mode == 1
  if window_mode == 2:
+  win.mode = Window.MODE_FULLSCREEN
   return
+ win.mode = Window.MODE_WINDOWED
+ win.borderless = window_mode == 1
  var screen := DisplayServer.screen_get_usable_rect(win.current_screen)
  win.size = screen.size if window_mode == 1 else DISPLAY_SIZES[window_size_index].min(screen.size)
  win.position = screen.position+(screen.size-win.size)/2
+
+func _input(e: InputEvent) -> void:
+ if not e is InputEventKey or not e.pressed or e.echo or mobile or embedded_run():
+  return
+ if e.keycode == KEY_F11 or (mac_trackpad and e.keycode == KEY_F and e.ctrl_pressed and e.meta_pressed):
+  window_mode = 0 if window_mode == 2 else 2
+  apply_display()
+  persist_display()
+  if is_instance_valid(settings) and settings.visible:
+   mode_select.select(window_mode)
+   resolution_select.disabled = window_mode != 0
+  get_viewport().set_input_as_handled()
 
 func refresh_menu() -> void:
  if not is_instance_valid(roster):
@@ -733,6 +767,10 @@ func _unhandled_input(e: InputEvent) -> void:
   return
  if menu.visible or (mobile and e.device == InputEvent.DEVICE_ID_EMULATION):
   return
+ if e is InputEventMagnifyGesture or e is InputEventPanGesture:
+  if handle_trackpad(e):
+   get_viewport().set_input_as_handled()
+  return
  if e is InputEventMouseMotion:
   if dragging_camera:
    atlas.pan(e.relative)
@@ -748,7 +786,19 @@ func _unhandled_input(e: InputEvent) -> void:
   atlas.change_zoom(1.16 if e.button_index == MOUSE_BUTTON_WHEEL_UP else 0.86,m)
   return
  if e.button_index == MOUSE_BUTTON_LEFT:
+  if left_pan and not e.pressed:
+   left_pan = false
+   dragging_camera = false
+   return
   if e.pressed:
+   if mac_trackpad and e.ctrl_pressed and atlas.map_accept(m):
+    issue_secondary(p)
+    return
+   if mac_trackpad and e.alt_pressed and atlas.map_accept(m):
+    left_pan = true
+    dragging_camera = true
+    drag_from = Vector2(-1,-1)
+    return
    if ui_press(m):
     return
    if atlas.map_accept(m) and sim.inside(p):
@@ -760,12 +810,35 @@ func _unhandled_input(e: InputEvent) -> void:
    var target := Vector2(m.x,minf(m.y,atlas.hud.position.y-1))
    select_rect(drag_from,target)
    drag_from = Vector2(-1,-1)
- elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and atlas.map_accept(m) and sim.inside(p):
-  if action != "":
-   action = ""
-   note = ""
-  elif not selected.is_empty():
-   order("order",p,"",selected)
+ elif e.button_index == MOUSE_BUTTON_RIGHT and e.pressed and atlas.map_accept(m):
+  issue_secondary(p)
+
+func handle_trackpad(e: InputEvent) -> bool:
+ if mobile or menu.visible or not running or not atlas.map_accept(e.position):
+  return false
+ if e is InputEventMagnifyGesture:
+  if is_finite(e.factor) and e.factor > 0.0:
+   atlas.change_zoom(clampf(e.factor,0.65,1.55),e.position)
+  return true
+ if e is InputEventPanGesture:
+  if not e.delta.is_finite() or e.delta.length_squared() < 0.0001:
+   return true
+  if e.alt_pressed:
+   var amount: float = e.delta.x if absf(e.delta.x) >= absf(e.delta.y) else e.delta.y
+   atlas.rotate_map_smooth(clampf(-amount*0.045,-0.24,0.24))
+  elif e.shift_pressed:
+   atlas.change_zoom(exp(clampf(-e.delta.y*0.075,-0.23,0.23)),e.position)
+  else:
+   atlas.pan((-e.delta*36.0).limit_length(125.0))
+  return true
+ return false
+
+func issue_secondary(p: Vector2i) -> void:
+ if action != "":
+  action = ""
+  note = ""
+ elif sim.inside(p) and not selected.is_empty():
+  order("order",p,"",selected)
 
 func ui_press(m: Vector2) -> bool:
  var picked: int = atlas.button_at(m)
@@ -825,6 +898,7 @@ func reset_touch() -> void:
  touch_pan = false
  touch_cursor = Vector2(-1,-1)
  dragging_camera = false
+ left_pan = false
  box_mode = false
  drag_from = Vector2(-1,-1)
 

@@ -24,6 +24,7 @@ boot_splash/show_image=false
 boot_splash/bg_color=Color(0.027,0.063,0.106,1)
 
 [display]
+window/size/mode.macos=3
 
 window/size/viewport_width=1440
 window/size/viewport_height=900

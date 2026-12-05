@@ -116,6 +116,8 @@ func safe_insets(v: Vector2) -> Vector4:
 func limit_pan() -> void:
  var span := Vector2(game.sim.width,game.sim.height)*step_size
  var limits := ((span-play_frame.size)*0.5).max(Vector2.ZERO)
+ if game.mac_trackpad:
+  limits += Vector2(56,44)
  map_shift = map_shift.clamp(-limits,limits)
  origin = play_frame.get_center()-span/2.0+map_shift
 
@@ -124,8 +126,11 @@ func update_camera() -> void:
   field3d.frame_camera(game.sim,board.size,play_frame,zoom,map_shift)
 
 func rotate_map(direction: int) -> void:
+ rotate_map_smooth(direction*PI/12)
+
+func rotate_map_smooth(angle: float) -> void:
  if is_instance_valid(field3d) and field3d.active:
-  field3d.rotate_by(direction*PI/12)
+  field3d.rotate_by(angle)
   update_camera()
 
 func pan(by: Vector2) -> void:
@@ -136,6 +141,8 @@ func pan(by: Vector2) -> void:
 func reset_camera() -> void:
  zoom = 1.0
  map_shift = Vector2.ZERO
+ if is_instance_valid(field3d):
+  field3d.yaw = 0.0
  layout()
 
 func change_zoom(factor: float, focus: Vector2) -> void:
@@ -678,7 +685,7 @@ func draw_dock() -> void:
  letter(hud.position+Vector2(14,32),"РАДАР",17,Color("#a1c9de"),true)
  var hint: String = game.note
  if hint.is_empty():
-  hint = "КОМАНДНЫЙ ЦЕНТР   /   ИНСТРУМЕНТЫ ПОЛЯ"
+  hint = "2 пальца: камера   •   щипок: масштаб   •   ⌥ + свайп: поворот" if game.mac_trackpad and not game.mobile else "КОМАНДНЫЙ ЦЕНТР   /   ИНСТРУМЕНТЫ ПОЛЯ"
  var status_color := EFFECT if hint.begins_with("Приказ") or hint.begins_with("Нельзя") else INK
  letter(Vector2(command_area.position.x,hud.position.y+31),hint,17,status_color,true,tools_area.position.x-command_area.position.x-9)
  for i in range(TOOLS.size()):
@@ -757,7 +764,7 @@ func draw_preview() -> void:
  elif own.size() > 0:
   kind = own[0].kind
   title = "Выбрано: %d" % own.size()
-  detail = "Тап по карте: приказ" if game.mobile else "ПКМ по карте: приказ"
+  detail = "Тап: приказ" if game.mobile else ("2 пальца / Ctrl-клик: приказ" if game.mac_trackpad else "ПКМ по карте: приказ")
   hint = "Отряды вашей фракции"
  var icon_r := Rect2(r.position+Vector2(8,26),Vector2(71,71))
  plate(icon_r,Color("#1e3140"),Color("#3a5365"))
