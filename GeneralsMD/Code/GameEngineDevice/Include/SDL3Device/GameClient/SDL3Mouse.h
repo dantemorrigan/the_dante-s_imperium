@@ -67,6 +67,10 @@ public:
 	// Fighter19 pattern: addSDLEvent() accepts raw SDL_Event directly
 	// GeneralsX @refactor felipebraz 16/02/2026 Switch to fighter19 event model
 	void addSDLEvent(SDL_Event *event);
+
+	// Scale raw SDL window coordinates to game internal resolution
+	// GeneralsX @bugfix felipebraz 20/02/2026 Port fighter19 coordinate scaling fix
+	static void scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, int& scaledX, int& scaledY);
 	
 	// Legacy methods (kept for compatibility, will be removed after validation)
 	void addSDL3MouseMotionEvent(const SDL_MouseMotionEvent& event);
@@ -83,9 +87,6 @@ private:
 	// GeneralsX @refactor felipebraz 16/02/2026 Unified translation method
 	void translateEvent(UnsignedInt eventIndex, MouseIO *result);
 
-	// Scale raw SDL window coordinates to game internal resolution
-	// GeneralsX @bugfix felipebraz 20/02/2026 Port fighter19 coordinate scaling fix
-	static void scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, int& scaledX, int& scaledY);
 
 	// Load cursor from ANI file (fighter19 pattern)
 	// GeneralsX @bugfix BenderAI 22/02/2026 Port fighter19 cursor loading

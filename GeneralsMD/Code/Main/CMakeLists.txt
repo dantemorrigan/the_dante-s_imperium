@@ -1,9 +1,20 @@
-add_executable(z_generals WIN32)
+if(ANDROID)
+    # SDLActivity resolves SDL_main from libmain.so. Build the unchanged game and
+    # network simulation libraries into that shared object, not a Linux CLI.
+    add_library(z_generals SHARED)
+else()
+    add_executable(z_generals WIN32)
+endif()
 
 # Use a binary name that doesn't conflict with original game.
 # GeneralsX @build BenderAI 15/02/2026 Linux branding update
 # GeneralsX @build fbraz3 19/08/2026 Standardize executable name across all platforms
-set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
+if(ANDROID)
+    set_target_properties(z_generals PROPERTIES OUTPUT_NAME main)
+    target_link_libraries(z_generals PRIVATE imperium_android_dxvk_d3d8 imperium_android_dxvk_d3d9)
+else()
+    set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
+endif()
 
 # GeneralsX @build BenderAI 13/02/2026 Windows-specific libraries
 if(WIN32)

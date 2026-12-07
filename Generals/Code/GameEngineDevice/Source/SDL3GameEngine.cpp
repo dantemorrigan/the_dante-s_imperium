@@ -59,6 +59,9 @@
 #include "Common/GlobalData.h"
 #include "Common/MessageStream.h"
 #include <SDL3/SDL.h>
+#if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
+#include "SDL3Device/SDL3TouchControls.h"
+#endif
 #ifndef _WIN32
 #include <SDL3/SDL_vulkan.h>
 #endif
@@ -169,6 +172,11 @@ SDL3GameEngine::~SDL3GameEngine()
  */
 void SDL3GameEngine::init(void)
 {
+#if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+	SDL3TouchControls::cancel();
+#endif
 	fprintf(stderr, "INFO: SDL3GameEngine::init() starting\n");
 
 	if (TheGlobalData && TheGlobalData->m_headless) {
@@ -299,6 +307,9 @@ void SDL3GameEngine::pollSDL3Events(void)
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
+#if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
+				SDL3TouchControls::cancel();
+#endif
 				m_IsActive = false;
 				if (TheAudio && !TheAudio->getAudioSettings()->m_playAudioInBackground) {
 					TheAudio->muteAudio(AudioManager::MuteAudioReason_WindowFocus);
@@ -346,10 +357,24 @@ void SDL3GameEngine::pollSDL3Events(void)
 				SDL3MacTrackpad::pinch(m_SDLWindow, event.pinch);
 				break;
 #endif
+#if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
+			case SDL_EVENT_FINGER_DOWN:
+			case SDL_EVENT_FINGER_UP:
+			case SDL_EVENT_FINGER_MOTION:
+			case SDL_EVENT_FINGER_CANCELED:
+				SDL3TouchControls::handle(m_SDLWindow, event.tfinger);
+				break;
+#endif
 			case SDL_EVENT_MOUSE_MOTION:
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			case SDL_EVENT_MOUSE_WHEEL:
+#if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
+				if (SDL3TouchControls::isEmulatedMouse(event))
+					break;
+				if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+					SDL3TouchControls::cancel(); // a real mouse can take over
+#endif
 #if defined(SDL_PLATFORM_MACOS) && SDL_VERSION_ATLEAST(3, 4, 0)
 				if (event.type == SDL_EVENT_MOUSE_WHEEL && SDL3MacTrackpad::panWithModifier(m_SDLWindow, event.wheel))
 					break;
@@ -365,6 +390,9 @@ void SDL3GameEngine::pollSDL3Events(void)
 				break;
 
 			case SDL_EVENT_WINDOW_RESIZED:
+#if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
+				SDL3TouchControls::cancel();
+#endif
 				handleWindowEvent(event.window);
 				break;
 

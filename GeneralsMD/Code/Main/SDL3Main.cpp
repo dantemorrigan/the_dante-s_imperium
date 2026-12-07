@@ -31,6 +31,9 @@
 // SYSTEM INCLUDES
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h>
+#endif
 #include <cstdlib>
 #include <cctype>
 #include <cstring>
@@ -411,7 +414,12 @@ int main(int argc, char* argv[])
 	// pool block memory was already reused/overwritten during game shutdown.
 	// Windows never had this problem — ExitProcess() terminates without running C++ global dtors.
 	// _exit() matches that behavior. Explicit cleanup already done above (SDL_Quit, shutdownMemoryManager).
+#if defined(__ANDROID__)
+	// Return control to the SDL Activity instead of terminating its process.
+	return exitcode;
+#else
 	_exit(exitcode);
+#endif
 }
 
 #endif // !_WIN32

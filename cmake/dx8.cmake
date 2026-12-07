@@ -59,6 +59,15 @@ elseif(SAGE_USE_WEBGPU)
   FetchContent_MakeAvailable(dxvk)
   message(STATUS "Using DXVK Direct3D 8 headers with the WebGPU backend")
 
+elseif(ANDROID)
+  # Never use the desktop Linux prebuilt tarball in a Bionic APK.
+  set(dxvk_SOURCE_DIR "${IMPERIUM_ANDROID_DXVK_SOURCE}")
+  foreach(component IN ITEMS d3d8 d3d9)
+    add_library(imperium_android_dxvk_${component} SHARED IMPORTED GLOBAL)
+    set_target_properties(imperium_android_dxvk_${component} PROPERTIES
+      IMPORTED_LOCATION "${IMPERIUM_ANDROID_DXVK_LIB_DIR}/libdxvk_${component}.so")
+  endforeach()
+
 elseif(APPLE AND SAGE_USE_MOLTENVK)
   # macOS: Build DXVK 2.6 from source using Meson + MoltenVK
   # GeneralsX @build BenderAI 24/02/2026 - Phase 5 macOS port (Session 61)

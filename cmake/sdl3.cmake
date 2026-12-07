@@ -52,7 +52,7 @@ if(SAGE_USE_SDL3)
         set(SDL_VIDEO ON CACHE BOOL "Enable video subsystem" FORCE)
         
         # Platform support
-        if(EMSCRIPTEN)
+        if(EMSCRIPTEN OR ANDROID)
             set(SDL_WAYLAND OFF CACHE BOOL "Disable Wayland" FORCE)
             set(SDL_X11 OFF CACHE BOOL "Disable X11" FORCE)
         elseif(WIN32)
@@ -74,8 +74,8 @@ if(SAGE_USE_SDL3)
         # Linux: System libpng16.so is dynamic shared library
         # macOS: Use Homebrew PNG or system framework
         # Windows: SDL3_image uses native WIC + built-in ICO/CUR/BMP decoders
-        if(EMSCRIPTEN)
-            # Browser cursor decoding uses SDL_image's built-in formats.
+        if(EMSCRIPTEN OR ANDROID)
+            # Built-in cursor decoding uses SDL_image's built-in formats.
         elseif(WIN32)
             # Windows SDL3_image uses native Windows Imaging Component (WIC) — no external libpng required.
         elseif(NOT APPLE)
@@ -142,7 +142,7 @@ if(SAGE_USE_SDL3)
             set(SDLIMAGE_WEBP OFF CACHE BOOL "Disable WebP" FORCE)
             set(SDLIMAGE_AVIF OFF CACHE BOOL "Disable AVIF" FORCE)
             set(SDLIMAGE_XCUR OFF CACHE BOOL "Disable X cursor" FORCE)
-        elseif(WIN32)
+        elseif(WIN32 OR ANDROID)
             # GeneralsX @feature fbraz 26/11/2026 Use built-in STB backend + ICO/CUR/BMP decoders on Windows (no external image DLLs)
             set(SDLIMAGE_DEPS_SHARED OFF CACHE BOOL "Disable external shared image deps on Windows" FORCE)
             set(SDLIMAGE_BACKEND_WIC OFF CACHE BOOL "Disable WIC backend (avoid conflict with STB)" FORCE)

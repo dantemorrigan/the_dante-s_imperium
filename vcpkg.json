@@ -14,12 +14,12 @@
     },
     {
       "name": "curl",
-      "platform": "!emscripten",
+      "platform": "!(android | emscripten)",
       "features": ["ssl", "websockets"]
     },
     {
       "name": "gamenetworkingsockets",
-      "platform": "!(osx | emscripten)"
+      "platform": "!(android | osx | emscripten)"
     },
     { "name": "icu", "platform": "!windows" },
     "stb"
