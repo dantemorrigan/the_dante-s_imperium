@@ -37,6 +37,9 @@ for lib in "$IMPERIUM_ARM64_LIBS"/lib*.so; do
     cp -L "$lib" "$work/lib/arm64-v8a/"
 done
 cp "$IMPERIUM_OVERLAY" "$work/assets/generalsx.big"
+repo="$(cd "$apk_src/../../../.." && pwd)"
+mkdir -p "$work/assets/fonts"
+cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$work/assets/fonts/"
 cp "$work/dex/classes.dex" "$work/"
 (
     cd "$work"

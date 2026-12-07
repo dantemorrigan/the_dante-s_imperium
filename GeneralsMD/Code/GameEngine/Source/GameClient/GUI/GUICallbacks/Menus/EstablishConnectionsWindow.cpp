@@ -137,6 +137,7 @@ void ShowEstablishConnectionsWindow() {
 	}
 	establishConnectionsLayout->hide(FALSE);
 	TheWindowManager->winSetFocus(establishConnectionsLayout->getFirstWindow());
+#if defined(SAGE_USE_GAMESPY)
 	if (!TheGameSpyGame->isQMGame())
 	{
 		showGameSpyGameOptionsUnderlyingGUIElements(FALSE);
@@ -145,6 +146,7 @@ void ShowEstablishConnectionsWindow() {
 	{
 		showGameSpyQMUnderlyingGUIElements(FALSE);
 	}
+#endif
 }
 
 void HideEstablishConnectionsWindow() {
@@ -159,6 +161,7 @@ void HideEstablishConnectionsWindow() {
 	establishConnectionsLayout->destroyWindows();
 	deleteInstance(establishConnectionsLayout);
 	establishConnectionsLayout = nullptr;
+#if defined(SAGE_USE_GAMESPY)
 	if (!TheGameSpyGame->isQMGame())
 	{
 		showGameSpyGameOptionsUnderlyingGUIElements(TRUE);
@@ -167,6 +170,7 @@ void HideEstablishConnectionsWindow() {
 	{
 		showGameSpyQMUnderlyingGUIElements(TRUE);
 	}
+#endif
 }
 
 WindowMsgHandledType EstablishConnectionsControlInput(GameWindow *window, UnsignedInt msg,

@@ -34,7 +34,15 @@ public final class SetupActivity extends Activity {
         panel.addView(status);
         selectGenerals = button(panel, "Import Generals folder", () -> choose(GENERALS));
         selectZeroHour = button(panel, "Import Zero Hour 1.04 folder", () -> choose(ZERO_HOUR));
-        play = button(panel, "Play LAN test build", () -> startActivity(new Intent(this, GameActivity.class)));
+        play = button(panel, "Play LAN test build", () -> {
+            try {
+                stageFonts();
+                refreshEngineOverlay();
+                startActivity(new Intent(this, GameActivity.class));
+            } catch (IOException e) {
+                refresh("Could not prepare bundled engine files: " + e.getMessage());
+            }
+        });
         setContentView(panel);
         refresh("Choose your own original game folders. No EA game data are included.");
     }
@@ -82,6 +90,33 @@ public final class SetupActivity extends Activity {
             final String resultMessage = resultText;
             runOnUiThread(() -> { importing = false; refresh(resultMessage); });
         }, "Imperium asset import").start();
+    }
+
+    private void refreshEngineOverlay() throws IOException {
+        // Original game archives survive updates. Only refresh the source-built
+        // engine overlay supplied by the currently installed APK.
+        File overlay = new File(dir(ZERO_HOUR), "generalsx.big");
+        File temp = new File(dir(ZERO_HOUR), "generalsx.update.tmp");
+        try (InputStream in = getAssets().open("generalsx.big")) {
+            copy(in, temp);
+            java.nio.file.Files.move(temp.toPath(), overlay.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            if (temp.isFile()) temp.delete();
+        }
+    }
+
+    private void stageFonts() throws IOException {
+        File fonts = new File(getFilesDir(), "fonts");
+        if (!fonts.isDirectory() && !fonts.mkdir()) throw new IOException("Cannot create fonts directory");
+        for (String name : getAssets().list("fonts")) {
+            if (!name.endsWith(".ttf")) continue;
+            try (InputStream in = getAssets().open("fonts/" + name)) {
+                copy(in, new File(fonts, name));
+            }
+        }
+        if (!new File(fonts, "arial.ttf").isFile()) throw new IOException("Missing default font");
     }
 
     private void importArchives(Uri tree, int request) throws IOException {

@@ -3,7 +3,16 @@
 if(NOT CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
     message(FATAL_ERROR "Imperium Android LAN requires arm64-v8a")
 endif()
-if(CMAKE_SYSTEM_VERSION VERSION_LESS 29)
+# With the NDK's legacy toolchain chainloaded via vcpkg, CMake can restore
+# CMAKE_SYSTEM_VERSION=1 after compiler discovery. The compiler triple still
+# records the effective Android API, so validate that value when available.
+set(imperium_android_api "${CMAKE_SYSTEM_VERSION}")
+if(CMAKE_CXX_COMPILER_TARGET MATCHES "android([0-9]+)$")
+    set(imperium_android_api "${CMAKE_MATCH_1}")
+elseif(CMAKE_ANDROID_API MATCHES "^[0-9]+$")
+    set(imperium_android_api "${CMAKE_ANDROID_API}")
+endif()
+if(imperium_android_api VERSION_LESS 29)
     message(FATAL_ERROR "Imperium Android LAN requires Android API 29 or newer")
 endif()
 if(RTS_EXPERIMENTAL_60HZ_SIMULATION OR SAGE_USE_WEBGPU OR SAGE_USE_DX8)
@@ -24,6 +33,8 @@ set(RTS_BUILD_ZEROHOUR ON)
 set(RTS_BUILD_CORE_TOOLS OFF)
 set(RTS_BUILD_ZEROHOUR_TOOLS OFF)
 set(RTS_BUILD_OPTION_SAGE_PATCH OFF)
+# MiniDumper is a Win32 SEH/DbgHelp backend; Android uses logcat/tombstones.
+set(RTS_CRASHDUMP_ENABLE OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 set(IMPERIUM_ANDROID_DXVK_SOURCE "" CACHE PATH "Source checkout for the Android build of the GeneralsX DXVK fork")

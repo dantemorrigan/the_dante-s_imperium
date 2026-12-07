@@ -1,4 +1,5 @@
 #include "thread_compat.h"
+#include <cerrno>
 #include <map>
 #include <mutex>
 
@@ -58,5 +59,13 @@ void* CreateThread(void *lpSecure, size_t dwStackSize, start_routine lpStartAddr
 
 int TerminateThread(void *hThread, unsigned long dwExitCode)
 {
+#ifdef __ANDROID__
+	// Bionic cannot forcibly cancel a pthread. The Android LAN build has
+	// no active caller for this legacy Windows shutdown path.
+	(void)hThread;
+	(void)dwExitCode;
+	return ENOTSUP;
+#else
 	return pthread_cancel((pthread_t)hThread);
+#endif
 }

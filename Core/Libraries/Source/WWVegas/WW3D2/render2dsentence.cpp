@@ -2079,7 +2079,7 @@ FontCharsClass::Locate_Font_FontConfig (const char *font_name)
 	//
 	// Tier 2: System Fontconfig match (desktop Linux/macOS)
 	//
-#if !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) && !defined(__EMSCRIPTEN__)
+#if defined(SAGE_USE_FONTCONFIG) && !(defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE) && !defined(__EMSCRIPTEN__)
 	FcConfig *config = FcInitLoadConfigAndFonts();
 	if ( config != nullptr ) {
 		FcPattern *pattern = FcNameParse( (const FcChar8*)font_name );

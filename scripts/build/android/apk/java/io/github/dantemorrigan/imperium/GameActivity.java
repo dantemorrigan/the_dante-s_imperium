@@ -15,6 +15,7 @@ public final class GameActivity extends SDLActivity {
             Os.setenv("DXVK_STATE_CACHE_PATH", getCacheDir().getAbsolutePath(), true);
             Os.setenv("DXVK_LOG_PATH", getCacheDir().getAbsolutePath(), true);
             Os.setenv("DXVK_WSI_DRIVER", "SDL3", true);
+            Os.setenv("GX_BUNDLE_FONTS", new File(getFilesDir(), "fonts").getAbsolutePath(), true);
         } catch (ErrnoException e) {
             android.util.Log.e("Imperium", "Could not set private runtime paths", e);
         }
