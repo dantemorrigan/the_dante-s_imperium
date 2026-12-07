@@ -1,3 +1,17 @@
+# The Dante's Imperium
+
+Development source for a native Zero Hour engine port based on GeneralsX
+1.0.10. This replaces the previous Godot prototype. No installed retail game
+data is included. This is not a playable Imperium release yet.
+
+[Migration, test results and release gates](docs/imperium/MIGRATION.md) ·
+[Upstream GeneralsX](https://github.com/fbraz3/GeneralsX) · [License](LICENSE.md)
+
+The documentation below describes upstream GeneralsX, not verified Imperium
+features.
+
+---
+
 <p align="center">
   <img src="assets/generalsx-zh_icon.png" alt="GeneralsX Logo" width="128" height="128">
 </p>

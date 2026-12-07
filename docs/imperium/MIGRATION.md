@@ -27,3 +27,22 @@ them wholesale.
    Keep the deterministic simulation unchanged until a bottleneck is measured.
 5. On a physical Mac trackpad, check two-finger scroll, secondary click,
    drag selection, camera and zoom, then retest a wheel mouse.
+
+## Initial baseline: 2026-12-07
+
+- Upstream GeneralsX 1.0.10 macOS arm64 release initialized Vulkan and the main
+  menu with locally staged Zero Hour BIG archives. The bundled original Windows
+  executable and Wineskin wrapper were not used. Windows was not run.
+- Replay-suite revision `f729b95` (2026-11-28), native Mac release, with
+  local archive set from a packaged 1.04-GT8.5 installation. All four strict
+  tests reached frame 100 and reported a CRC mismatch: macOS and Linux
+  two-player stock-map recordings, and macOS and Linux six-player custom-map
+  recordings. This is a replay compatibility finding, not a live network
+  desync. The fixture revision predates the engine merge and the installed
+  archives are not a verified clean stock reference. Next, record and replay
+  a fresh 30 Hz match with the exact same build and asset hashes.
+- Multiplayer > LAN > Direct Connect already exists in this source for IPv4.
+  Stock LAN discovery/join uses UDP 8086; its match transport uses UDP 8088.
+  No WAN/NAT traversal is implied by that UI. NGMP is a separate online path.
+- Stock Twilight Flame is an eight-slot test candidate. The upstream six-slot
+  replay is not a substitute for an eight-player performance run.

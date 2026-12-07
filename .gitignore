@@ -100,3 +100,10 @@ references/GameServer/
 web/node_modules/
 web/dist/
 web/public/GeneralsXZH.*
+
+# Local retail game files (never commit them)
+*.big
+*.BIG
+*.iso
+*.dmg
+/local-retail/
