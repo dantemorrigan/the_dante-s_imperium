@@ -1,0 +1,76 @@
+name: Imperium overnight candidate checks
+
+'on':
+  push:
+    branches: ['qa/imperium-overnight-2026-12-08']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run offline QA checks
+        run: bash scripts/qa/smoke/imperium-overnight.sh
+
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+      VCPKG_SHA: ffc071e0c08432c60c9b64f00334c0227667931b
+      NGMP_SERVER_HOST: online.generalsx.org
+      NGMP_SERVER_PORT: '443'
+      NGMP_USE_SSL: 'ON'
+      VSLANG: '1033'
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - name: Checkout candidate revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Configure and build Zero Hour
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -ne $env:SOURCE_SHA) { throw 'Unexpected source SHA' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+          if (-not $vs) { throw 'MSVC x64 tools not present' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          cmd.exe /d /c "call `"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process') }
+          }
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'MSVC x64 initialization failed' }
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'gx-vcpkg'
+          git init $vcpkg
+          git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_SHA
+          git -C $vcpkg checkout --detach FETCH_HEAD
+          if ((git -C $vcpkg rev-parse HEAD).Trim() -ne $env:VCPKG_SHA) { throw 'Unexpected vcpkg SHA' }
+          $baseline = (Get-Content -Raw -LiteralPath 'vcpkg.json' | ConvertFrom-Json).'builtin-baseline'
+          if ($baseline -notmatch '^[a-f0-9]{40}$') { throw 'Invalid vcpkg baseline' }
+          git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $baseline
+          git -C $vcpkg cat-file -e "${baseline}:versions/baseline.json"
+          & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
+          $env:VCPKG_ROOT = $vcpkg
+          cmake --preset win64 -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_ZEROHOUR=ON
+          cmake --build --preset win64 --target z_generals
+          $exe = 'build/win64/GeneralsMD/RelWithDebInfo/GeneralsXZH.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }
+          $pe = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, $header + 4) -ne 0x8664) { throw 'Expected an x64 PE binary' }
+          Get-FileHash -LiteralPath $exe -Algorithm SHA256
+
