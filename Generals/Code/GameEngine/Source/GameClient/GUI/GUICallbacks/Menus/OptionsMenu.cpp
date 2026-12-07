@@ -30,6 +30,8 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include <vector>
+
 #include "gamespy/ghttp/ghttp.h"
 
 #include "Common/AudioAffect.h"
@@ -93,6 +95,11 @@ static GameWindow *   comboBoxAntiAliasing     = nullptr;
 
 static NameKeyType    comboBoxResolutionID      = NAMEKEY_INVALID;
 static GameWindow *   comboBoxResolution       = nullptr;
+// Snapshot the rows displayed when Options opened: the active monitor can
+// change while the menu is up, so indices must not select from a new list.
+struct ResolutionChoice { Int width, height, bits; };
+static std::vector<ResolutionChoice> s_resolutionChoices;
+
 
 static NameKeyType    comboBoxDetailID      = NAMEKEY_INVALID;
 static GameWindow *   comboBoxDetail        = nullptr;
@@ -235,12 +242,11 @@ static void setDefaults()
 	// Resolution
 	//Find index of 800x600 mode.
 	if ((TheGameLogic->isInGame() == FALSE || TheGameLogic->isInShellGame() == TRUE) && !TheGameSpyInfo) {
-		Int numResolutions = TheDisplay->getDisplayModeCount();
 		Int defaultResIndex=0;
-		for( Int i = 0; i < numResolutions; ++i )
-		{	Int xres,yres,bitDepth;
-			TheDisplay->getDisplayModeDescription(i,&xres,&yres,&bitDepth);
-			if (xres == DEFAULT_DISPLAY_WIDTH && yres == DEFAULT_DISPLAY_HEIGHT)	//keep track of default mode in case we need it.
+		for (Int i = 0; i < (Int)s_resolutionChoices.size(); ++i)
+		{
+			const auto& choice = s_resolutionChoices[i];
+			if (choice.width == DEFAULT_DISPLAY_WIDTH && choice.height == DEFAULT_DISPLAY_HEIGHT)	//keep track of default mode in case we need it.
 			{	defaultResIndex=i;
 				break;
 			}
@@ -834,9 +840,12 @@ static void saveOptions()
 	oldDispSettings.bitDepth = TheDisplay->getBitDepth();
 	oldDispSettings.windowed = TheDisplay->getWindowed();
 
-	if (comboBoxResolution && comboBoxResolution->winGetEnabled() && index < TheDisplay->getDisplayModeCount() && index >= 0)
+	if (comboBoxResolution && comboBoxResolution->winGetEnabled() && index >= 0 && index < (Int)s_resolutionChoices.size())
 	{
-		TheDisplay->getDisplayModeDescription(index,&xres,&yres,&bitDepth);
+		const auto& choice = s_resolutionChoices[index];
+		xres = choice.width;
+		yres = choice.height;
+		bitDepth = choice.bits;
 		if (TheGlobalData->m_xResolution != xres || TheGlobalData->m_yResolution != yres)
 		{
 			if (TheDisplay->setDisplayMode(xres,yres,bitDepth,TheDisplay->getWindowed()))
@@ -1192,6 +1201,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 
 	// populate resolution modes
 	GadgetComboBoxReset(comboBoxResolution);
+	s_resolutionChoices.clear();
 	Int numResolutions = TheDisplay->getDisplayModeCount();
 	UnsignedInt displayWidth = TheDisplay->getWidth();
 	UnsignedInt displayHeight = TheDisplay->getHeight();
@@ -1199,6 +1209,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	for( i = 0; i < numResolutions; ++i )
 	{	Int xres,yres,bitDepth;
 		TheDisplay->getDisplayModeDescription(i,&xres,&yres,&bitDepth);
+		s_resolutionChoices.push_back({xres, yres, bitDepth});
 		str.format(L"%d x %d",xres,yres);
 		GadgetComboBoxAddEntry( comboBoxResolution, str, color);
 		// TheSuperHackers @bugfix xezon 12/06/2025 Now makes a selection with the active display resolution
@@ -1214,6 +1225,7 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 		// This avoids force changing the resolution when the user has set a custom resolution in the Option Preferences.
 		Int xres = displayWidth;
 		Int yres = displayHeight;
+		s_resolutionChoices.push_back({xres, yres, (Int)TheDisplay->getBitDepth()});
 		str.format(L"%d x %d",xres,yres);
 		GadgetComboBoxAddEntry( comboBoxResolution, str, color );
 		selectedResIndex = GadgetComboBoxGetLength( comboBoxResolution ) - 1;

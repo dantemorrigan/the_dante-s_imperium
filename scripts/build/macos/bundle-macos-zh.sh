@@ -359,6 +359,8 @@ if [[ -f "${FONTCONFIG_ETC_DIR}/fonts.conf" ]]; then
     echo "  + Fontconfig config"
     mkdir -p "${RESOURCES_DIR}/fontconfig"
     cp "${FONTCONFIG_ETC_DIR}/fonts.conf" "${RESOURCES_DIR}/fontconfig/fonts.conf"
+    # Do not let fontconfig create a cache in the signed app.
+    sed -i '' '/var\/cache\/fontconfig<\/cachedir>/d' "${RESOURCES_DIR}/fontconfig/fonts.conf"
     rm -rf "${RESOURCES_DIR}/fontconfig/conf.d"
     if [[ -d "${FONTCONFIG_ETC_DIR}/conf.d" ]]; then
         cp -R "${FONTCONFIG_ETC_DIR}/conf.d" "${RESOURCES_DIR}/fontconfig/conf.d"
@@ -408,6 +410,12 @@ fi
 
 # GeneralsX @bugfix fbraz3 20/03/2026 DXVK requires this env var on non-Win32; SDL3 matches game windowing layer
 export DXVK_WSI_DRIVER="SDL3"
+# Keep driver runtime data outside the signed application and original install.
+cache_root="$HOME/Library/Caches/Imperium Zero Hour"
+mkdir -p "$cache_root/dxvk" "$cache_root/fontconfig" "$cache_root/logs"
+export XDG_CACHE_HOME="$cache_root"
+export DXVK_STATE_CACHE_PATH="${DXVK_STATE_CACHE_PATH:-$cache_root/dxvk}"
+export DXVK_LOG_PATH="${DXVK_LOG_PATH:-$cache_root/logs}"
 
 # DXVK HUD: kept opt-in. MoltenVK on macOS 26 cannot compile DXVK's HUD
 # pipeline shader (gl_DrawID / SPIR-V DrawIndex has no MSL equivalent yet).
@@ -467,26 +475,10 @@ if [[ -d "${RESOURCES_DIR}/fonts" ]]; then
     export GX_BUNDLE_FONTS="${RESOURCES_DIR}/fonts"
 fi
 
-# Run from the detected Zero Hour asset root when available.
-if [[ -d "${CNC_GENERALS_ZH_PATH}" ]]; then
-    cd "${CNC_GENERALS_ZH_PATH}"
-
-    if [[ -f "${RESOURCES_DIR}/generalsx.big" ]]; then
-        _stage_tmp="generalsx.big.tmp.$$"
-        rm -f "${_stage_tmp}" 2>/dev/null || true
-        if cp -f "${RESOURCES_DIR}/generalsx.big" "${_stage_tmp}" 2>/dev/null && mv -f "${_stage_tmp}" "generalsx.big" 2>/dev/null; then
-            rm -f "Data/INI/FXListGeneralsX.ini" "Window/Menus/ExtrasMenu.wnd" 2>/dev/null || true
-        else
-            rm -f "${_stage_tmp}" 2>/dev/null || true
-        fi
-    fi
-
-    # SagePatch INI override: the engine now auto-creates SagePatch.ini with
-    # defaults in the user data directory on first run.
-fi
-
-"${BIN_DIR}/GeneralsXZH" "$@" 2>&1 | grep --line-buffered -v "Unimplemented render state D3DRS_PATCHSEGMENTS" | grep --line-buffered -v "No accelerated colorspace conversion"
-exit ${PIPESTATUS[0]}
+# The engine mounts generalsx.big separately from the retail data.
+# Do not stage engine data into the retail installation.
+cd "${RESOURCES_DIR}"
+exec "${BIN_DIR}/GeneralsXZH" -useCwd "$@"
 WRAPPER
 chmod +x "${MACOS_DIR}/run.sh"
 

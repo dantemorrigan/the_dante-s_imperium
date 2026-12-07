@@ -34,6 +34,8 @@
 static void drawFramerateBar();
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include "DisplaySizing.h"
+
 #include <numeric>
 #include <algorithm>
 #include <functional>
@@ -538,7 +540,7 @@ static bool SDL3_GetNativeDisplaySize(int& outW, int& outH, float& outDensity)
 	extern SDL_Window* TheSDL3Window;
 	if (!TheSDL3Window) return false;
 	SDL_DisplayID displayId = SDL_GetDisplayForWindow(TheSDL3Window);
-	const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(displayId);
+	const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(displayId);
 	if (!mode || mode->w <= 0 || mode->h <= 0) return false;
 	outDensity = mode->pixel_density > 0 ? mode->pixel_density : 1.0f;
 	outW = (int)(mode->w * outDensity);
@@ -661,8 +663,7 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 	}
 	else {
 		// GeneralsX @bugfix Claude 11/08/2026 Convert the render resolution to logical points before
-		// sizing the window. renderWidth/Height are PHYSICAL pixels — buildFilteredResolutions() clamps
-		// against SDL3_GetNativeDisplaySize(), which returns mode->w * pixel_density — but
+		// sizing the window. The resolution list uses PHYSICAL pixels (display size × pixel density), but
 		// SDL_SetWindowSize() takes LOGICAL points. On a 2x Retina display that made the window twice as
 		// wide as intended (a 3840px render size produced a 7680px-wide window), which spilled across
 		// onto the adjacent monitor and dragged the whole window there, since SDL resolves a window's
@@ -685,6 +686,19 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 			}
 		}
 
+		// Limit the desktop window, not the game's internal resolution. High-DPI
+		// monitors and small laptop displays use the same fitting math.
+		SDL_Rect usable{};
+		const SDL_DisplayID display = SDL_GetDisplayForWindow(TheSDL3Window);
+		if (display && SDL_GetDisplayUsableBounds(display, &usable)) {
+			int top = 0, left = 0, bottom = 0, right = 0;
+			SDL_GetWindowBordersSize(TheSDL3Window, &top, &left, &bottom, &right);
+			const auto fitted = rts::display_sizing::fitInside({logicalWidth, logicalHeight},
+				{usable.w - left - right, usable.h - top - bottom});
+			logicalWidth = fitted.width;
+			logicalHeight = fitted.height;
+		}
+
 		if (!SDL_SetWindowSize(TheSDL3Window, logicalWidth, logicalHeight)) {
 			fprintf(stderr, "WARNING: SDL_SetWindowSize(%d,%d) failed: %s\n", logicalWidth, logicalHeight, SDL_GetError());
 		}
@@ -704,49 +718,80 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 }
 #endif
 
-// Filtered resolution cache — built once, clamps widths to 4:3..16:9 and deduplicates.
+// Keep real aspect ratios; an ultrawide render mode must not be silently
+// rewritten to 16:9. Rebuild when Options is reopened on another display.
 struct FilteredRes { Int w, h, bits; };
 static std::vector<FilteredRes> s_filteredResolutions;
 static bool s_filteredDirty = true;
+static int s_modeDesktopWidth = 0;
+static int s_modeDesktopHeight = 0;
 
-static void buildFilteredResolutions()
+static void addFilteredResolution(Int w, Int h, Int bits)
 {
+	if (w < DEFAULT_DISPLAY_WIDTH || h < DEFAULT_DISPLAY_HEIGHT)
+		return;
+	for (auto& mode : s_filteredResolutions) {
+		if (mode.w == w && mode.h == h) {
+			mode.bits = (std::max)(mode.bits, bits);
+			return;
+		}
+	}
+	s_filteredResolutions.push_back({w, h, bits});
+}
+
+static void refreshFilteredResolutions()
+{
+	int nativeW = 0, nativeH = 0;
+	float density = 1.0f;
+	DX8Wrapper::GetNativeDisplaySize(nativeW, nativeH, density);
+	if (!s_filteredDirty && s_modeDesktopWidth == nativeW && s_modeDesktopHeight == nativeH)
+		return;
+
 	s_filteredResolutions.clear();
 	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
 	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
-	int nativeW = 0, nativeH = 0;
-	float density = 1.0f;
-	DX8Wrapper::GetNativeDisplaySize(nativeW, nativeH, density);
-
 	for (int i = 0; i < resolutions.Count(); i++) {
-		if (!isResolutionSupported(resolutions[i])) continue;
-		Int w = resolutions[i].Width;
-		Int h = resolutions[i].Height;
-		Int bits = resolutions[i].BitDepth;
-		if (nativeH > 0 && h > nativeH) continue;
-		Int minW = h * 4 / 3;
-		Int maxW = h * 16 / 9;
-		if (w < minW) w = minW;
-		if (w > maxW) w = maxW;
-		bool duplicate = false;
-		for (const auto& e : s_filteredResolutions) {
-			if (e.w == w && e.h == h && e.bits == bits) { duplicate = true; break; }
-		}
-		if (!duplicate) s_filteredResolutions.push_back({w, h, bits});
+		const auto& mode = resolutions[i];
+		if (!isResolutionSupported(mode)) continue;
+		if (nativeW > 0 && mode.Width > nativeW) continue;
+		if (nativeH > 0 && mode.Height > nativeH) continue;
+		addFilteredResolution(mode.Width, mode.Height, mode.BitDepth);
 	}
+
+#if defined(SAGE_USE_SDL3) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+	// Modern SDL backends present into a desktop window and can render at
+	// independent sizes. Add native and a few cheaper same-aspect choices
+	// even when the OS does not expose a matching exclusive display mode.
+	if (nativeW >= DEFAULT_DISPLAY_WIDTH && nativeH >= DEFAULT_DISPLAY_HEIGHT) {
+		addFilteredResolution(nativeW, nativeH, 32);
+		for (int height : {720, 900, 1080, 1440}) {
+			const auto mode = rts::display_sizing::scaledDesktop({nativeW, nativeH}, height);
+			addFilteredResolution(mode.width, mode.height, 32);
+		}
+	}
+#endif
+	if (s_filteredResolutions.empty())
+		addFilteredResolution(DEFAULT_DISPLAY_WIDTH, DEFAULT_DISPLAY_HEIGHT, 32);
+
+	std::sort(s_filteredResolutions.begin(), s_filteredResolutions.end(), [](const FilteredRes& a, const FilteredRes& b) {
+		if (a.h != b.h) return a.h < b.h;
+		return a.w < b.w;
+	});
+	s_modeDesktopWidth = nativeW;
+	s_modeDesktopHeight = nativeH;
 	s_filteredDirty = false;
 }
 
 Int W3DDisplay::getDisplayModeCount()
 {
-	if (s_filteredDirty) buildFilteredResolutions();
+	refreshFilteredResolutions();
 	return (Int)s_filteredResolutions.size();
 }
 
 void W3DDisplay::getDisplayModeDescription(Int modeIndex, Int *xres, Int *yres, Int *bitDepth)
 {
-	if (s_filteredDirty) buildFilteredResolutions();
+	if (s_filteredDirty) refreshFilteredResolutions();
 	if (modeIndex >= 0 && modeIndex < (Int)s_filteredResolutions.size()) {
 		*xres = s_filteredResolutions[modeIndex].w;
 		*yres = s_filteredResolutions[modeIndex].h;

@@ -95,6 +95,71 @@
 
 #include "shdlib.h"
 #include <vector>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace {
+using PresentClock = std::chrono::steady_clock;
+
+struct FrameTrace
+{
+	static constexpr std::size_t sampleCount = 240;
+	std::array<double, sampleCount> intervals{};
+	std::array<double, sampleCount> present{};
+	std::size_t used = 0;
+	unsigned resizeAttempts = 0;
+	unsigned resizeFailures = 0;
+	unsigned presentFailures = 0;
+	PresentClock::time_point lastPresent{};
+
+	void record(PresentClock::time_point start, PresentClock::time_point end, bool success)
+	{
+		if (!success) {
+			++presentFailures;
+			return;
+		}
+		if (lastPresent == PresentClock::time_point{}) {
+			lastPresent = end;
+			return;
+		}
+		using Milliseconds = std::chrono::duration<double, std::milli>;
+		intervals[used] = Milliseconds(end - lastPresent).count();
+		present[used] = Milliseconds(end - start).count();
+		lastPresent = end;
+		if (++used != sampleCount)
+			return;
+
+		std::sort(intervals.begin(), intervals.end());
+		std::sort(present.begin(), present.end());
+		const auto missed = std::count_if(intervals.begin(), intervals.end(), [](double ms) { return ms > 25.0; });
+		std::fprintf(stderr,
+			"[ImperiumFrame] n=%zu frame_ms p50=%.2f p95=%.2f p99=%.2f max=%.2f "
+			"present_call_ms p50=%.2f p95=%.2f p99=%.2f over25=%u resize=%u resizeFail=%u presentFail=%u\n",
+			used, intervals[119], intervals[227], intervals[237], intervals.back(),
+			present[119], present[227], present[237], static_cast<unsigned>(missed),
+			resizeAttempts, resizeFailures, presentFailures);
+		used = 0;
+		resizeAttempts = resizeFailures = presentFailures = 0;
+	}
+};
+
+FrameTrace* getFrameTrace()
+{
+	// Diagnostics are off by default and do not touch the simulation clock.
+	static const auto enabled = [] {
+		const char* value = std::getenv("IMPERIUM_FRAME_TRACE");
+		return value && std::strcmp(value, "1") == 0;
+	}();
+	if (!enabled)
+		return nullptr;
+	static FrameTrace trace;
+	return &trace;
+}
+} // namespace
 
 const int DEFAULT_RESOLUTION_WIDTH = 640;
 const int DEFAULT_RESOLUTION_HEIGHT = 480;
@@ -538,17 +603,47 @@ void DX8Wrapper::Pillarbox_Process_Resize()
 	if ((int)_PresentParameters.BackBufferWidth == physW &&
 		(int)_PresentParameters.BackBufferHeight == physH) return;
 
+#if defined(__APPLE__)
+	// Resizing a Space/monitor drawable can transiently fail. Don't recreate
+	// the same swapchain twice per frame while it is still rejecting that size.
+	static int failedW = 0;
+	static int failedH = 0;
+	static PresentClock::time_point retryAt{};
+	if (failedW == physW && failedH == physH && PresentClock::now() < retryAt)
+		return;
+	const auto previousW = _PresentParameters.BackBufferWidth;
+	const auto previousH = _PresentParameters.BackBufferHeight;
+#endif
+	auto* trace = getFrameTrace();
+	if (trace)
+		++trace->resizeAttempts;
+
 	Pillarbox_Cleanup();
 	_PresentParameters.BackBufferWidth = physW;
 	_PresentParameters.BackBufferHeight = physH;
 
 	if (!Reset_Device()) {
+		if (trace)
+			++trace->resizeFailures;
+#if defined(__APPLE__)
+		failedW = physW;
+		failedH = physH;
+		retryAt = PresentClock::now() + std::chrono::milliseconds(250);
+		_PresentParameters.BackBufferWidth = previousW;
+		_PresentParameters.BackBufferHeight = previousH;
+		if (Reset_Device())
+			Pillarbox_Setup(ResolutionWidth, ResolutionHeight);
+#else
 		_PresentParameters.BackBufferWidth = ResolutionWidth;
 		_PresentParameters.BackBufferHeight = ResolutionHeight;
 		Reset_Device();
+#endif
 		return;
 	}
 
+#if defined(__APPLE__)
+	failedW = failedH = 0;
+#endif
 	Pillarbox_Setup(ResolutionWidth, ResolutionHeight);
 }
 
@@ -2204,7 +2299,11 @@ void DX8Wrapper::End_Scene(bool flip_frames)
 		HRESULT hr;
 		{
 			WWPROFILE("DX8Device::Present()");
+			auto* trace = getFrameTrace();
+			const auto before = trace ? PresentClock::now() : PresentClock::time_point{};
 			hr=_Get_D3D_Device8()->Present(nullptr, nullptr, nullptr, nullptr);
+			if (trace)
+				trace->record(before, PresentClock::now(), SUCCEEDED(hr));
 		}
 
 		DX8_RECORD_DX8_CALLS();

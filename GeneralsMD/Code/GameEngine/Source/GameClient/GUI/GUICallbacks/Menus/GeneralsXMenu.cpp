@@ -140,11 +140,13 @@ static void saveOptions()
 		}
 	}
 
+	Bool cameraHeightChanged = FALSE;
 	if (sliderMaxCameraHeight)
 	{
 		Int val = GadgetSliderGetPosition(sliderMaxCameraHeight);
 		if (val >= 100 && val <= 1000)
 		{
+			cameraHeightChanged = ((Real)val != TheGlobalData->m_maxCameraHeight);
 			TheWritableGlobalData->m_maxCameraHeight = (Real)val;
 			pref->setMaxCameraHeight((Real)val);
 		}
@@ -203,9 +205,10 @@ static void saveOptions()
 		}
 	}
 
-	if (horPlusChanged && TheTacticalView)
+	if ((cameraHeightChanged || horPlusChanged) && TheTacticalView)
 	{
-		TheTacticalView->setWidth(TheTacticalView->getWidth());
+		if (horPlusChanged)
+			TheTacticalView->setWidth(TheTacticalView->getWidth());
 		TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
 		TheTacticalView->setZoomToMax();
 	}
