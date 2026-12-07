@@ -72,6 +72,7 @@
 #include "GameLogic/Module/CollideModule.h"
 #include "GameLogic/Module/ContainModule.h"
 #include "GameLogic/Module/StealthUpdate.h"
+#include "GameLogic/PartitionContactBuckets.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/Squad.h"
@@ -961,7 +962,7 @@ public:
 	PartitionContactListNode*			m_next;			///< next node
 	PartitionData*								m_obj;			///< one object that is possibly colliding
 	PartitionData*								m_other;		///< the other object (or null for collisions with the terrain)
-	Int														m_hashValue;///< index into hash table
+	std::uint32_t														m_hashValue;///< unordered pair hash
 };
 
 inline PartitionContactListNode::~PartitionContactListNode() { }
@@ -972,31 +973,19 @@ class PartitionContactList
 {
 private:
 
-	/*
-		socketcount should be prime (and "not too close to a power of 2) for best results.
-
-		if this one isn't large enough, try this website:
-		http://www.utm.edu/research/primes/lists/small/1000.txt
-
-		So how is this chosen? Eh, pretty much based on experimentation.
-	*/
-	enum { PartitionContactList_SOCKET_COUNT = 5381 };
-
-
-	PartitionContactListNode* m_contactHash[PartitionContactList_SOCKET_COUNT];
-	PartitionContactListNode* m_contactList;
+	PartitionContactBuckets<PartitionContactListNode> m_contactHash;
+	PartitionContactListNode* m_contactList = nullptr;
 
 public:
 
-	PartitionContactList()
-	{
-		memset(m_contactHash, 0, sizeof(m_contactHash));
-		m_contactList = nullptr;
-	}
-
 	~PartitionContactList()
 	{
-		resetContactList();
+		PartitionContactListNode* next;
+		for (auto* node = m_contactList; node; node = next)
+		{
+			next = node->m_next;
+			deleteInstance(node);
+		}
 	}
 
 	/**
@@ -1013,11 +1002,6 @@ public:
 		actions for each object in the pair.
 	*/
 	void processContactList();
-
-	/**
-		discard the contents of the contact list.
-	*/
-	void resetContactList();
 
 	/**
 		remove any contacts that refer to the given data.
@@ -2381,27 +2365,6 @@ void PartitionData::detachFromGhostObject()
 }
 
 //-----------------------------------------------------------------------------
-inline UnsignedInt hash2ints(Int a, Int b)
-{
-	// do it this way so that [a,b] always hashes to the same value as [b,a].
-	// this is unsophisticated but reasonable, since all ObjectIDs will
-	// quite likely be well below 65536...
-	if (a < b)
-	{
-		return (a<<16)+b;
-	}
-	else
-	{
-		return (b<<16)+a;
-	}
-}
-
-
-//-----------------------------------------------------------------------------
-//-----------------------------------------------------------------------------
-//-----------------------------------------------------------------------------
-
-//-----------------------------------------------------------------------------
 void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *other )
 {
 	if (obj == other || obj == nullptr || other == nullptr)
@@ -2412,12 +2375,10 @@ void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *
 	if (obj_obj == nullptr || other_obj == nullptr)
 		return;
 
-	// compute hash index based on object's ids.
-	UnsignedInt hashValue = hash2ints(obj_obj->getID(), other_obj->getID());
-	hashValue %= PartitionContactList_SOCKET_COUNT;
+	const auto hashValue = m_contactHash.hashPair(obj_obj->getID(), other_obj->getID());
 
-	// make sure given hit has not already been recorded
-	for (PartitionContactListNode* cd = m_contactHash[ hashValue ]; cd; cd = cd->m_nextHash )
+	// Make sure this pair has not already been recorded, in either order.
+	for (auto* cd = m_contactHash.bucket(hashValue); cd; cd = cd->m_nextHash )
 	{
 		if ((cd->m_obj == obj && cd->m_other == other) ||
 				(cd->m_obj == other && cd->m_other == obj))
@@ -2433,61 +2394,11 @@ void PartitionContactList::addToContactList( PartitionData *obj, PartitionData *
 	ncd->m_other = other;
 	ncd->m_hashValue = hashValue;
 
-	// add to hash table
-	ncd->m_nextHash = m_contactHash[ hashValue ];
-	m_contactHash[ hashValue ] = ncd;
-
-	// add to list of contacts for this frame
+	// Insert at the same head as before: orientation and callback order remain
+	// independent of how the membership index grows.
 	ncd->m_next = m_contactList;
 	m_contactList = ncd;
-
-
-#if 0
-
-Int depth = 0;
-for (PartitionContactListNode *cd2 = m_contactHash[ hashValue ]; cd2; cd2 = cd2->m_nextHash )
-{
-	depth++;
-}
-if (depth > 3)
-{
-	DEBUG_LOG(("depth is %d for %s %08lx (%d) - %s %08lx (%d)",
-		depth,obj_obj->getTemplate()->getName().str(),obj_obj,obj_obj->getID(),
-		other_obj->getTemplate()->getName().str(),other_obj,other_obj->getID()
-		));
-
-	for (cd2 = m_contactHash[ hashValue ]; cd2; cd2 = cd2->m_nextHash )
-	{
-		UnsignedInt rawhash = djb2hash2ints(cd2->m_obj->getObject()->getID(), cd2->m_other->getObject()->getID());
-		//hashValue %= PartitionContactList_SOCKET_COUNT;
-
-
-		DEBUG_LOG(("ENTRY: %s %08lx (%d) - %s %08lx (%d) [rawhash %d]",
-			cd2->m_obj->getObject()->getTemplate()->getName().str(),cd2->m_obj->getObject(),cd2->m_obj->getObject()->getID(),
-			cd2->m_other->getObject()->getTemplate()->getName().str(),cd2->m_other->getObject(),cd2->m_other->getObject()->getID(),
-			rawhash));
-	}
-}
-
-static Real aggtotal = 0;
-static Real aggfull = 0;
-static Real aggcount = 0;
-for (int ii = 0; ii < PartitionContactList_SOCKET_COUNT; ++ii)
-{
-	if (m_contactHash[ii])
-		aggfull += 1.0f;
-
-	for (cd2 = m_contactHash[ ii ]; cd2; cd2 = cd2->m_nextHash )
-	{
-		aggtotal += 1.0f;
-	}
-}
-aggcount += 1.0f;
-DEBUG_ASSERTLOG(((Int)aggcount)%1000!=0,("avg hash depth at %f is %f, fullness %f%%",
-aggcount,aggtotal/(aggcount*PartitionContactList_SOCKET_COUNT),(aggfull*100)/(aggcount*PartitionContactList_SOCKET_COUNT)));
-#endif
-
-
+	m_contactHash.add(ncd, m_contactList);
 }
 
 //-----------------------------------------------------------------------------
@@ -2501,21 +2412,6 @@ void PartitionContactList::removeSpecificPartitionData(PartitionData* data)
 			cd->m_other = nullptr;
 		}
 	}
-}
-
-//-----------------------------------------------------------------------------
-void PartitionContactList::resetContactList()
-{
-	// remove items from hash table
-	PartitionContactListNode* cdnext;
-	for (PartitionContactListNode* cd = m_contactList; cd; cd = cdnext)
-	{
-		cdnext = cd->m_next;
-		deleteInstance(cd);
-	}
-
-	memset(m_contactHash, 0, sizeof(m_contactHash));
-	m_contactList = nullptr;
 }
 
 //-----------------------------------------------------------------------------
