@@ -28,6 +28,7 @@
 #include "Common/GameState.h"
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
+#include "GameNetwork/DirectIPv4.h"
 #include "GameNetwork/networkutil.h"
 #include "Common/GlobalData.h"
 #include "Common/RandomValue.h"
@@ -447,6 +448,15 @@ void LANAPI::update()
 				continue;
 			}
 
+			const auto& packet = m_transport->m_inBuffer[i];
+			if (m_directLobbyOnly && (packet.length != sizeof(LANMessage)
+				|| (m_directConnectRemoteIP != 0
+					&& !rts::network::matchesDirectHost(m_directConnectRemoteIP, lobbyPort, senderIP, packet.port))))
+			{
+				m_transport->m_inBuffer[i].length = 0;
+				continue;
+			}
+
 			LANMessage *msg = (LANMessage *)(m_transport->m_inBuffer[i].data);
 			/* 			fprintf(stderr, "[LAN86] recv type=%s (%u) len=%d from %d.%d.%d.%d local=%d.%d.%d.%d\n",
 				GetMessageTypeString(msg->messageType).str(), msg->messageType, m_transport->m_inBuffer[i].length,
@@ -769,6 +779,11 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 	msg.messageType = LANMessage::localJoinRequest;
 	fillInLANMessage( &msg );
 	msg.GameToJoin.gameIP = game->getSlot(0)->getIP();
+	if (m_directLobbyOnly && m_pendingAction == ACT_JOINDIRECTCONNECT)
+	{
+		m_directAdvertisedHostIP = msg.GameToJoin.gameIP;
+		m_directPendingRoom = game->getName();
+	}
 	msg.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
 	msg.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
 
@@ -801,6 +816,9 @@ void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
 	}
 
 	m_directConnectRemoteIP = ipaddress;
+	m_directAdvertisedHostIP = 0;
+	m_directGuestWireIP = 0;
+	m_directPendingRoom.clear();
 	// GeneralsX @build GitHubCopilot 12/04/2026 Trace direct-connect discovery requests and pending-action transitions.
 	/* 	fprintf(stderr, "[LAN86] RequestGameJoinDirectConnect local=%d.%d.%d.%d remote=%d.%d.%d.%d prevPending=%d\n",
 		PRINTF_IP_AS_4_INTS(m_localIP), PRINTF_IP_AS_4_INTS(ipaddress), m_pendingAction); */

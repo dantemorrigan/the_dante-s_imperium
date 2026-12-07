@@ -37,6 +37,7 @@
 #include "Common/QuotedPrintable.h"
 #include "Common/UserPreferences.h"
 #include "GameNetwork/LANAPI.h"
+#include "GameNetwork/DirectIPv4.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/LANInterfaceDevice.h"
 #include "GameClient/MapUtil.h"
@@ -47,11 +48,11 @@
 
 void CopyWcharToWindowsWideChar( WideCharWindows *dest, const WideChar *src, UnsignedInt len )
 {
-	for (UnsignedInt i = 0; i < len; ++i)
-	{
+	UnsignedInt i = 0;
+	for (; i < len && src[i] != 0; ++i)
 		dest[i] = src[i];
-	}
-	dest[len] = 0;
+	for (; i <= len; ++i)
+		dest[i] = 0;
 }
 
 wchar_t *GetWindowsWideCharAsWchar( WideCharWindows *src )
@@ -140,6 +141,15 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 	OnNameChange(player->getIP(), player->getName());
 }
 
+template<typename Char, size_t N>
+static bool HasDirectTerminator(const Char (&value)[N], size_t capacity = N)
+{
+	for (size_t i = 0; i < N && i < capacity; ++i)
+		if (value[i] == 0)
+			return true;
+	return false;
+}
+
 void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation )
 {
 	/* 	fprintf(stderr, "[LAN86] handleGameAnnounce sender=%d.%d.%d.%d game=%ls inProgress=%d direct=%d\n",
@@ -154,8 +164,13 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 	{
 		return; // Don't care about games if we're playing
 	}
-	else if (senderIP == m_directConnectRemoteIP)
+	else if (senderIP == m_directConnectRemoteIP && m_pendingAction == ACT_JOINDIRECTCONNECT)
 	{
+		if (m_directLobbyOnly && (!msg->GameInfo.isDirectConnect
+			|| !HasDirectTerminator(msg->GameInfo.gameName, MAX_COMPUTERNAME_LENGTH)
+			|| !HasDirectTerminator(msg->GameInfo.options)))
+			return;
+
 
 		if (m_currentGame == nullptr)
 		{
@@ -532,6 +547,12 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 		/* 		fprintf(stderr, "[LAN86] handleRequestJoin deny sender=%d.%d.%d.%d reason=game-gone responseIP=%d.%d.%d.%d\n",
 			PRINTF_IP_AS_4_INTS(senderIP), PRINTF_IP_AS_4_INTS(responseIP)); */
 	}
+	if (m_directLobbyOnly && reply.messageType == LANMessage::MSG_JOIN_DENY && m_currentGame && AmIHost())
+	{
+		CopyWcharToWindowsWideChar(reply.GameNotJoined.gameName, m_currentGame->getName().str(),
+			ARRAY_SIZE(reply.GameNotJoined.gameName) - 1);
+		reply.GameNotJoined.gameIP = replyGameIP;
+	}
 	sendMessage(&reply, responseIP);
 	RequestGameOptions(GenerateGameOptionsString(), true);
 }
@@ -543,7 +564,19 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
 		PRINTF_IP_AS_4_INTS(senderIP), PRINTF_IP_AS_4_INTS(msg->GameJoined.playerIP), PRINTF_IP_AS_4_INTS(m_localIP),
 		m_pendingAction, msg->GameJoined.slotPosition, GetWindowsWideCharAsWchar(msg->GameJoined.gameName)); */
 	// GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Accept join response if playerIP matches m_localIP or any local interface IP.
-	if (msg->GameJoined.playerIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(msg->GameJoined.playerIP)) // Is it for us?
+	const Int pos = msg->GameJoined.slotPosition;
+	if (pos <= 0 || pos >= MAX_SLOTS)
+		return;
+	if (m_pendingAction != ACT_JOIN
+		|| (m_directLobbyOnly && !HasDirectTerminator(msg->GameJoined.gameName, MAX_COMPUTERNAME_LENGTH)))
+		return;
+	const UnicodeString room(GetWindowsWideCharAsWchar(msg->GameJoined.gameName));
+	const bool directReply = m_directLobbyOnly && m_directConnectRemoteIP != 0;
+	if (directReply
+		? senderIP == m_directConnectRemoteIP && msg->GameJoined.playerIP != 0
+			&& rts::network::matchesDirectRoom(m_directAdvertisedHostIP,
+				msg->GameJoined.gameIP, room == m_directPendingRoom)
+		: msg->GameJoined.playerIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(msg->GameJoined.playerIP))
 	{
 		if (m_pendingAction == ACT_JOIN) // Are we trying to join?
 		{
@@ -551,13 +584,13 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
 			// align our active local IP with the real interface the host accepted us on.
 			// Note: We assign m_localIP directly instead of calling SetLocalIP() to avoid resetting
 			// transport buffers while LANAPI::update() is processing incoming packets.
-			if (m_localIP != msg->GameJoined.playerIP && LANInterfaceDevice::isRealLocalInterfaceAddress(msg->GameJoined.playerIP))
+			if (!directReply && m_localIP != msg->GameJoined.playerIP && LANInterfaceDevice::isRealLocalInterfaceAddress(msg->GameJoined.playerIP))
 			{
 				m_localIP = msg->GameJoined.playerIP;
 			}
 
 			// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-			m_currentGame = LookupGame(UnicodeString(GetWindowsWideCharAsWchar(msg->GameJoined.gameName)));
+			m_currentGame = LookupGame(room);
 
 			if (!m_currentGame)
 			{
@@ -571,7 +604,11 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
 				m_currentGame->enterGame();
 				ParseAsciiStringToGameInfo(m_currentGame, options);
 
-				Int pos = msg->GameJoined.slotPosition;
+				if (directReply)
+				{
+					m_directGuestWireIP = msg->GameJoined.playerIP;
+					m_currentGame->getLANSlot(0)->setIP(senderIP);
+				}
 
 				LANGameSlot slot;
 				slot.setState(SLOT_PLAYER, m_name);
@@ -612,12 +649,21 @@ void LANAPI::handleJoinDeny( LANMessage *msg, UnsignedInt senderIP )
 		PRINTF_IP_AS_4_INTS(senderIP), PRINTF_IP_AS_4_INTS(msg->GameJoined.playerIP), PRINTF_IP_AS_4_INTS(m_localIP),
 		m_pendingAction, msg->GameNotJoined.reason, GetWindowsWideCharAsWchar(msg->GameNotJoined.gameName)); */
 	// GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Accept join deny if playerIP matches m_localIP or any local interface IP.
-	if (msg->GameJoined.playerIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(msg->GameJoined.playerIP)) // Is it for us?
+	if (m_pendingAction != ACT_JOIN
+		|| (m_directLobbyOnly && !HasDirectTerminator(msg->GameNotJoined.gameName, MAX_COMPUTERNAME_LENGTH)))
+		return;
+	const UnicodeString room(GetWindowsWideCharAsWchar(msg->GameNotJoined.gameName));
+	const bool directReply = m_directLobbyOnly && m_directConnectRemoteIP != 0;
+	if (directReply
+		? senderIP == m_directConnectRemoteIP
+			&& rts::network::matchesDirectRoom(m_directAdvertisedHostIP,
+				msg->GameNotJoined.gameIP, room == m_directPendingRoom)
+		: msg->GameNotJoined.playerIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(msg->GameNotJoined.playerIP))
 	{
 		if (m_pendingAction == ACT_JOIN) // Are we trying to join?
 		{
 			// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-			OnGameJoin(msg->GameNotJoined.reason, LookupGame(UnicodeString(GetWindowsWideCharAsWchar(msg->GameNotJoined.gameName))));
+			OnGameJoin(msg->GameNotJoined.reason, LookupGame(room));
 			m_pendingAction = ACT_NONE;
 			m_expiration = 0;
 		}
@@ -821,6 +867,8 @@ void LANAPI::handleGameOptions( LANMessage *msg, UnsignedInt senderIP )
 		{
 			if (m_currentGame->getIP(player) == senderIP)
 			{
+				if (m_directLobbyOnly && !HasDirectTerminator(msg->GameOptions.options))
+					return;
 				OnGameOptions(senderIP, player, AsciiString(msg->GameOptions.options));
 				break;
 			}

@@ -407,6 +407,11 @@ protected:
 	UnsignedInt					m_actionTimeout;
 	UnsignedInt					m_directConnectRemoteIP;///< The IP address of the game we are direct connecting to.
 
+	// The room's advertised private IP is its identity, not where the guest sends UDP.
+	UnsignedInt m_directAdvertisedHostIP = 0;
+	UnsignedInt m_directGuestWireIP = 0;
+	UnicodeString m_directPendingRoom;
+
 	// Resend timer ---------------------------------------------------------------------------
 	UnsignedInt					m_lastResendTime; // in ms
 

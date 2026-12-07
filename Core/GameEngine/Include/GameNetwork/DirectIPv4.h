@@ -5,6 +5,19 @@
 
 namespace rts::network {
 
+constexpr bool matchesDirectHost(std::uint32_t expectedAddress, std::uint16_t expectedPort,
+    std::uint32_t senderAddress, std::uint16_t senderPort)
+{
+    return expectedAddress != 0 && expectedPort != 0
+        && senderAddress == expectedAddress && senderPort == expectedPort;
+}
+
+constexpr bool matchesDirectRoom(std::uint32_t advertisedHost, std::uint32_t replyGameIP,
+    bool roomNameMatches)
+{
+    return advertisedHost != 0 && replyGameIP == advertisedHost && roomNameMatches;
+}
+
 constexpr bool parseDirectIPv4(std::string_view input, std::uint32_t& result)
 {
     while (!input.empty() && (input.front() == ' ' || input.front() == '\t'))

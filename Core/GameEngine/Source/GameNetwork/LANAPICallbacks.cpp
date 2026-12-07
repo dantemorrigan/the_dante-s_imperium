@@ -301,8 +301,23 @@ void LANAPI::OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString op
 	{
 		m_currentGame->setLastHeard(timeGetTime());
 		AsciiString oldOptions = GameInfoToAsciiString(m_currentGame); // save these off for if we get booted
+		const bool directHost = m_directLobbyOnly && m_directGuestWireIP != 0
+			&& playerIP == m_directConnectRemoteIP;
 		if(ParseGameOptionsString(m_currentGame,options))
 		{
+			if (directHost)
+			{
+				m_currentGame->getLANSlot(0)->setIP(playerIP);
+				// Slots can move after a map change. Match the accepted guest's
+				// name and reflected IP, not a now-outdated slot number.
+				for (Int i = 1; i < MAX_SLOTS; ++i)
+				{
+					auto* slot = m_currentGame->getLANSlot(i);
+					if (slot->isHuman() && slot->getIP() == m_directGuestWireIP
+						&& slot->getName() == m_name)
+						slot->setIP(m_localIP);
+				}
+			}
 			lanUpdateSlotList();
 			updateGameOptions();
 		}
