@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || github.run_number == 1
+    if: github.event_name == 'workflow_dispatch' || github.run_number == 2
     runs-on: windows-2022
     timeout-minutes: 90
     env:
@@ -53,6 +53,10 @@ jobs:
           git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_SHA
           git -C $vcpkg checkout --detach FETCH_HEAD
           if ((git -C $vcpkg rev-parse HEAD).Trim() -ne $env:VCPKG_SHA) { throw 'Unexpected vcpkg SHA' }
+          $baseline = (Get-Content -Raw -LiteralPath 'vcpkg.json' | ConvertFrom-Json).'builtin-baseline'
+          if ($baseline -notmatch '^[a-f0-9]{40}$') { throw 'Invalid vcpkg baseline' }
+          git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $baseline
+          git -C $vcpkg cat-file -e "${baseline}:versions/baseline.json"
           & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
           $env:VCPKG_ROOT = $vcpkg
           cmake --preset win64 -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_ZEROHOUR=ON
@@ -65,7 +69,7 @@ jobs:
           Get-FileHash -LiteralPath $exe -Algorithm SHA256
 
       - name: Stage engine only (no game data)
-        if: ${{ (github.event_name == 'push' && github.run_number == 1) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
+        if: ${{ (github.event_name == 'push' && github.run_number == 2) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -84,7 +88,7 @@ jobs:
           } | Set-Content -LiteralPath (Join-Path $engine 'SHA256SUMS.txt')
 
       - name: Upload optional engine-only artifact
-        if: ${{ (github.event_name == 'push' && github.run_number == 1) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
+        if: ${{ (github.event_name == 'push' && github.run_number == 2) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: imperium-win64-engine-51c6cf9
