@@ -2636,10 +2636,8 @@ namespace
 		const int speed = CommandLine::getImperiumQaSpeed();
 		if (speed)
 		{
-			// Scale offline wall time without changing the engine's lockstep rate.
+			// Accelerate simulation only; render FPS is controlled by its own setting.
 			const Int target = LOGICFRAMES_PER_SECOND * speed;
-			if (TheFramePacer->getFramesPerSecondLimit() < target)
-				TheFramePacer->setFramesPerSecondLimit(target);
 			TheFramePacer->configureGameLogicRate(target);
 			std::fprintf(stderr, "[ImperiumQA] Offline skirmish speed requested: %dx.\n", speed);
 		}
@@ -2711,8 +2709,20 @@ namespace
 							if (TheBuildAssistant->isLocationLegalToBuild(&pos, type, 0.0f, options, nullptr, player) != LBC_OK)
 								continue;
 
-							if (TheBuildAssistant->buildObjectNow(nullptr, type, &pos, 0.0f, player))
+							if (Object* object = TheBuildAssistant->buildObjectNow(nullptr, type, &pos, 0.0f, player))
+							{
+								// Like AIPlayer::buildStructureNow, finalize the instant-build flags.
+								// buildObjectNow already sent completion and CreateModule callbacks.
+								if (object->isKindOf(KINDOF_STRUCTURE))
+								{
+									object->clearStatus(MAKE_OBJECT_STATUS_MASK2(OBJECT_STATUS_UNDER_CONSTRUCTION, OBJECT_STATUS_RECONSTRUCTING));
+									object->clearModelConditionFlags(MAKE_MODELCONDITION_MASK3(MODELCONDITION_AWAITING_CONSTRUCTION,
+										MODELCONDITION_PARTIALLY_CONSTRUCTED, MODELCONDITION_ACTIVELY_BEING_CONSTRUCTED));
+									object->setConstructionPercent(CONSTRUCTION_COMPLETE);
+									object->updateUpgradeModules();
+								}
 								++spawned;
+							}
 						}
 					}
 				}

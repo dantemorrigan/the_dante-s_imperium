@@ -18,6 +18,9 @@
 #include "PreRTS.h"
 
 #include "Common/FramePacer.h"
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+#include "Common/Recorder.h"
+#endif
 
 #include "GameClient/View.h"
 
@@ -91,6 +94,9 @@ void FramePacer::reset()
 	m_frameRateLimit.reset();
 	m_updateTime = 1.0f / (Real)getActualFramesPerSecondLimit();
 	m_logicFramePhase = 1.0f;
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	m_pendingSkirmishFrames = 0.0;
+#endif
 #if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	m_pendingOfflineFrames = 0.0;
 #endif
@@ -176,6 +182,10 @@ void FramePacer::setTimeFrozen(Bool frozen)
 void FramePacer::setGameHalted(Bool halted)
 {
 	m_isGameHalted = halted;
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	if (halted)
+		m_pendingSkirmishFrames = 0.0;
+#endif
 }
 
 Bool FramePacer::isTimeFrozen() const
@@ -191,6 +201,9 @@ Bool FramePacer::isGameHalted() const
 void FramePacer::setLogicTimeScaleFps( Int fps )
 {
 	m_logicTimeScaleFPS = fps;
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	m_pendingSkirmishFrames = 0.0;
+#endif
 }
 
 // GeneralsX @feature Codex 22/11/2026 Retain the native clock when the render cap changes during a match.
@@ -204,6 +217,40 @@ void FramePacer::configureGameLogicRate(Int fps)
 	enableLogicTimeScale(fps < getFramesPerSecondLimit());
 #endif
 }
+
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+Bool FramePacer::usesIndependentSkirmishClock() const
+{
+	return TheNetwork == nullptr && TheGameLogic != nullptr && TheGameLogic->getGameMode() == GAME_SKIRMISH
+		&& TheRecorder != nullptr && !TheRecorder->isPlaybackMode();
+}
+
+Int FramePacer::takeIndependentSkirmishFrames(LogicTimeQueryFlags flags)
+{
+	if (!usesIndependentSkirmishClock() || isGameHalted())
+	{
+		m_pendingSkirmishFrames = 0.0;
+		return 0;
+	}
+
+	const Int rate = getActualLogicTimeScaleFps(flags);
+	if (rate <= 0)
+	{
+		m_pendingSkirmishFrames = 0.0;
+		return 0;
+	}
+	if (!(m_updateTime > 0.0f))
+		return 0;
+
+	// Each step still advances the normal 30 Hz game simulation once. Drop excess
+	// wall time after a long render stall rather than starving input/rendering.
+	const double maxCatchUpFrames = 8.0;
+	m_pendingSkirmishFrames += min(maxCatchUpFrames, double(m_updateTime) * double(rate));
+	const Int due = static_cast<Int>(m_pendingSkirmishFrames);
+	m_pendingSkirmishFrames -= due;
+	return due;
+}
+#endif
 
 #if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 // GeneralsX @bugfix Codex 23/11/2026 Keep speed hotkeys usable when normal play needs multiple ticks per render.
@@ -290,6 +337,12 @@ Int FramePacer::getActualLogicTimeScaleFps(LogicTimeQueryFlags flags) const
 	{
 		return LOGICFRAMES_PER_SECOND;
 	}
+
+	// The native fixed-step scheduler uses the requested rate even at or above the render cap.
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	if (usesIndependentSkirmishClock())
+		return getLogicTimeScaleFps();
+#endif
 
 	if (isLogicTimeScaleEnabled())
 	{

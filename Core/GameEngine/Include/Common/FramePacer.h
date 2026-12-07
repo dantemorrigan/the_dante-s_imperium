@@ -57,9 +57,13 @@ public:
 	Bool isTimeFrozen() const;
 	Bool isGameHalted() const;
 
-	void setLogicTimeScaleFps( Int fps ); ///< Set the logic time scale fps and therefore scale the simulation time. Is capped by the max render fps and does not apply to network matches.
+	void setLogicTimeScaleFps( Int fps ); ///< Set the requested logic rate; it does not apply to network matches.
 	Int  getLogicTimeScaleFps() const; ///< Get the raw logic time scale fps value.
 	void configureGameLogicRate(Int fps);
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	Bool usesIndependentSkirmishClock() const; ///< True only for live, offline Zero Hour skirmishes.
+	Int takeIndependentSkirmishFrames(LogicTimeQueryFlags flags); ///< Return whole fixed steps due since the last render.
+#endif
 #if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	Int takeOfflineLogicFrames(Bool fastMode);
 	void changeOfflineLogicTimeScale(FpsValueChange change);
@@ -77,6 +81,9 @@ public:
 protected:
 
 	FrameRateLimit m_frameRateLimit;
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	double m_pendingSkirmishFrames = 0.0;
+#endif
 #if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	enum { MaxCatchUpFrames = 8 };
 	double m_pendingOfflineFrames = 0.0;

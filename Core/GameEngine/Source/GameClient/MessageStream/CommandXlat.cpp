@@ -211,6 +211,18 @@ bool changeLogicTimeScale(FpsValueChange change)
 	if (TheNetwork != nullptr)
 		return false;
 
+#if RTS_ZEROHOUR && !defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
+	if (TheFramePacer->usesIndependentSkirmishClock())
+	{
+		const auto fps = (std::min)(120u, (std::max)(5u,
+			LogicTimeScaleFpsPreset::changeFpsValue(TheFramePacer->getLogicTimeScaleFps(), change)));
+		TheFramePacer->configureGameLogicRate(fps);
+		TheInGameUI->messageNoFormat(TheGameText->FETCH_OR_SUBSTITUTE_FORMAT(
+			"GUI:SetSkirmishSimulationSpeed", L"Simulation speed: %u ticks/s (render limit unchanged)", fps));
+		return true;
+	}
+#endif
+
 #if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	// GeneralsX @feature Codex 26/11/2026 Apply offline speed hotkeys independently of the render cap.
 	TheFramePacer->changeOfflineLogicTimeScale(change);

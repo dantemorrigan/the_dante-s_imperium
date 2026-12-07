@@ -901,7 +901,11 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 	if ( msg->getArgumentCount() >= 3 )
 		rankPoints = msg->getArgument( 2 )->integer;
 
-	if ( msg->getArgumentCount() >= 4 )
+	if ( msg->getArgumentCount() >= 4
+#if RTS_ZEROHOUR
+		&& gameMode != GAME_SKIRMISH
+#endif
+	)
 	{
 		Int maxFPS = msg->getArgument( 3 )->integer;
 		if (maxFPS < 1 || maxFPS > 1000)
@@ -919,12 +923,14 @@ bool GameLogic::onNewGame(MAYBE_UNUSED GameMessage *msg)
 		const Int maximumSpeed = (std::numeric_limits<Int>::max)() / logicFramesFromBaseFrames(1);
 		const Int tickRate = gameSpeed > 0 ? logicFramesFromBaseFrames(min(gameSpeed, maximumSpeed)) : LOGICFRAMES_PER_SECOND;
 
-		// The retail loop services at most one logic tick per render.
+#if !RTS_ZEROHOUR
+		// The base-game retail loop services at most one logic tick per render.
 		if (LOGICFRAMES_PER_SECOND == BaseFps && TheFramePacer->getFramesPerSecondLimit() < tickRate)
 		{
 			TheFramePacer->setFramesPerSecondLimit(tickRate);
 		}
 
+#endif
 		TheFramePacer->configureGameLogicRate(tickRate);
 
 		fprintf(stderr, "[SKIRMISH] Simulation tick rate configured: %d Hz (base: %d Hz)\n", tickRate, LOGICFRAMES_PER_SECOND);

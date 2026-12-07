@@ -390,8 +390,8 @@ Bool SkirmishPreferences::write()
 
 //	NameKeyType sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
 	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
-	Int maxFPS = GadgetSliderGetPosition( sliderGameSpeed );
-	setInt("FPS", maxFPS);
+	Int tickRate = GadgetSliderGetPosition( sliderGameSpeed );
+	setInt("TickRate", clamp(5, tickRate, 120));
 
 	return UserPreferences::write();
 }
@@ -420,25 +420,13 @@ static void playerTooltip(GameWindow *window,
 }
 */
 
-void setFPSTextBox( Int sliderPos )
+void setSkirmishSpeedText( Int sliderPos )
 {
-	if(!staticTextGameSpeed)
+	if (!staticTextGameSpeed)
 		return;
 	UnicodeString text;
 	staticTextGameSpeed->winEnable(TRUE);
-	if(sliderPos > GREATER_NO_FPS_LIMIT)
-	{
-		// set static text to --
-		text.set(L"--");
-		GadgetStaticTextSetText(staticTextGameSpeed, text);
-		return;
-	}
-	else if( sliderPos == TheGlobalData->m_framesPerSecondLimit )
-	{
-		// set different color
-		staticTextGameSpeed->winEnable(FALSE);
-	}
-	text.format(L"%2d", sliderPos);
+	text.format(L"%d", sliderPos);
 	GadgetStaticTextSetText(staticTextGameSpeed, text);
 }
 
@@ -449,17 +437,8 @@ void reallyDoStart()
 
 	//NameKeyType sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
 	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
-	Int maxFPS = GadgetSliderGetPosition( sliderGameSpeed );
-	DEBUG_LOG(("GameSpeedSlider was at %d", maxFPS));
-	if (maxFPS > GREATER_NO_FPS_LIMIT)
-		maxFPS = 1000;
-	// GeneralsX @tweak felipebraz 20/06/2026 Clamp FPS limit from skirmish game speed slider to 30..120
-	if (maxFPS < 30)
-		maxFPS = 30;
-
-	// GeneralsX @feature felipebraz 17/09/2026 Read configured Skirmish simulation tick rate (#281)
-	SkirmishPreferences prefs;
-	TheWritableGlobalData->m_skirmishTickRate = prefs.getSkirmishTickRate();
+	// This slider sets simulation ticks per second only, not the graphics cap.
+	TheWritableGlobalData->m_skirmishTickRate = clamp(5, GadgetSliderGetPosition(sliderGameSpeed), 120);
 
   TheWritableGlobalData->m_mapName = TheSkirmishGameInfo->getMap();
   TheSkirmishGameInfo->startGame(0);
@@ -477,9 +456,8 @@ void reallyDoStart()
 
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 		msg->appendIntegerArgument(GAME_SKIRMISH);
-		msg->appendIntegerArgument(DIFFICULTY_NORMAL);	// not really used; just specified so we can add the game speed last
-		msg->appendIntegerArgument(0);									// not really used; just specified so we can add the game speed last
-		msg->appendIntegerArgument(maxFPS);							// FPS limit
+		msg->appendIntegerArgument(DIFFICULTY_NORMAL);
+		msg->appendIntegerArgument(0);
 	}
 	else
 	{
@@ -487,9 +465,8 @@ void reallyDoStart()
 
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_NEW_GAME );
 		msg->appendIntegerArgument(GAME_SINGLE_PLAYER);
-		msg->appendIntegerArgument(DIFFICULTY_NORMAL);	// not really used; just specified so we can add the game speed last
-		msg->appendIntegerArgument(0);									// not really used; just specified so we can add the game speed last
-		msg->appendIntegerArgument(maxFPS);							// FPS limit
+		msg->appendIntegerArgument(DIFFICULTY_NORMAL);
+		msg->appendIntegerArgument(0);
 	}
 }
 
@@ -1379,11 +1356,11 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	// set up the game speed slider
 //	NameKeyType sliderGameSpeedID = TheNameKeyGenerator->nameToKey( "SkirmishGameOptionsMenu.wnd:SliderGameSpeed" );
 	GameWindow *sliderGameSpeed = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, sliderGameSpeedID );
-	// GeneralsX @tweak felipebraz 20/06/2026 Set up the skirmish slider to represent rendering FPS limit (30..120+)
-	GadgetSliderSetMinMax( sliderGameSpeed, 30, 121 );
-	Int sliderPos = max(30,min(121,prefs.getInt("FPS", TheGlobalData->m_framesPerSecondLimit)));
+	// The Skirmish slider controls simulation speed; render settings remain independent.
+	GadgetSliderSetMinMax( sliderGameSpeed, 5, 120 );
+	Int sliderPos = prefs.getSkirmishTickRate();
 	GadgetSliderSetPosition( sliderGameSpeed, sliderPos );
-	setFPSTextBox(sliderPos);
+	setSkirmishSpeedText(sliderPos);
 	buttonStart->winSetText(TheGameText->fetch("GUI:Start"));
 	/* hey, for now we're also going to disable the map select button until it doesn't crash */
 	//buttonSelectMap->winEnable( FALSE );
@@ -1619,7 +1596,7 @@ WindowMsgHandledType SkirmishGameOptionsMenuSystem( GameWindow *window, Unsigned
 			Int controlID = control->winGetWindowId();
 			if(controlID == sliderGameSpeedID)
 			{
-				setFPSTextBox(sliderPos);
+				setSkirmishSpeedText(sliderPos);
 			}
 			break;
 		}

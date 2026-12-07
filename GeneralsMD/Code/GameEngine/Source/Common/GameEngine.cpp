@@ -981,6 +981,9 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 #if defined(RTS_EXPERIMENTAL_60HZ_SIMULATION)
 	return TheFramePacer->takeOfflineLogicFrames(useFastMode);
 #else
+	if (TheFramePacer->usesIndependentSkirmishClock())
+		return TheFramePacer->takeIndependentSkirmishFrames(logicTimeQueryFlags);
+
 	const Int logicTimeScaleFps = TheFramePacer->getActualLogicTimeScaleFps(logicTimeQueryFlags);
 
 	if (logicTimeScaleFps <= 0)

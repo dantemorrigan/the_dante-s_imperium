@@ -19,6 +19,77 @@ STOCK_BASE = "Audio AudioEnglish English INI Maps Music Shaders Speech SpeechEng
 STOCK_ZH = "AudioZH AudioEnglishZH EnglishZH INIZH MapsZH MusicZH PatchZH ShadersZH SpeechZH SpeechEnglishZH TerrainZH TexturesZH W3DZH W3DEnglishZH WindowZH".split()
 
 
+# Scenario inputs are bounded and apply only to a newly started local skirmish.
+SCENARIOS = {
+    "minimum": (("ChinaTankBattleMaster", 1),),
+    "armored-mix": (("ChinaTankBattleMaster", 32), ("ChinaTankOverlord", 16),
+                    ("GLATankScorpion", 24), ("ChinaInfantryRedguard", 24)),
+    "airfield-load": (("ChinaPowerPlant", 4), ("ChinaAirfield", 4),
+                      ("ChinaJetMIG", 12), ("AmericaJetRaptor", 12)),
+    "dense-bases": (("ChinaPowerPlant", 16), ("ChinaAirfield", 12),
+                    ("ChinaWarFactory", 20), ("ChinaTankBattleMaster", 48)),
+    "nuke-setup": (("ChinaPowerPlant", 3), ("ChinaNuclearMissileLauncher", 1),
+                   ("ChinaAirfield", 1), ("ChinaJetMIG", 4)),
+    "limit-128": (("ChinaTankBattleMaster", 96), ("ChinaInfantryRedguard", 32)),
+}
+SPAWN_TICK = re.compile(r"\[ImperiumQA\] Applying spawn fixture on simulation tick (\d+)\.")
+SPAWN_ROW = re.compile(r"\[ImperiumQA\] ([A-Za-z0-9_]+) player (\d+): spawned (\d+)/(\d+)\.")
+SPEED_ROW = re.compile(r"\[ImperiumQA\] Offline skirmish speed requested: (\d+)x\.")
+SPAWN_ERROR = re.compile(r"\[ImperiumQA\] (?:Ignored invalid|Unknown or unsupported)")
+RUNTIME_ERROR = re.compile(r"fatal error|segmentation fault|sigsegv|exception type: exc_", re.I)
+
+
+def scenario_requests(args):
+    chosen = getattr(args, "qa_scenario", None)
+    manual = getattr(args, "qa_spawn", None) or []
+    if chosen and manual:
+        raise ValueError("--qa-scenario and --qa-spawn cannot be combined")
+    if chosen:
+        return [[name, str(n)] for name, n in SCENARIOS[chosen]]
+    return manual
+
+
+def inspect_stress(log, scenario, slots, at, speed):
+    expected = dict(SCENARIOS[scenario])
+    seen, ticks, speeds, errors = {}, [], [], []
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            if event := SPAWN_TICK.search(line):
+                ticks.append(int(event[1]))
+            if event := SPEED_ROW.search(line):
+                speeds.append(int(event[1]))
+            if event := SPAWN_ROW.search(line):
+                name, slot, actual, requested = event.groups()
+                key = (name, int(slot))
+                if key in seen:
+                    errors.append("duplicate spawn report: " + name + " slot " + slot)
+                seen[key] = (int(actual), int(requested))
+            if SPAWN_ERROR.search(line) or RUNTIME_ERROR.search(line):
+                errors.append(line.strip()[:250])
+    summary = {}
+    for name, requested in expected.items():
+        by_slot = {slot: row for (item, slot), row in seen.items() if item == name}
+        summary[name] = {"slots": len(by_slot), "expected_slots": slots,
+                         "actual": sum(row[0] for row in by_slot.values()),
+                         "expected": slots * requested, "reported_slots": sorted(by_slot)}
+        if len(by_slot) != slots or any(row != (requested, requested) for row in by_slot.values()):
+            errors.append("missing or incomplete placement: " + name)
+    slot_sets = {tuple(row["reported_slots"]) for row in summary.values()}
+    if len(slot_sets) > 1:
+        errors.append("template reports cover different slots")
+    allowed_ticks = {0, 1} if at == 0 else {at * 30}
+    if len(ticks) != 1 or ticks[0] not in allowed_ticks:
+        errors.append("fixture did not fire exactly once at the expected 30 Hz tick")
+    if speed is not None and speeds != [speed]:
+        errors.append("requested speed not reported exactly once")
+    close = read_result(log)["logged_exit_code"]
+    if close != 0:
+        errors.append("clean shutdown not confirmed")
+    return {"pass": not errors, "scenario": scenario, "checks": "spawn_and_shutdown_only",
+            "ticks": ticks, "reported_speed": speeds, "placements": summary,
+            "logged_exit_code": close, "errors": errors}
+
+
 def read_result(log):
     frames, mismatch, conflicting, game_time = {}, None, False, None
     explicit_error = False
@@ -72,7 +143,7 @@ def stock_assets(source, dest, names, required):
 
 def qa_options(args):
     opts = []
-    requests = getattr(args, "qa_spawn", None) or []
+    requests = scenario_requests(args)
     if len(requests) > 4:
         raise ValueError("use at most four --qa-spawn settings")
     total = 0
@@ -205,6 +276,7 @@ def main():
         if name != "prepare-window":
             p.add_argument("--seconds", type=int, default={"smoke": 15, "window": 900, "replay": 180}[name])
         if name in ("window", "prepare-window"):
+            p.add_argument("--qa-scenario", choices=SCENARIOS, help="named offline fixture")
             p.add_argument("--qa-spawn", action="append", nargs=2, metavar=("TEMPLATE", "COUNT"),
                            help="offline QA build only: spawn this template per occupied slot")
             p.add_argument("--qa-speed", type=int, choices=range(1, 5),
@@ -214,10 +286,20 @@ def main():
     p = sub.add_parser("compare", help="compare two completed headless replay logs")
     p.add_argument("left", type=Path)
     p.add_argument("right", type=Path)
+    p = sub.add_parser("inspect-stress", help="verify actual fixture counts, timing and clean shutdown")
+    p.add_argument("log", type=Path)
+    p.add_argument("--scenario", required=True, choices=SCENARIOS)
+    p.add_argument("--slots", required=True, type=int, choices=range(1, 9))
+    p.add_argument("--at", type=int, default=0, metavar="SECONDS")
+    p.add_argument("--speed", type=int, choices=range(1, 5))
     args = parser.parse_args()
     try:
         if args.mode == "compare":
             result = comparison(read_result(args.left), read_result(args.right))
+        elif args.mode == "inspect-stress":
+            if not 0 <= args.at <= 1800:
+                parser.error("--at must be between 0 and 1800")
+            result = inspect_stress(args.log, args.scenario, args.slots, args.at, args.speed)
         else:
             if args.mode != "prepare-window" and not 1 <= args.seconds <= 7200:
                 parser.error("--seconds must be between 1 and 7200")

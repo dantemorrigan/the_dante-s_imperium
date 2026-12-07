@@ -62,3 +62,49 @@ does not alter LAN or internet matches. Use `--qa-at` to schedule one spawn at
 0–1800 seconds of simulated game time, independently of the speed multiplier.
 The example spawns at the five-minute game mark. This is not a seek/restore
 feature, and it does not modify a match that was started without these flags.
+
+## Crash-regression matrix
+
+Use one `--qa-scenario` in place of manual `--qa-spawn` arguments:
+
+| Preset | Fixture | Separate action check |
+| --- | --- | --- |
+| `minimum` | One tank per slot | Tick 0 and a nonzero tick, spawn and clean shutdown. |
+| `armored-mix` | Light/heavy tanks and infantry | Opposing formations attack while the camera is on combat. Confirm casualties and projectile/impact FX. |
+| `airfield-load` | Power, airfields, MiGs and Raptors | Select, move, attack, return and land. Verify actual orders and aircraft cycling. |
+| `dense-bases` | Power plants, airfields, factories and tanks | Inspect placement, production, destruction and effects with the camera both on and away from combat. |
+| `nuke-setup` | Power, silo, airfield and MiGs | Note active timer, fire once in a local match, watch the impact and continued play. A spawned silo alone does not count. |
+| `limit-128` | 128 objects requested per slot | Compare actual placements to the cap, target 8 occupied slots on Twilight Flame; inspect performance after spawns settle. |
+
+```bash
+python3 scripts/qa/imperium_qa.py inspect-stress engine.log --scenario nuke-setup --slots 2 --at 0 --speed 4
+python3 -B -m unittest discover -s scripts/qa -p 'test_imperium_qa.py'
+```
+
+The inspector requires the expected tick, actual placements per slot and clean
+shutdown. It cannot certify simultaneous combat, damage, particles, frame time,
+or network behavior. For those, inspect the rendered battle and measure frame
+time before and during effects. Avoid reporting the one-time setup spike as
+steady-state simulation, and record visible unit counts/casualties alongside
+performance. Use a reproducible live scenario in addition to headless replays.
+
+The QA fixtures do not overwrite normal replays. The stock Windows and Mac
+playtest builds may predate later offline-only fixture corrections.
+
+## Keep simulation and rendering separate
+
+In native Zero Hour offline Skirmish, game speed controls simulation ticks,
+not the graphics frame cap. The default 30 ticks/s is 1×. Use 1× and the same
+resolution, render cap, camera path and effects settings for all performance
+comparisons. Record real-time render frame duration independently from game
+time. Accelerated runs are useful to reach a gameplay state and expose crashes,
+but must not be used as the real-time performance baseline.
+
+Native Mac spot check: the same 192-unit fixture (144 tanks, 48 infantry across
+two slots) kept a 60 FPS cap at both 1× and 4×. The 4× game clock advanced about
+31 seconds over roughly eight wall-clock seconds after loading. Both sessions
+closed normally. This is a timing/spawn check; it is not evidence that a
+sustained firefight holds 60 FPS. A separate local missile test confirmed the
+cooldown, launch, rendered smoke/fire particles, destruction of a nearby
+fixture structure and continued play; its 4× performance figures are invalid as
+a benchmark. The regular eight-slot replay still passed after the timing change.
