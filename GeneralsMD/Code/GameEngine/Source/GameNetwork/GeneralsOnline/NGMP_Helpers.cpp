@@ -242,6 +242,11 @@ std::string GetWebPortalURL() {
         return portalUrl;
     }
 #endif
+    // The public GeneralsX REST host issues login codes but does not serve the web portal.
+    // Keep explicit overrides and self-hosted installations unchanged.
+    if (IsSSLEnabled() && std::string(NGMP_DEFAULT_HOST) == "online.generalsx.org") {
+        return "https://login.generalsx.org";
+    }
     return GetServerRESTEndpoint();
 }
 

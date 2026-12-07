@@ -51,7 +51,7 @@ static std::string RequestLoginCodeFromServer() {
             if (j.value("success", false)) {
                 std::string code = j.value("login_code", "");
                 if (!code.empty()) {
-                    fprintf(stderr, "[NGMP] Successfully registered LoginCode on server: %s\n", code.c_str());
+                    fprintf(stderr, "[NGMP] Successfully registered LoginCode on server.\n");
                     fflush(stderr);
                     return code;
                 }
@@ -108,8 +108,7 @@ void NGMP_OnlineServicesManager::beginBrowserLogin() {
         m_gamecode = serverCode;
         std::string loginURL = NGMP::GetBrowserLoginURL(m_gamecode);
 
-        fprintf(stderr, "[NGMP] Authentication started in browser: gamecode=%s url=%s\n",
-                m_gamecode.c_str(), NGMP::SanitizeURL(loginURL).c_str());
+        fprintf(stderr, "[NGMP] Authentication started in browser.\n");
         fflush(stderr);
 
         // Open the browser so the user can authenticate
@@ -133,7 +132,7 @@ void NGMP_OnlineServicesManager::beginBrowserLogin() {
     m_pollThread = std::thread([this]() {
         const int64_t pollIntervalMs = 1000;
 
-        fprintf(stderr, "[NGMP] Poll thread started for gamecode=%s\n", m_gamecode.c_str());
+        fprintf(stderr, "[NGMP] Login poll started.\n");
         fflush(stderr);
 
         while (m_pollThreadRunning && m_waitingBrowserLogin) {
