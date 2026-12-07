@@ -47,6 +47,8 @@
 #include "GameClient/GameWindowTransitions.h"
 
 #include "GameNetwork/IPEnumeration.h"
+#include "GameNetwork/DirectIPv4.h"
+#include "GameClient/MessageBox.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
 
@@ -216,17 +218,12 @@ void JoinDirectConnectGame()
 	AsciiString asciientry;
 	asciientry.translate(ipunistring);
 
-	AsciiString ipstring;
-	asciientry.nextToken(&ipstring, "(");
-
-	Int ip1, ip2, ip3, ip4;
-	Int numFields = sscanf(ipstring.str(), "%d.%d.%d.%d", &ip1, &ip2, &ip3, &ip4);
-	(void)numFields; DEBUG_ASSERTCRASH(numFields == 4, ("JoinDirectConnectGame - invalid IP address format: %s", ipstring.str()));
-
-	DEBUG_LOG(("JoinDirectConnectGame - joining at %d.%d.%d.%d", ip1, ip2, ip3, ip4));
-
-	ipaddress = (ip1 << 24) + (ip2 << 16) + (ip3 << 8) + ip4;
-//	ipaddress = htonl(ipaddress);
+    if (!rts::network::parseDirectIPv4(asciientry.str(), ipaddress))
+    {
+        MessageBoxOk(TheGameText->fetch("GUI:Error"),
+            UnicodeString(L"Enter an IPv4 address, for example 192.168.1.20."), nullptr);
+        return;
+    }
 
 	UnicodeString name;
 	name = GadgetTextEntryGetText(editPlayerName);
@@ -303,38 +300,24 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
 //		DEBUG_ASSERTCRASH(TheLAN != nullptr, ("TheLAN is null initializing the direct connect screen."));
 		TheLAN = NEW LANAPI();
 
-		OptionPreferences prefs;
-		UnsignedInt IP = prefs.getOnlineIPAddress();
+        OptionPreferences prefs;
+        UnsignedInt ip = prefs.getOnlineIPAddress();
+        IPEnumeration interfaces;
+        auto* first = interfaces.getAddresses();
+        bool available = false;
+        for (auto* entry = first; entry; entry = entry->getNext()) {
+            if (entry->getIP() == ip) {
+                available = true;
+                break;
+            }
+        }
+        if (!available)
+            ip = first ? first->getIP() : 0;
 
-		IPEnumeration IPs;
-
-//		if (!IP)
-//		{
-			EnumeratedIP *IPlist = IPs.getAddresses();
-			DEBUG_ASSERTCRASH(IPlist, ("No IP addresses found!"));
-			if (!IPlist)
-			{
-				/// @todo: display error and exit lan lobby if no IPs are found
-			}
-
-			Bool foundIP = FALSE;
-			EnumeratedIP *tempIP = IPlist;
-			while ((tempIP != nullptr) && (foundIP == FALSE)) {
-				if (IP == tempIP->getIP()) {
-					foundIP = TRUE;
-				}
-				tempIP = tempIP->getNext();
-			}
-
-			if (foundIP == FALSE) {
-				// The IP that we had no longer exists, we need to pick a new one.
-				IP = IPlist->getIP();
-			}
-
-//			IP = IPlist->getIP();
-//		}
-		TheLAN->init();
-		TheLAN->SetLocalIP(IP);
+        TheLAN->init();
+        const bool bound = TheLAN->SetDirectLocalIP(ip);
+        buttonHost->winEnable(bound);
+        buttonJoin->winEnable(bound);
 	}
 
 	UnsignedInt ip = TheLAN->GetLocalIP();

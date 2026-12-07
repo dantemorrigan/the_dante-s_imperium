@@ -196,10 +196,18 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
 		(void)queued;
 		/* 		fprintf(stderr, "[LAN86] send direct type=%u dst=%d.%d.%d.%d:%d queued=%d\n",
 			msg->messageType, PRINTF_IP_AS_4_INTS(ip), lobbyPort, queued); */
+        // A Direct Connect reply only goes to the intended peer. Keep the
+        // classic LAN send-and-discover behaviour in the regular LAN lobby.
+        if (m_directLobbyOnly || (m_currentGame && m_currentGame->getIsDirectConnect()))
+            return;
 	}
+    // A Direct Connect lobby does not use (or need) LAN discovery.
+    if (m_directLobbyOnly && m_currentGame == nullptr)
+        return;
+
 	// GeneralsX @bugfix GitHubCopilot 12/04/2026 Prefer directed fan-out for in-game state/control packets to avoid cross-platform broadcast loss.
 	const Bool shouldUseDirectedFanout = (m_currentGame != nullptr)
-		&& ((m_currentGame->getIsDirectConnect())
+		&& (m_directLobbyOnly || (m_currentGame->getIsDirectConnect())
 			|| (!m_inLobby && msg != nullptr && (
 				msg->messageType == LANMessage::MSG_GAME_OPTIONS
 				|| msg->messageType == LANMessage::MSG_GAME_START
@@ -230,7 +238,7 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
 			}
 		}
 
-		if (!sentAny)
+		if (!sentAny && !m_directLobbyOnly)
 		{
 			Bool queued = m_transport->queueSend(m_broadcastAddr, lobbyPort, (unsigned char *)msg, sizeof(LANMessage) /*, 0, 0 */);
 			(void)queued;
@@ -1413,7 +1421,20 @@ void LANAPI::addPlayer( LANPlayer *player )
 
 Bool LANAPI::SetLocalIP( UnsignedInt localIP )
 {
-	Bool retval = TRUE;
+    return bindLobbyAddress(localIP, FALSE);
+}
+
+Bool LANAPI::SetDirectLocalIP(UnsignedInt localIP)
+{
+    if (!localIP)
+        return FALSE;
+    return bindLobbyAddress(localIP, TRUE);
+}
+
+Bool LANAPI::bindLobbyAddress(UnsignedInt localIP, Bool directOnly)
+{
+    Bool retval = TRUE;
+    m_directLobbyOnly = directOnly;
 	m_localIP = localIP;
 	// GeneralsX @build GitHubCopilot 11/04/2026 Trace LAN socket rebind lifecycle for issue #86 diagnostics.
 	/* 	fprintf(stderr, "[LAN86] SetLocalIP rebind from %d.%d.%d.%d to %d.%d.%d.%d:%d\n",
@@ -1424,10 +1445,11 @@ Bool LANAPI::SetLocalIP( UnsignedInt localIP )
 #ifdef _WIN32
 	retval = m_transport->init(m_localIP, lobbyPort);
 #else
-	// GeneralsX @feature Mr. Meesseeks 11/07/2026 Bind to INADDR_ANY on POSIX to reliably receive broadcasts across interfaces.
-	retval = m_transport->init(INADDR_ANY, lobbyPort);
+    // LAN discovery keeps receiving broadcasts across interfaces. The
+    // direct page binds the source address selected under Online IP instead.
+    retval = m_transport->init(directOnly ? m_localIP : INADDR_ANY, lobbyPort);
 #endif
-	m_transport->allowBroadcasts(true);
+    m_transport->allowBroadcasts(!directOnly);
 	/* 	fprintf(stderr, "[LAN86] SetLocalIP result init=%d allowBroadcasts=%d local=%d.%d.%d.%d:%d\n",
 		retval, broadcastsEnabled, PRINTF_IP_AS_4_INTS(m_localIP), lobbyPort);
 	fflush(stderr); */
