@@ -31,6 +31,9 @@
 #include <stdexcept>
 #include <cstdio>
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include "GameClient/GameClient.h"
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
@@ -240,6 +243,9 @@ void GameClient::init()
 
 	setFrameRate(MSEC_PER_LOGICFRAME_REAL);		// from GameCommon.h... tell W3D what our expected framerate is
 
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: DrawGroupInfo");
+#endif
 	INI ini;
 	// Load the DrawGroupInfo here, before the Display Manager is loaded.
 	ini.loadFileDirectory("Data\\INI\\DrawGroupInfo", INI_LOAD_OVERWRITE, nullptr);
@@ -253,6 +259,9 @@ void GameClient::init()
 	}
 
 	// create the display string factory
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: display strings");
+#endif
 	TheDisplayStringManager = TheGlobalData->m_headless ? NEW DisplayStringManagerDummy : createDisplayStringManager();
 	if( TheDisplayStringManager )	{
 		TheDisplayStringManager->init();
@@ -262,16 +271,25 @@ void GameClient::init()
 	if (!TheGlobalData->m_headless)
 	{
 		// create the keyboard
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: keyboard");
+#endif
 		TheKeyboard = createKeyboard();
 		TheKeyboard->init();
 		TheKeyboard->setName("TheKeyboard");
 	}
 
 	// allocate and load image collection for the GUI and just load the 256x256 ones for now
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: GUI images");
+#endif
 	TheMappedImageCollection = MSGNEW("GameClientSubsystem") ImageCollection;
 	TheMappedImageCollection->load( 512 );
 
 	// now that we have all the images loaded ... load any animation definitions from those images
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: 2D animations");
+#endif
 	TheAnim2DCollection = MSGNEW("GameClientSubsystem") Anim2DCollection;
 	TheAnim2DCollection->init();
  	TheAnim2DCollection->setName("TheAnim2DCollection");
@@ -309,17 +327,26 @@ void GameClient::init()
 	}
 
 	// create the font library
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: fonts");
+#endif
 	TheFontLibrary = TheGlobalData->m_headless ? NEW FontLibraryDummy : createFontLibrary();
 	if( TheFontLibrary )
 		TheFontLibrary->init();
 
 	// create the mouse
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: mouse");
+#endif
 	TheMouse = TheGlobalData->m_headless ? NEW MouseDummy : createMouse();
 	TheMouse->parseIni();
 	TheMouse->initCursorResources();
  	TheMouse->setName("TheMouse");
 
 	// instantiate the display
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: renderer");
+#endif
 	TheDisplay = createGameDisplay();
 	if( TheDisplay ) {
 		try {
@@ -334,12 +361,18 @@ void GameClient::init()
  		TheDisplay->setName("TheDisplay");
 	}
 
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: GUI headers");
+#endif
 	TheHeaderTemplateManager = MSGNEW("GameClientSubsystem") HeaderTemplateManager;
 	if(TheHeaderTemplateManager){
 		TheHeaderTemplateManager->init();
 	}
 
 	// create the window manager
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: window manager");
+#endif
 	TheWindowManager = TheGlobalData->m_headless ? NEW GameWindowManagerDummy : createWindowManager();
 	if( TheWindowManager )
 	{
@@ -351,6 +384,9 @@ void GameClient::init()
 	}
 
 	// create the IME manager
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "GameClient: IME");
+#endif
 	TheIMEManager = CreateIMEManagerInterface();
 	if ( TheIMEManager )
 	{

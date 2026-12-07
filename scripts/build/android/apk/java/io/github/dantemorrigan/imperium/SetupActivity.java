@@ -26,6 +26,7 @@ public final class SetupActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        logRendererDiagnostics();
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         int px = (int) (24 * getResources().getDisplayMetrics().density);
@@ -45,6 +46,25 @@ public final class SetupActivity extends Activity {
         });
         setContentView(panel);
         refresh("Choose your own original game folders. No EA game data are included.");
+    }
+
+    // Print only recent renderer warnings, for a failed LAN QA launch.
+    private void logRendererDiagnostics() {
+        File[] logs = getCacheDir().listFiles((dir, name) ->
+                name.endsWith("_d3d8.log") || name.endsWith("_d3d9.log"));
+        if (logs == null) return;
+        for (File file : logs) {
+            if (!file.isFile() || file.length() > 131072L) continue;
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(file))) {
+                int emitted = 0;
+                for (String line; emitted < 32 && (line = reader.readLine()) != null;) {
+                    if (line.startsWith("err:") || line.startsWith("warn:")) {
+                        android.util.Log.w("ImperiumRenderer", line);
+                        emitted++;
+                    }
+                }
+            } catch (IOException ignored) { }
+        }
     }
 
     private Button button(LinearLayout panel, String label, Runnable click) {

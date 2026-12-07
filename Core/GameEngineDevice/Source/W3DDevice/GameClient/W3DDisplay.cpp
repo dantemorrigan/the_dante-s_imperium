@@ -748,15 +748,17 @@ static void refreshFilteredResolutions()
 		return;
 
 	s_filteredResolutions.clear();
-	const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
-	const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
+	if (WW3D::Get_Render_Device_Count() > 0) {
+		const RenderDeviceDescClass &devDesc = WW3D::Get_Render_Device_Desc(0);
+		const DynamicVectorClass<ResolutionDescClass> &resolutions = devDesc.Enumerate_Resolutions();
 
-	for (int i = 0; i < resolutions.Count(); i++) {
-		const auto& mode = resolutions[i];
-		if (!isResolutionSupported(mode)) continue;
-		if (nativeW > 0 && mode.Width > nativeW) continue;
-		if (nativeH > 0 && mode.Height > nativeH) continue;
-		addFilteredResolution(mode.Width, mode.Height, mode.BitDepth);
+		for (int i = 0; i < resolutions.Count(); i++) {
+			const auto& mode = resolutions[i];
+			if (!isResolutionSupported(mode)) continue;
+			if (nativeW > 0 && mode.Width > nativeW) continue;
+			if (nativeH > 0 && mode.Height > nativeH) continue;
+			addFilteredResolution(mode.Width, mode.Height, mode.BitDepth);
+		}
 	}
 
 #if defined(SAGE_USE_SDL3) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
@@ -1114,6 +1116,13 @@ void W3DDisplay::init()
 			fprintf(stderr, "ERROR: WW3D::Init() failed with %s - DirectX8/DXVK initialization error\n", error_name);
 			throw ERROR_INVALID_D3D;	//failed to initialize.  User probably doesn't have DX 8.1
 		}
+
+#if defined(__ANDROID__)
+        if (WW3D::Get_Render_Device_Count() == 0) {
+            RELEASE_CRASH(("No Vulkan render adapters available on Android."));
+            return;
+        }
+#endif
 
 		// GeneralsX @bugfix felipebraz 16/02/2026 Show window after DirectX8/DXVK initialized
 		#ifdef SAGE_USE_SDL3

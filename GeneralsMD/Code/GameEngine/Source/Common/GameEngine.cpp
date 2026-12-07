@@ -41,6 +41,10 @@
 #include "Common/GameEngine.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#include <exception>
+#endif
 #include "Common/MessageStream.h"
 #include "Common/ThingFactory.h"
 #include "Common/file.h"
@@ -436,6 +440,9 @@ void GameEngine::init()
 		xferCRC.open("lightCRC");
 
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheLocalFileSystem");
+#endif
 		initSubsystem(TheLocalFileSystem, "TheLocalFileSystem", createLocalFileSystem(), nullptr);
 
 
@@ -446,6 +453,9 @@ void GameEngine::init()
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheArchiveFileSystem");
+#endif
 		initSubsystem(TheArchiveFileSystem, "TheArchiveFileSystem", createArchiveFileSystem(), nullptr); // this MUST come after TheLocalFileSystem creation
 
     	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -460,7 +470,10 @@ void GameEngine::init()
 		TheArchiveFileSystem->loadMods();
 
 		DEBUG_ASSERTCRASH(TheWritableGlobalData,("TheWritableGlobalData expected to be created"));
-	initSubsystem(TheWritableGlobalData, "TheWritableGlobalData", TheWritableGlobalData, &xferCRC, "Data\\INI\\Default\\GameData", "Data\\INI\\GameData");
+	#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheWritableGlobalData");
+#endif
+		initSubsystem(TheWritableGlobalData, "TheWritableGlobalData", TheWritableGlobalData, &xferCRC, "Data\\INI\\Default\\GameData", "Data\\INI\\GameData");
 	TheWritableGlobalData->parseCustomDefinition();
 
 	// GeneralsX @feature felipebraz 08/06/2026 Auto-create SagePatch.ini in user data dir with defaults.
@@ -591,8 +604,14 @@ void GameEngine::init()
 
 
 #ifdef DEBUG_CRC
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheDeepCRCSanityCheck");
+#endif
 		initSubsystem(TheDeepCRCSanityCheck, "TheDeepCRCSanityCheck", MSGNEW("GameEngineSubystem") DeepCRCSanityCheck, nullptr);
 #endif // DEBUG_CRC
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheGameText");
+#endif
 		initSubsystem(TheGameText, "TheGameText", CreateGameTextInterface(), nullptr);
 		updateWindowTitle();
 
@@ -608,10 +627,25 @@ void GameEngine::init()
 			TheNameKeyGenerator->verifyNameKeyID(1);
 #endif
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheScienceStore");
+#endif
 		initSubsystem(TheScienceStore,"TheScienceStore", MSGNEW("GameEngineSubsystem") ScienceStore(), &xferCRC, "Data\\INI\\Default\\Science", "Data\\INI\\Science");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheMultiplayerSettings");
+#endif
 		initSubsystem(TheMultiplayerSettings,"TheMultiplayerSettings", MSGNEW("GameEngineSubsystem") MultiplayerSettings(), &xferCRC, "Data\\INI\\Default\\Multiplayer", "Data\\INI\\Multiplayer");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheTerrainTypes");
+#endif
 		initSubsystem(TheTerrainTypes,"TheTerrainTypes", MSGNEW("GameEngineSubsystem") TerrainTypeCollection(), &xferCRC, "Data\\INI\\Default\\Terrain", "Data\\INI\\Terrain");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheTerrainRoads");
+#endif
 		initSubsystem(TheTerrainRoads,"TheTerrainRoads", MSGNEW("GameEngineSubsystem") TerrainRoadCollection(), &xferCRC, "Data\\INI\\Default\\Roads", "Data\\INI\\Roads");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheGlobalLanguageData");
+#endif
 		initSubsystem(TheGlobalLanguageData,"TheGlobalLanguageData",MSGNEW("GameEngineSubsystem") GlobalLanguage, nullptr); // must be before the game text
 		TheGlobalLanguageData->parseCustomDefinition();
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -619,6 +653,9 @@ void GameEngine::init()
 	DEBUG_LOG(("----------------------------------------------------------------------------After TheGlobalLanguageData = %f seconds", ((double)(endTime64-startTime64)/(double)(freq64))));////////////////////////////////////////////////////////////////////////////
   startTime64 = endTime64;//Reset the clock ////////////////////////////////////////////////////////
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheAudio");
+#endif
 		initSubsystem(TheAudio,"TheAudio", createAudioManager(TheGlobalData->m_headless), nullptr);
 		// GeneralsX @bugfix fbraz3 28/11/2026 Do not abort headless replay simulation when music files are absent.
 		if (!TheGlobalData->m_headless && !TheAudio->isMusicAlreadyLoaded())
@@ -635,13 +672,37 @@ void GameEngine::init()
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheFunctionLexicon");
+#endif
 		initSubsystem(TheFunctionLexicon,"TheFunctionLexicon", createFunctionLexicon(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheModuleFactory");
+#endif
 		initSubsystem(TheModuleFactory,"TheModuleFactory", createModuleFactory(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheMessageStream");
+#endif
 		initSubsystem(TheMessageStream,"TheMessageStream", createMessageStream(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheSidesList");
+#endif
 		initSubsystem(TheSidesList,"TheSidesList", MSGNEW("GameEngineSubsystem") SidesList(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheCaveSystem");
+#endif
 		initSubsystem(TheCaveSystem,"TheCaveSystem", MSGNEW("GameEngineSubsystem") CaveSystem(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheRankInfoStore");
+#endif
 		initSubsystem(TheRankInfoStore,"TheRankInfoStore", MSGNEW("GameEngineSubsystem") RankInfoStore(), &xferCRC, nullptr, "Data\\INI\\Rank");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting ThePlayerTemplateStore");
+#endif
 		initSubsystem(ThePlayerTemplateStore,"ThePlayerTemplateStore", MSGNEW("GameEngineSubsystem") PlayerTemplateStore(), &xferCRC, "Data\\INI\\Default\\PlayerTemplate", "Data\\INI\\PlayerTemplate");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheParticleSystemManager");
+#endif
 		initSubsystem(TheParticleSystemManager,"TheParticleSystemManager", createParticleSystemManager(TheGlobalData->m_headless), nullptr);
 
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -651,6 +712,9 @@ void GameEngine::init()
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheFXListStore");
+#endif
 		initSubsystem(TheFXListStore,"TheFXListStore", MSGNEW("GameEngineSubsystem") FXListStore(), &xferCRC, "Data\\INI\\Default\\FXList", "Data\\INI\\FXList");
 		// GeneralsX @feature fbraz3 08/10/2026 Load dynamic light pulses for explosions & superweapons without altering multiplayer CRC
 		if (TheFileSystem && TheFileSystem->doesFileExist("Data\\INI\\FXListGeneralsX.ini"))
@@ -671,12 +735,33 @@ void GameEngine::init()
 				fflush(stderr);
 			}
 		}
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheWeaponStore");
+#endif
 		initSubsystem(TheWeaponStore,"TheWeaponStore", MSGNEW("GameEngineSubsystem") WeaponStore(), &xferCRC, nullptr, "Data\\INI\\Weapon");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheObjectCreationListStore");
+#endif
 		initSubsystem(TheObjectCreationListStore,"TheObjectCreationListStore", MSGNEW("GameEngineSubsystem") ObjectCreationListStore(), &xferCRC, "Data\\INI\\Default\\ObjectCreationList", "Data\\INI\\ObjectCreationList");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheLocomotorStore");
+#endif
 		initSubsystem(TheLocomotorStore,"TheLocomotorStore", MSGNEW("GameEngineSubsystem") LocomotorStore(), &xferCRC, nullptr, "Data\\INI\\Locomotor");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheSpecialPowerStore");
+#endif
 		initSubsystem(TheSpecialPowerStore,"TheSpecialPowerStore", MSGNEW("GameEngineSubsystem") SpecialPowerStore(), &xferCRC, "Data\\INI\\Default\\SpecialPower", "Data\\INI\\SpecialPower");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheDamageFXStore");
+#endif
 		initSubsystem(TheDamageFXStore,"TheDamageFXStore", MSGNEW("GameEngineSubsystem") DamageFXStore(), &xferCRC, nullptr, "Data\\INI\\DamageFX");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheArmorStore");
+#endif
 		initSubsystem(TheArmorStore,"TheArmorStore", MSGNEW("GameEngineSubsystem") ArmorStore(), &xferCRC, nullptr, "Data\\INI\\Armor");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheBuildAssistant");
+#endif
 		initSubsystem(TheBuildAssistant,"TheBuildAssistant", MSGNEW("GameEngineSubsystem") BuildAssistant, nullptr);
 
 
@@ -688,6 +773,9 @@ void GameEngine::init()
 
 
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheThingFactory");
+#endif
 		initSubsystem(TheThingFactory,"TheThingFactory", createThingFactory(), &xferCRC, "Data\\INI\\Default\\Object", "Data\\INI\\Object");
 
 	#ifdef DUMP_PERF_STATS///////////////////////////////////////////////////////////////////////////
@@ -702,7 +790,13 @@ void GameEngine::init()
 			TheNameKeyGenerator->verifyNameKeyID(2265);
 #endif
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheUpgradeCenter");
+#endif
 		initSubsystem(TheUpgradeCenter,"TheUpgradeCenter", MSGNEW("GameEngineSubsystem") UpgradeCenter, &xferCRC, "Data\\INI\\Default\\Upgrade", "Data\\INI\\Upgrade");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheGameClient");
+#endif
 		initSubsystem(TheGameClient,"TheGameClient", createGameClient(), nullptr);
 
 #ifdef SAGE_USE_NGMP
@@ -720,13 +814,37 @@ void GameEngine::init()
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheAI");
+#endif
 		initSubsystem(TheAI,"TheAI", MSGNEW("GameEngineSubsystem") AI(), &xferCRC,  "Data\\INI\\Default\\AIData", "Data\\INI\\AIData");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheGameLogic");
+#endif
 		initSubsystem(TheGameLogic,"TheGameLogic", createGameLogic(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheTeamFactory");
+#endif
 		initSubsystem(TheTeamFactory,"TheTeamFactory", MSGNEW("GameEngineSubsystem") TeamFactory(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheCrateSystem");
+#endif
 		initSubsystem(TheCrateSystem,"TheCrateSystem", MSGNEW("GameEngineSubsystem") CrateSystem(), &xferCRC, "Data\\INI\\Default\\Crate", "Data\\INI\\Crate");
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting ThePlayerList");
+#endif
 		initSubsystem(ThePlayerList,"ThePlayerList", MSGNEW("GameEngineSubsystem") PlayerList(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheRecorder");
+#endif
 		initSubsystem(TheRecorder,"TheRecorder", createRecorder(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheRadar");
+#endif
 		initSubsystem(TheRadar,"TheRadar", createRadar(TheGlobalData->m_headless), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheVictoryConditions");
+#endif
 		initSubsystem(TheVictoryConditions,"TheVictoryConditions", createVictoryConditions(), nullptr);
 
 
@@ -740,6 +858,9 @@ void GameEngine::init()
 
 		AsciiString fname;
 		fname.format("Data\\%s\\CommandMap", GetRegistryLanguage().str());
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheMetaMap");
+#endif
 		initSubsystem(TheMetaMap,"TheMetaMap", MSGNEW("GameEngineSubsystem") MetaMap(), nullptr, fname.str(), "Data\\INI\\CommandMap");
 
 #if defined(RTS_DEBUG)
@@ -754,12 +875,24 @@ void GameEngine::init()
 		TheMetaMap->verifyMetaMap();
 
 
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheActionManager");
+#endif
 		initSubsystem(TheActionManager,"TheActionManager", MSGNEW("GameEngineSubsystem") ActionManager(), nullptr);
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheGameStateMap");
+#endif
 		initSubsystem(TheGameStateMap,"TheGameStateMap", MSGNEW("GameEngineSubsystem") GameStateMap, nullptr );
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheGameState");
+#endif
 		initSubsystem(TheGameState,"TheGameState", MSGNEW("GameEngineSubsystem") GameState, nullptr );
 
 #if defined(SAGE_USE_GAMESPY)
 		// Create the interface for sending game results
+		#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_INFO, "ImperiumEngine", "Starting TheGameResultsQueue");
+#endif
 		initSubsystem(TheGameResultsQueue,"TheGameResultsQueue", GameResultsInterface::createNewGameResultsInterface(), nullptr);
 #endif
 
@@ -884,6 +1017,12 @@ void GameEngine::init()
 			RELEASE_CRASH(("Uncaught Exception during initialization."));
 
 	}
+	#if defined(__ANDROID__)
+	catch (const std::exception& e)
+	{
+		RELEASE_CRASH((e.what()));
+	}
+#endif
 	catch (...)
 	{
 		RELEASE_CRASH(("Uncaught Exception during initialization."));

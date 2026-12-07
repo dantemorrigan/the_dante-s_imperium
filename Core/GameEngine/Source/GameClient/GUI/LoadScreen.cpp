@@ -48,6 +48,7 @@
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/AndroidMatchTrace.h"
 
 //-----------------------------------------------------------------------------
 // USER INCLUDES //////////////////////////////////////////////////////////////
@@ -1284,11 +1285,20 @@ MultiPlayerLoadScreen::~MultiPlayerLoadScreen()
 void MultiPlayerLoadScreen::init( GameInfo *game )
 {
 	// create the layout of the load screen
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: create window");
+#endif
 	m_loadScreen = TheWindowManager->winCreateFromScript( "Menus/MultiplayerLoadScreen.wnd" );
 	DEBUG_ASSERTCRASH(m_loadScreen, ("Can't initialize the Multiplayer loadscreen"));
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: window created");
+#endif
 	m_loadScreen->winHide(FALSE);
 	m_loadScreen->winBringToTop();
 	m_mapPreview = TheWindowManager->winGetWindowFromId( m_loadScreen,TheNameKeyGenerator->nameToKey( "MultiplayerLoadScreen.wnd:WinMapPreview"));
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: find local slot");
+#endif
 	GameSlot *lSlot = game->getSlot(game->getLocalSlotNum());
 	const PlayerTemplate* pt;
 	// GeneralsX @bugfix fbraz3 30/08/2026 Guard against null lSlot when getLocalSlotNum() returns -1
@@ -1304,6 +1314,9 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 #else
 	// add portrait, features, and name for the local player's general
 	// GeneralsX @bugfix felipebraz 06/10/2026 Guard TheChallengeGenerals null-dereference
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: resolve portrait");
+#endif
 	const GeneralPersona *localGeneral = TheChallengeGenerals ? TheChallengeGenerals->getGeneralByTemplateName( pt->getName() ) : nullptr;
 	const Image *portrait = nullptr;
 	UnicodeString localName;
@@ -1339,6 +1352,12 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 	GadgetStaticTextSetText( m_nameLocalGeneral, localName );
 #endif
 
+#if defined(__ANDROID__)
+    // This synchronous music hand-off can block on Android while the normal
+    // audio/render update loop is suspended for loading. Skip only the
+    // optional loading theme; the usual audio update resumes in the match.
+    traceAndroidMatch("Load screen: skip synchronous loading music");
+#else
 	AsciiString musicName = pt->getLoadScreenMusic();
 	if ( ! musicName.isEmpty() )
 	{
@@ -1350,10 +1369,14 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 		TheAudio->update();//Since GameEngine::update() is suspended until after I am gone...
 
 	}
+#endif
 
 	//DEBUG_ASSERTCRASH(TheNetwork, ("Where the Heck is the Network!!!!"));
 	//DEBUG_LOG(("NumPlayers %d", TheNetwork->getNumPlayers()));
 
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: set up slots");
+#endif
 	GameWindow *teamWin[MAX_SLOTS];
 	Int i = 0;
 	for (; i < MAX_SLOTS; ++i)
@@ -1443,8 +1466,17 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 
 	if(m_mapPreview)
 	{
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: locate map preview");
+#endif
 		const MapMetaData *mmd = TheMapCache->findMap(game->getMap());
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: build map preview");
+#endif
 		Image *image = getMapPreviewImage(game->getMap());
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: map preview ready");
+#endif
 		m_mapPreview->winSetUserData((void *)mmd);
 
 		positionStartSpots( game, m_buttonMapStartPosition, m_mapPreview);
@@ -1462,6 +1494,9 @@ void MultiPlayerLoadScreen::init( GameInfo *game )
 	}
 
 
+#if defined(__ANDROID__)
+    traceAndroidMatch("Load screen: initialize timeout");
+#endif
 	TheGameLogic->initTimeOutValues();
 }
 

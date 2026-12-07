@@ -3251,7 +3251,7 @@ void MemoryPoolFactory::debugMemoryReport(Int flags, Int startCheckpoint, Int en
 // GLOBAL FUNCTIONS
 //-----------------------------------------------------------------------------
 
-#ifdef DEBUG_CRASHING
+#if defined(DEBUG_CRASHING) && !defined(__ANDROID__)
 static int theLinkTester = 0;
 void verifyLinkTester()
 {
@@ -3309,6 +3309,26 @@ void STLSpecialAlloc::deallocate(void* __p, size_t)
 	TheDynamicMemoryAllocator->freeBytes(__p);
 }
 
+// Android loads libc++ as an earlier DSO. A string buffer allocated by
+// this library's replacement new can be freed by libc++'s operator delete
+// during reallocation. Keep explicit engine pools, but use one process-wide
+// C++ allocator at the shared-library boundary.
+#if defined(__ANDROID__)
+// Legacy engine NEW/MSGNEW call sites expect the old pool's zero-filled
+// storage. Allocate with libc++ so their ordinary deletes stay compatible.
+void *operator new(size_t size, const char*, int)
+{
+    void* memory = ::operator new(size);
+    return memset(memory, 0, size);
+}
+void *operator new[](size_t size, const char*, int)
+{
+    void* memory = ::operator new[](size);
+    return memset(memory, 0, size);
+}
+void operator delete(void* p, const char*, int) { ::operator delete(p); }
+void operator delete[](void* p, const char*, int) { ::operator delete[](p); }
+#else
 //-----------------------------------------------------------------------------
 /**
 	overload for global operator new; send requests to TheDynamicMemoryAllocator.
@@ -3482,6 +3502,7 @@ void operator delete[](void *p, size_t, std::align_val_t) noexcept
 	::free(p);
 }
 #endif // !_WIN32
+#endif // !__ANDROID__
 
 //-----------------------------------------------------------------------------
 #ifdef MEMORYPOOL_OVERRIDE_MALLOC

@@ -11,7 +11,7 @@ endif()
 # GeneralsX @build fbraz3 19/08/2026 Standardize executable name across all platforms
 if(ANDROID)
     set_target_properties(z_generals PROPERTIES OUTPUT_NAME main)
-    target_link_libraries(z_generals PRIVATE imperium_android_dxvk_d3d8 imperium_android_dxvk_d3d9)
+    target_link_libraries(z_generals PRIVATE imperium_android_dxvk_d3d8 imperium_android_dxvk_d3d9 log)
 else()
     set_target_properties(z_generals PROPERTIES OUTPUT_NAME GeneralsXZH)
 endif()

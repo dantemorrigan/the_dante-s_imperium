@@ -34,6 +34,9 @@
 #include "WWMath/wwmath.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 
 #include "Common/DamageFX.h"
 #include "Common/file.h"
@@ -239,6 +242,9 @@ UnsignedInt INI::loadFileDirectory( AsciiString fileDirName, INILoadType loadTyp
 	const Bool expectFileFound = (loadFlags & LoadFlags_ExpectFileFound) != 0;
 	if (expectFileFound && filesRead == 0)
 	{
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_ERROR, "ImperiumEngine", "INI could not load %s", fileDirName.str());
+#endif
 		fprintf(stderr, "[INI] ERROR: No files read from directory '%s'\n", fileDirName.str());
 		fflush(stderr);
 		throw INI_CANT_OPEN_FILE;
@@ -329,6 +335,9 @@ void INI::prepFile( AsciiString filename, INILoadType loadType )
 	if( file == nullptr )
 	{
 
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_ERROR, "ImperiumEngine", "INI could not load %s", filename.str());
+#endif
 		DEBUG_CRASH(( "INI::load, cannot open file '%s'", filename.str() ));
 		throw INI_CANT_OPEN_FILE;
 

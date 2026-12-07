@@ -1,0 +1,22 @@
+# Local Android LAN prototype
+
+The Android ARM64 SDL3/DXVK runtime needs Android NDK r30. The current DXVK
+test build is based on revision `f66da559fd48cd55ddfebca38ed0f708c0f76a24` of
+the GeneralsX-compatible DXVK fork. Apply `dxvk-android-arm64.patch` to that
+revision before building the native D3D8/D3D9 libraries. Android SDL3 uses an
+unversioned SONAME and an activity surface; unpatched Linux libraries will not work.
+
+Build the native runtime with `VK_USE_PLATFORM_ANDROID_KHR`,
+`VK_ENABLE_BETA_EXTENSIONS`, SDK API 29+, and 16 KiB ELF segment alignment.
+Use `configure-arm64.sh` and `build-apk-local.sh` for the engine and packaging.
+Import the original archives on-device; no EA game data belongs in the APK.
+
+## Regression checks before a playable handoff
+
+- An update keeps both imported archives and launches the main menu.
+- Skirmish displays the map, accepts a unit command, and can exit. Reopen
+  a map to exercise cleanup and subsequent initialization.
+- Mac and Android discover each other on Wi-Fi. Play a complete LAN match
+  at normal speed to both result screens, with no crash or desync.
+- Tested SwiftShader, GFXStream/MoltenVK and Lavapipe emulator modes do not
+  expose `VK_EXT_robustness2` to the guest. The tested physical Adreno does.

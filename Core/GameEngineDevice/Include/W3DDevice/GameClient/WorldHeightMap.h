@@ -129,17 +129,17 @@ public:
 protected:
 	Int m_width;				///< Height map width.
 	Int m_height;				///< Height map height (y size of array).
-	Int m_borderSize;		///< Non-playable border area.
+	Int m_borderSize = 0;		///< Non-playable border area.
 	VecICoord2D m_boundaries;	///< the in-game boundaries
 	Int m_dataSize;			///< size of m_data.
 	UnsignedByte *m_data;	///< array of z(height) values in the height map.
 
   UnsignedByte *m_seismicUpdateFlag;  ///< array of bits to prevent ovelapping physics-update regions from doubling effects on shared cells
-  UnsignedInt   m_seismicUpdateWidth; ///< width of the array holding SeismicUpdateFlags
+  UnsignedInt   m_seismicUpdateWidth = 0; ///< width of the array holding SeismicUpdateFlags
   Real         *m_seismicZVelocities; ///< how fast is the dirt rising/falling at this location
 
   UnsignedByte *m_cellFlipState;	///< array of bits to indicate the flip state of each cell.
-	Int m_flipStateWidth;			///< with of the array holding cellFlipState
+	Int m_flipStateWidth = 0;			///< with of the array holding cellFlipState
 	UnsignedByte *m_cellCliffState;	///< array of bits to indicate the cliff state of each cell.
 
 
@@ -151,7 +151,7 @@ protected:
 
 
 	Int m_numBitmapTiles;	// Number of tiles initialized from bitmaps in m_SourceTiles.
-	Int m_numEdgeTiles;	// Number of tiles initialized from bitmaps in m_SourceTiles.
+	Int m_numEdgeTiles = 0;	// Number of tiles initialized from bitmaps in m_SourceTiles.
 	Int m_numBlendedTiles;	// Number of blended tiles created from bitmap tiles.
 
 	TileData			*m_sourceTiles[NUM_SOURCE_TILES];	///< Tiles for m_textureClasses
@@ -171,7 +171,7 @@ protected:
 
 	// Edge Texture classes.  There is one texture class for each bitmap read in.
 	// An edge class will normally have 4 tiles.
-	int m_numEdgeTextureClasses;
+	int m_numEdgeTextureClasses = 0;
 	TXTextureClass m_edgeTextureClasses[NUM_TEXTURE_CLASSES];
 
 	/** The actual texture used to render the 3d mesh.  Note that it is
@@ -186,8 +186,8 @@ protected:
 	Int	m_alphaTexHeight; /// Height of m_alphaTerrainTex allocated.
 
 	/** The texture that contains custom blend edge tiles. */
-	AlphaEdgeTextureClass *m_alphaEdgeTex;
-	Int	m_alphaEdgeHeight; /// Height of m_alphaEdgeTex allocated.
+	AlphaEdgeTextureClass *m_alphaEdgeTex = nullptr;
+	Int	m_alphaEdgeHeight = 0; /// Height of m_alphaEdgeTex allocated.
 
 	/// Drawing info - re the part of the map that is being drawn.
 	Int m_drawOriginX;

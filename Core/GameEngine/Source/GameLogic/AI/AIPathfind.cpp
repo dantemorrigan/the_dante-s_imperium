@@ -148,7 +148,7 @@ void Pathfinder::forceCleanCells()
 
 //----------------------- Pathfinder ---------------------------------------
 
-Pathfinder::Pathfinder() :m_map(nullptr)
+Pathfinder::Pathfinder() : m_blockOfMapCells(nullptr), m_map(nullptr)
 {
 	debugPath = nullptr;
 	PathfindCellInfo::allocateCellInfos();

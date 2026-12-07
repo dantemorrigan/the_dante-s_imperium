@@ -884,7 +884,7 @@ extern void userMemoryAdjustPoolSize(const char *poolName, Int& initialAllocatio
 
 #endif
 
-#ifdef MEMORYPOOL_DEBUG_CUSTOM_NEW
+#if defined(MEMORYPOOL_DEBUG_CUSTOM_NEW) || defined(__ANDROID__)
 	#define MSGNEW(MSG)		new(MSG, 0)
 	#define NEW						new(__FILE__, __LINE__)
 #else

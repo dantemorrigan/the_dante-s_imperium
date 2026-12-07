@@ -28,6 +28,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/AndroidMatchTrace.h"
 #if defined(__EMSCRIPTEN__)
 // GeneralsX @refactor Meeseeks 17/11/2026 Delegate Emscripten browser hooks to Core/GameEngineDevice/WebGPUDevice/WebGPUBrowserBridge.cpp.
 extern "C" {
@@ -1163,6 +1164,17 @@ static void populateRandomStartPosition( GameInfo *game )
 // ------------------------------------------------------------------------------------------------
 void GameLogic::updateLoadProgress( Int progress )
 {
+#if defined(__ANDROID__)
+    const bool logMilestone = progress == LOAD_PROGRESS_START ||
+        progress == LOAD_PROGRESS_POST_PARTICLE_INI_LOAD ||
+        progress == LOAD_PROGRESS_POST_LOAD_MAP ||
+        progress == LOAD_PROGRESS_POST_TERRAIN_LOGIC_NEW_MAP ||
+        progress == LOAD_PROGRESS_POST_PATHFINDER_NEW_MAP ||
+        progress == LOAD_PROGRESS_POST_PRELOAD_ASSETS ||
+        progress == LOAD_PROGRESS_END;
+    if (logMilestone)
+        traceAndroidMatch("Progress %d: before drawing", progress);
+#endif
 #if defined(__EMSCRIPTEN__)
 	fprintf(stderr, "GENERALSX_LOAD_PROGRESS %d %d\n", progress, m_loadScreen ? 1 : 0);
 #endif
@@ -1175,7 +1187,11 @@ void GameLogic::updateLoadProgress( Int progress )
 #endif
 	}
 
-	if (TheGameEngine->getQuitting() || m_quitToDesktopAfterMatch)
+	#if defined(__ANDROID__)
+    if (logMilestone)
+        traceAndroidMatch("Progress %d: after drawing", progress);
+#endif
+    if (TheGameEngine->getQuitting() || m_quitToDesktopAfterMatch)
 	{
 		throw QuitGameException();
 	}
@@ -1237,6 +1253,9 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 {
+#if defined(__ANDROID__)
+    traceAndroidMatch("tryStartNewGame begins mode=%d lan=%d", int(m_gameMode), TheNetwork ? 1 : 0);
+#endif
 	imperiumQaSpawnFrame = -1;
 
 	#ifdef DUMP_PERF_STATS
@@ -1431,6 +1450,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 		if(m_loadScreen)
 		{
 			TheMouse->setVisibility(FALSE);
+#if defined(__ANDROID__)
+    traceAndroidMatch("Initializing load screen mode=%d lan=%d", int(m_gameMode), TheNetwork ? 1 : 0);
+#endif
 			m_loadScreen->init(TheGameInfo);
 
 #if defined(SAGE_USE_NGMP)
@@ -1466,9 +1488,15 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	DEBUG_ASSERTCRASH(m_frame == 0, ("framecounter expected to be 0 here"));
 
 	// before loading the map, load the map.ini file in the same directory.
+#if defined(__ANDROID__)
+    traceAndroidMatch("Loading map configuration mode=%d lan=%d", int(m_gameMode), TheNetwork ? 1 : 0);
+#endif
 	loadMapINI( TheGlobalData->m_mapName );
 
 	// load a map
+#if defined(__ANDROID__)
+    traceAndroidMatch("Loading map geometry mode=%d lan=%d", int(m_gameMode), TheNetwork ? 1 : 0);
+#endif
 	TheTerrainLogic->loadMap( TheGlobalData->m_mapName, false );
 	// anytime the world's size changes, must reset the partition mgr
 	//ThePartitionManager->init();
@@ -1874,6 +1902,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	updateLoadProgress(LOAD_PROGRESS_POST_GHOST_OBJECT_MANAGER_RESET);
 
 	// update the terrain logic now that all is loaded
+#if defined(__ANDROID__)
+    traceAndroidMatch("Building map terrain mode=%d lan=%d", int(m_gameMode), TheNetwork ? 1 : 0);
+#endif
 	TheTerrainLogic->newMap( loadingSaveGame );
 
 	// update the loadscreen
@@ -2374,6 +2405,9 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	}
 #endif
 
+#if defined(__ANDROID__)
+    traceAndroidMatch("Local map load is complete mode=%d lan=%d", int(m_gameMode), TheNetwork ? 1 : 0);
+#endif
 	updateLoadProgress(LOAD_PROGRESS_END);
 
 	if(isInMultiplayerGame() && TheNetwork)

@@ -745,7 +745,10 @@ W3DBridgeBuffer::W3DBridgeBuffer()
 	m_bridgeTexture = nullptr;
 	m_curNumBridgeVertices=0;
 	m_curNumBridgeIndices=0;
-	clearAllBridges();
+	// This is a new buffer: no bridge resources have been loaded yet.
+	m_numBridges = 0;
+	m_updateVis = false;
+	m_anythingChanged = false;
 	allocateBridgeBuffers();
 	m_initialized = true;
 }

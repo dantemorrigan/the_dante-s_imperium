@@ -316,8 +316,12 @@ int main(int argc, char* argv[])
 #if defined(SAGE_USE_WEBGPU)
 		// Browser canvas size is synced by WebGPUContext/W3DDisplay; avoid SDL_WINDOW_RESIZABLE so CSS letterboxing does not skew mouse scaling.
 		Uint32 windowFlags = SDL_WINDOW_HIDDEN;
+#elif defined(__ANDROID__)
+        // Keep SDL on the landscape activity surface during Vulkan creation.
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        Uint32 windowFlags = SDL_WINDOW_VULKAN;
 #else
-		Uint32 windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
+        Uint32 windowFlags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;  // Start hidden, show after D3D init
 #endif
 #ifdef __APPLE__
 		// GeneralsX @bugfix macOS HiDPI: request a native-resolution (Retina) Metal drawable so the
@@ -362,7 +366,7 @@ int main(int argc, char* argv[])
 		// Store window handle globally (cast SDL_Window* to HWND for compatibility)
 		ApplicationHWnd = (HWND)TheSDL3Window;
 		fprintf(stderr, "INFO: SDL3 window created successfully\n");
-#if !defined(SAGE_USE_WEBGPU)
+#if !defined(SAGE_USE_WEBGPU) && !defined(__ANDROID__)
 		gx::SDL3SplashScreen::show("Command & Conquer Generals: Zero Hour");
 #endif
 		}

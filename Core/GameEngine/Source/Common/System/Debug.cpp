@@ -42,6 +42,9 @@
 #include "GameClient/GameText.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/Mouse.h"
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #if defined(DEBUG_STACKTRACE) || defined(IG_DEBUG_STACKTRACE)
 	#include "Common/StackDump.h"
 #endif
@@ -214,6 +217,9 @@ static void TriggerMiniDump()
 
 void ReleaseCrash(const char *reason)
 {
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_ERROR, "ImperiumEngine", "Fatal engine error: %s", reason ? reason : "unknown");
+#endif
 	const DebugCrashHandler crashHandler = DebugGetCrashHandler();
 	if (crashHandler != nullptr)
 	{
@@ -306,6 +312,9 @@ void ReleaseCrash(const char *reason)
 
 void ReleaseCrashLocalized(const AsciiString& p, const AsciiString& m)
 {
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_ERROR, "ImperiumEngine", "Fatal engine error: %s / %s", p.str(), m.str());
+#endif
 	if (!TheGameText) {
 		ReleaseCrash(m.str());
 		// This won't ever return

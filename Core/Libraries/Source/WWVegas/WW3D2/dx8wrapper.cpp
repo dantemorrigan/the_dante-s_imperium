@@ -47,6 +47,9 @@
 #define WINVER 0x0500 // Required to access GetMonitorInfo in VC6.
 #endif
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
 #include "dx8wrapper.h"
 #if defined(SAGE_USE_WEBGPU)
 #include "WebGPUDevice/WebGPUD3D8.h"
@@ -1091,6 +1094,13 @@ bool DX8Wrapper::Create_Device()
 
 	if (FAILED(hr))
 	{
+#if defined(__ANDROID__)
+        __android_log_print(ANDROID_LOG_ERROR, "ImperiumEngine",
+            "CreateDevice failed hr=%08x dev=%d %ux%u bbFmt=%d dsFmt=%d msaa=%d",
+            (unsigned)hr, CurRenderDevice, (unsigned)_PresentParameters.BackBufferWidth,
+            (unsigned)_PresentParameters.BackBufferHeight, (int)_PresentParameters.BackBufferFormat,
+            (int)_PresentParameters.AutoDepthStencilFormat, (int)_PresentParameters.MultiSampleType);
+#endif
 		fprintf(stderr, "[GXGFX] Create_Device: CreateDevice failed hr=0x%08lx dev=%d %ux%u win=%d bbFmt=%d dsFmt=%d msaa=%d swap=%d behav=0x%lx hwnd=%p\n",
 			(unsigned long)hr, CurRenderDevice,
 			(unsigned)_PresentParameters.BackBufferWidth, (unsigned)_PresentParameters.BackBufferHeight,
@@ -1352,6 +1362,16 @@ void DX8Wrapper::Enumerate_Devices()
 				}
 			}
 
+#if defined(__ANDROID__)
+            // Android renders to its activity surface, without an exclusive
+            // fullscreen mode list. Keep the real adapter with a windowed mode.
+            if (desc.Enumerate_Resolutions().Count() == 0) {
+                int width = 0, height = 0;
+                float density = 1.0f;
+                GetNativeDisplaySize(width, height, density);
+                desc.add_resolution(width > 0 ? width : 800, height > 0 ? height : 600, 32);
+            }
+#endif
 			// IML: If the device has one or more valid resolutions add it to the device list.
 			// NOTE: Testing has shown that there are drivers with zero resolutions.
 			if (desc.Enumerate_Resolutions().Count() > 0) {
@@ -1626,6 +1646,10 @@ bool DX8Wrapper::Set_Render_Device(int dev, int width, int height, int bits, int
 		case D3DFMT_P8: BitDepth=8; break;
 		default:
 			// Unknown backbuffer format probably means the device can't do windowed
+#if defined(__ANDROID__)
+            __android_log_print(ANDROID_LOG_ERROR, "ImperiumEngine",
+                "Unsupported Android desktop format=%d", (int)_PresentParameters.BackBufferFormat);
+#endif
 			fprintf(stderr, "[GXGFX] Set_Render_Device: unsupported windowed desktop format=%d (dev=%d)\n", (int)_PresentParameters.BackBufferFormat, CurRenderDevice);
 			fflush(stderr);
 			return false;
