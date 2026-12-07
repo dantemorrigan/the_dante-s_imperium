@@ -1587,6 +1587,9 @@ Bool LANAPI::bindLobbyAddress(UnsignedInt localIP, Bool directOnly)
     // direct page binds the source address selected under Online IP instead.
     retval = m_transport->init(directOnly ? m_localIP : INADDR_ANY, lobbyPort);
 #endif
+    // GeneralsX @bugfix Codex 07/12/2026 Retry Direct Connect after a failed bind.
+    if (directOnly && !retval)
+        m_localIP = 0;
     m_transport->allowBroadcasts(!directOnly);
 	/* 	fprintf(stderr, "[LAN86] SetLocalIP result init=%d allowBroadcasts=%d local=%d.%d.%d.%d:%d\n",
 		retval, broadcastsEnabled, PRINTF_IP_AS_4_INTS(m_localIP), lobbyPort);

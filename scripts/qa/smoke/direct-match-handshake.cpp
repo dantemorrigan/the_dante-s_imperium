@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "GameNetwork/DirectIPv4.h"
 #include "GameNetwork/DirectMatchHandshake.h"
 #include <cassert>
 #if !defined(_WIN32)
@@ -30,33 +31,64 @@ struct LocalSocket
 	std::uint16_t port() const { return ntohs(address.sin_port); }
 };
 
+void sendLocal(int fd, const rts::network::DirectMatchWire& payload, const sockaddr_in& destination)
+{
+	assert(sendto(fd, payload.data(), payload.size(), 0, reinterpret_cast<const sockaddr*>(&destination),
+		sizeof destination) == static_cast<ssize_t>(payload.size()));
+}
+
+sockaddr_in receiveLocal(int fd, rts::network::DirectMatchWire& payload)
+{
+	sockaddr_in from{};
+	socklen_t size = sizeof from;
+	assert(recvfrom(fd, payload.data(), payload.size(), 0, reinterpret_cast<sockaddr*>(&from), &size)
+		== static_cast<ssize_t>(payload.size()));
+	return from;
+}
+
 void localUdpExercise(const rts::network::DirectMatchToken& token)
 {
 	using namespace rts::network;
-	LocalSocket host, guestLobby, guestGame;
-	assert(guestLobby.port() != guestGame.port());
-	DirectMatchHandshake hostHandshake(INADDR_LOOPBACK, 0, token, true);
-	DirectMatchHandshake guestHandshake(INADDR_LOOPBACK, host.port(), token, false);
-	const auto probe = guestHandshake.probe();
-	assert(sendto(guestGame.fd, probe.data(), probe.size(), 0,
-		reinterpret_cast<const sockaddr*>(&host.address), sizeof host.address) == static_cast<ssize_t>(probe.size()));
+	LocalSocket hostLobby, hostGame, guestLobby, guestGame;
+	assert(hostLobby.port() != hostGame.port() && guestLobby.port() != guestGame.port());
+
+	const DirectMatchWire lobbyRequest{1};
+	const DirectMatchWire lobbyReply{2};
 	DirectMatchWire payload{};
-	sockaddr_in from{};
-	socklen_t len = sizeof from;
-	assert(recvfrom(host.fd, payload.data(), payload.size(), 0,
-		reinterpret_cast<sockaddr*>(&from), &len) == static_cast<ssize_t>(payload.size()));
-	assert(ntohs(from.sin_port) == guestGame.port());
-	assert(hostHandshake.receive(ntohl(from.sin_addr.s_addr), ntohs(from.sin_port),
+	sendLocal(guestLobby.fd, lobbyRequest, hostLobby.address);
+	const auto lobbySender = receiveLocal(hostLobby.fd, payload);
+	assert(payload == lobbyRequest);
+	const auto observedLobbyPort = ntohs(lobbySender.sin_port);
+	assert(observedLobbyPort == guestLobby.port());
+	assert(acceptsDirectGuestPort(0, observedLobbyPort, true));
+
+	sendLocal(hostLobby.fd, lobbyReply, lobbySender);
+	const auto lobbyResponder = receiveLocal(guestLobby.fd, payload);
+	assert(payload == lobbyReply);
+	assert(matchesDirectHost(INADDR_LOOPBACK, hostLobby.port(),
+		ntohl(lobbyResponder.sin_addr.s_addr), ntohs(lobbyResponder.sin_port)));
+
+	DirectMatchHandshake hostHandshake(ntohl(lobbySender.sin_addr.s_addr), 0, token, true);
+	DirectMatchHandshake guestHandshake(INADDR_LOOPBACK, hostGame.port(), token, false);
+	sendLocal(guestGame.fd, guestHandshake.probe(), hostGame.address);
+	const auto gameSender = receiveLocal(hostGame.fd, payload);
+	assert(ntohs(gameSender.sin_port) == guestGame.port());
+	assert(hostHandshake.receive(ntohl(gameSender.sin_addr.s_addr), ntohs(gameSender.sin_port),
 		payload.data(), payload.size()) == DirectMatchPacket::SendAck);
 	assert(hostHandshake.port() == guestGame.port());
-	const auto ack = hostHandshake.ack();
-	assert(sendto(host.fd, ack.data(), ack.size(), 0, reinterpret_cast<const sockaddr*>(&from),
-		sizeof from) == static_cast<ssize_t>(ack.size()));
-	len = sizeof from;
-	assert(recvfrom(guestGame.fd, payload.data(), payload.size(), 0,
-		reinterpret_cast<sockaddr*>(&from), &len) == static_cast<ssize_t>(payload.size()));
-	assert(guestHandshake.receive(ntohl(from.sin_addr.s_addr), ntohs(from.sin_port),
+	assert(hostHandshake.port() != observedLobbyPort);
+
+	sendLocal(hostGame.fd, hostHandshake.ack(), gameSender);
+	const auto gameResponder = receiveLocal(guestGame.fd, payload);
+	assert(guestHandshake.receive(ntohl(gameResponder.sin_addr.s_addr), ntohs(gameResponder.sin_port),
 		payload.data(), payload.size()) == DirectMatchPacket::Ready);
+
+	const DirectMatchWire command{3};
+	sendLocal(hostGame.fd, command, gameSender);
+	const auto commandSender = receiveLocal(guestGame.fd, payload);
+	assert(payload == command);
+	assert(guestHandshake.receive(ntohl(commandSender.sin_addr.s_addr), ntohs(commandSender.sin_port),
+		payload.data(), payload.size()) == DirectMatchPacket::Game);
 }
 }
 #endif
