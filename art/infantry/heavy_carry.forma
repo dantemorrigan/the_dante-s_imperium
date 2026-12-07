@@ -1,5 +1,0 @@
-body = cyl(.019,.183,segs=9) | rot(0,90,0) | move(.057,0,.023) | mat("quarry",color=(.30,.32,.26))
-jacket = box(.101,.040,.035) | bevel(vertical,.005) | move(.042,0,.022) | mat("olive",color=(.23,.25,.20))
-end = cyl(.022,.017,segs=9) | rot(0,90,0) | move(.143,0,.023) | mat("dark",color=(.13,.14,.12))
-grip = box(.028,.021,.037) | bevel(vertical,.004) | move(0,0,-.007) | mat("dark",color=(.13,.14,.12))
-fore = box(.025,.022,.031) | bevel(vertical,.004) | move(.059,0,-.002) | mat("dark",color=(.13,.14,.12))

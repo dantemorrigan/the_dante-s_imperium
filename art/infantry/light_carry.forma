@@ -1,5 +1,0 @@
-shell = box(.158,.021,.029) | bevel(vertical,.006) | move(.039,0,.017) | mat("slate",color=(.19,.21,.19))
-rear = box(.038,.021,.022) | bevel(vertical,.005) | move(-.031,0,.021) | mat("matte",color=(.27,.28,.23))
-tip = box(.065,.012,.014) | bevel(vertical,.003) | move(.136,0,.019) | mat("matte",color=(.27,.28,.23))
-grip = box(.028,.018,.033) | bevel(vertical,.004) | move(0,0,-.005) | mat("slate",color=(.19,.21,.19))
-fore = box(.056,.026,.023) | bevel(vertical,.004) | move(.059,0,.006) | mat("olive",color=(.32,.34,.28))

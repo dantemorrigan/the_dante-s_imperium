@@ -1,59 +1,134 @@
-# The Dante’s Imperium
+<p align="center">
+  <img src="assets/generalsx-zh_icon.png" alt="GeneralsX Logo" width="128" height="128">
+</p>
 
-Активный прототип 3D-стратегии на Godot 4.7.2. Управление территориями и столицами, заводы, аэродромы, стены, наземные и воздушные отряды. Геометрия и соединения городов вымышлены. Часть моделей сделана для проекта, сторонние модели и движения подключены с лицензиями в разделе Battlefield art.
+<h1 align="center">GeneralsX</h1>
 
-## Запуск LAN-игры
+<p align="center">
+  <strong>Play Command & Conquer: Generals & Zero Hour on macOS, Linux, and Windows (with native cross-platform online multiplayer), plus Zero Hour single-player in your browser.</strong>
+</p>
 
-1. На каждом компьютере откройте одинаковую версию репозитория в Godot, затем запустите проект через F5. Подождите первого импорта ресурсов.
-2. Подключитесь к одной Wi-Fi сети. На первом компьютере выберите карту, выберите фракцию и нажмите **Создать LAN**. На втором введите указанный в лобби Wi-Fi IP первого и нажмите **Подключиться**. Хост нажимает **Начать матч**.
-3. **Узкий рубеж 1×1** — два соперника, две столицы, 40×28 секторов. **Двойной фронт 2×2** — четыре фракции в двух командах, 62×42. Первый гость становится союзником хоста, пустые места заполняют боты.
-4. Хосту нужен входящий UDP 7777. Не используйте гостевую сеть с изоляцией устройств. Если включён VPN, разрешите локальную сеть или исключите приложение Godot/Imperium из туннеля. Для LAN публичный сервер и проброс порта не нужны. Для игры из разных сетей см. [подключение по публичному IP](docs/crossplay.md). При выходе хоста матч завершается.
+<p align="center">
+  <a href="https://github.com/fbraz3/GeneralsX/releases"><img src="https://img.shields.io/github/v/release/fbraz3/GeneralsX?include_prereleases&sort=date&display_name=tag&style=flat&label=Release" alt="GitHub Release"></a>
+  <a href="https://github.com/fbraz3/GeneralsX/wiki"><img src="https://img.shields.io/badge/Wiki-Documentation-blue.svg" alt="Project Wiki"></a>
+  <a href="https://github.com/fbraz3/GeneralsX/actions/workflows/ci.yml"><img src="https://github.com/fbraz3/GeneralsX/actions/workflows/ci.yml/badge.svg?branch=main" alt="GeneralsX CI"></a>
+  <a href="https://deepwiki.com/fbraz3/GeneralsGameCode"><img src="assets/badges/ask_deepwiki.svg" alt="Ask DeepWiki"></a>
+  
+</p>
 
-## Управление
+---
 
-Камера: WASD, край экрана или перетаскивание. Горячие клавиши завода и бронегруппы теперь G и Z, чтобы не конфликтовать с камерой.
+**GeneralsX** lets you run **Command & Conquer: Generals** and **Zero Hour** natively on **macOS, Linux, and Windows**. Built on a modern open-source engine stack, it brings back smooth gameplay, seamless cross-platform online multiplayer, and full compatibility with original campaigns, mods, and replays on modern computers.
 
-- ЛКМ выбирает отряд; рамка мышью выбирает группу; ПКМ отдаёт приказ. Колесо масштабирует, средняя кнопка двигает камеру; запятая и точка поворачивают 3D-карту.
-- На Android: тап выбирает, следующий тап по земле отдаёт приказ; «Все» и «Рамка» выделяют группы, два пальца масштабируют, один двигает увеличенную карту.
-- Панель внизу: кликабельный радар, крупные команды и контекстное превью. Стоимость указана как кредиты / сплав / топливо. Зелёная клетка разрешает размещение, красная показывает отказ. Ресурсы и победа сверху.
-- Цель: удержать две столицы на 1×1 или три на 2×2 45 секунд. Союзники не атакуют друг друга. Первый гость 2×2 и хозяин могут играть против двух ботов. Атаки запускаются автоматически, территория меняется от наземных отрядов.
+## ✨ Highlights
 
-## Ресурсы проекта
+- 🌐 **Cross-Play Online Multiplayer**: Native online matchmaking and lobbies powered by **GeneralsOnline (NGMP)**. Play seamlessly across **macOS, Linux, and Windows** without GameSpy, Hamachi, or VLAN tools.
+- 💻 **Native Modern Performance**: Runs natively on **macOS** (Apple Silicon), **Linux** (x86_64), and **Windows**. No legacy 32-bit baggage.
+- 🌋 **Modern Graphics**: Replaces the ancient DirectX 8 backend with Vulkan translation via DXVK for smooth performance on modern monitors and GPUs.
+- 🔊 **Updated Audio & Video**: Crystal-clear cross-platform audio powered by **MiniAudio** and full video cinematics support via FFmpeg.
+- 🎯 **100% Retail Compatibility**: Full support for original singleplayer campaigns, Skirmish vs AI, replays, and community mods.
+- 📦 **Generals & Zero Hour**: Play both the base game and the expansion from a unified, modern codebase.
+- 🌍 **Play in Your Browser**: Play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in a WebGPU-capable browser at **[play.generalsx.org](https://play.generalsx.org/)** (WebAssembly + WebGPU) — no desktop installer required.
 
-3D-модели танка, самолёта, вертолёта и построек: исходники Forma и GLB в art/, импортируемые GLB в game/assets/meshes/. Вертолёт пока ассет, не отдельный боевой юнит. Верхняя полоска и нижняя панель используют IBM Plex Sans (SIL OFL, текст лицензии в game/assets/fonts/). Трек Iron Briefing играет в меню и гаснет при старте матча; в игре работает отдельный микс эффектов.
+---
 
-Изменения активно разрабатываются в Godot. APK и настольные архивы не пересобираются автоматически. Короткий сетевой смоук на одном Mac: bash tests/lan_quick.sh. Форматы окон на Mac/Windows меняются в настройках, Android использует системную ориентацию и профили графики.
+## 🚀 Getting Started
 
-### Mac: полноэкранный режим и трекпад
+### 🌍 Play in Your Browser (Zero Hour — Single-Player)
+No desktop installer needed — you can play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser via WebAssembly + WebGPU:
 
-Запуск без рамки редактора: откройте Play-Mac.command. F5 на Mac запускает проект отдельно. Если открыт старый встроенный предпросмотр, остановите его и заново откройте проект. Отключить старое встраивание вручную можно через меню ⋮ вкладки «Игра» → «Embed Game on Next Play». По умолчанию Mac открывает настоящий полноэкранный режим. F11 или ⌃⌘F переключают его, оконный режим остаётся в настройках.
+* 🎮 **[Play Zero Hour at play.generalsx.org](https://play.generalsx.org/)** – Instant browser play (requires your own original game data files; multiplayer is currently desktop-only)
 
-Два пальца перемещают камеру; щипок масштабирует вокруг курсора. ⌥ + свайп поворачивает, ⇧ + свайп масштабирует, ⌥ + перетаскивание двигает камеру. Щелчок и перетаскивание выделяют отряды, вторичный щелчок двумя пальцами или Ctrl‑щелчок отдаёт приказ. Колесо и ПКМ у обычной мыши по-прежнему работают.
+### Download & Play
+Ready-to-run releases are available for macOS, Linux, and Windows:
 
+* 📦 **[Download GeneralsX Releases](https://github.com/fbraz3/GeneralsX/releases)** – Pre-built packages for macOS, Linux, and Windows
+* 📖 **[Installation & Game Data Setup Guide](https://github.com/fbraz3/GeneralsX/wiki)**
 
-### Разведка, экономика и счёт матча
+> *Note: GeneralsX is an engine recreation and requires original game data files from a legitimate copy of Command & Conquer: Generals / Zero Hour (The First Decade, EA App, Steam, or retail CDs).*
 
-Каждый игрок выбирает фракцию до старта. Фракции делят базовые характеристики; в 2×2 первый гость попадает в команду хоста. Пустые позиции играют ботами. Перспективная камера начинает у столицы, скроллируется краями экрана или перетаскиванием; мини-карта показывает видимую территорию, ресурсы и камеру и позволяет кликнуть для перехода. Туман войны общий для союзников, а в разведанном тумане остаётся только последнее известное состояние.
+### 🌐 Cross-Platform Multiplayer
+GeneralsX includes integrated multiplayer powered by **GeneralsOnline**. Players on macOS, Linux, and Windows can host, join lobbies, and battle against each other online with zero network configuration hurdles.
 
-Кредиты, сплав и топливо пополняются из строений и захваченных ресурсных баз. Нейтральные базы и города открываются для захвата после стартовой подготовки. Пехота и гранатомётчики набираются в своих городах, пулемётный пост атакует наземные цели, ПВО держит воздух. На панели две вкладки: «Стройка» и «Армия». Новые команды продублированы клавишами 1–4. В меню матча есть отдельные «Выйти из матча» и «Выйти из игры».
+### 📂 Asset Paths & Launcher Workspaces
+GeneralsX automatically resolves game assets from multiple sources, preferring complete local workspaces (e.g., [GenHub](https://github.com/community-outpost/GenHub) profiles or portable setups) over the system registry. You can also specify asset paths explicitly:
+* **Command-line**: Pass `-assetPath "<path>"` (and `-generalsAssetPath "<path>"` for base Generals data in Zero Hour).
+* **Environment variables**: Set `CNC_GENERALS_ZH_PATH` and `CNC_GENERALS_PATH`.
+* **Options.ini override**: Add `[Paths]` with `AssetPath = .\` and `GeneralsAssetPath = .\ZH_Generals\`.
 
-## Battlefield art
+See the [Running from a Launcher or Portable Workspace Guide](https://github.com/fbraz3/GeneralsX/wiki/How-to-Install-GeneralsX#running-from-a-launcher-or-portable-workspace) for complete details.
 
-See [Field kit and third-party credits](art/field/README.md).
+---
 
-See also [Infantry assets and animation credits](art/infantry/README.md).
+## 📱 Ecosystem & Community Ports
 
-## Приказы авиации и атака построек
+The flexibility and modern foundation of GeneralsX have enabled several community-driven ports across mobile and web platforms. Check out our **[Ecosystem & Community Ports discussion](https://github.com/fbraz3/GeneralsX/discussions/436)** to explore highlighted forks and community projects—or share one of your own!
 
-- ПКМ по карте: двигаться. Самолёты летят к области приказа, затем остаются в воздухе над ней. Аэродром позволяет обучить самолёт.
-- ПКМ по видимому вражескому зданию: удар по зданию выбранными танками, самолётами или пехотой. Самолёты выходят из захода и могут повторить удар по живой цели. Обычная уничтоженная постройка оставляет обломки, которые снимаются новой стройкой на клетке.
-- Shift + ПКМ по видимому вражескому зданию: атаку заменяет попытка захвата выбранной пехотой. На сенсорном экране: выбрать только пехоту и коснуться здания. Близкие защитники срывают захват. Ресурсные точки и обычные города захватываются. Штабы не захватываются: для победы уничтожьте все вражеские штабы.
-- Ctrl/Cmd + 1–9 сохраняет выделение, Shift + 1–9 выбирает группу заново. Для игры по локальной сети всем участникам нужна одна ревизия проекта.
+---
 
-## Ядерный центр и удар
+## 🛠️ Building from Source
 
-В строительстве есть ядерный центр (Y), в армии — удар (X). Запуск доступен только из полностью построенного центра с полным здоровьем; повреждение, разрушение или захват центра отменяет отсчёт. Оранжевый круг показывает игровую площадь воздействия. Союзные строения защищены правилами режима. Вражеские штабы получают урон, но полный штаб переживает один удар.
+GeneralsX uses CMake with predefined presets for supported platforms:
 
-## Стройка и гарнизон
+```bash
+# macOS (Apple Silicon)
+cmake --preset macos-vulkan
+cmake --build build/macos-vulkan --target z_generals
 
-Выберите «Стена», зажмите ЛКМ на карте и проведите по клеткам. На Android проведите одним пальцем. До отпускания показывается только контур; постройка остановится на первом закрытом участке или при нехватке ресурсов. Для производства кликните по своему зданию: казарма набирает пехоту и гранатомётчиков, завод производит танки, аэродром — самолёты. Выберите юнита в панели здания; у каждого здания своя очередь до пяти заказов. Время подготовки: 3 / 4 / 5 / 6 секунд соответственно. Готовые хозяйственные здания расширяют территорию в соседние нейтральные клетки суши; стены и оборонительные посты не расширяют её.
+# Linux (x86_64)
+cmake --preset linux64-deploy
+cmake --build build/linux64-deploy --target z_generals
+```
+
+Generals and Zero Hour use a 30 Hz simulation by default. To build the experimental
+60 Hz version in a separate directory, add the option when configuring CMake.
+
+```sh
+cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMULATION=ON
+cmake --build build/linux64-60hz --target z_generals g_generals
+```
+
+The selected rate applies to every game mode. Multiplayer peers need matching
+builds, including private GeneralsOnline games. LAN checks the rate when joining.
+Use the same simulation build to load a save or play a replay. A recorded
+Zero Hour skirmish is available for [cross-platform replay testing](Tests/Replays/README.md).
+
+For complete prerequisites, Docker workflows, and packaging guides, check the Wiki:
+- 📖 [Building on macOS Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-macOS)
+- 📖 [Building on Linux Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-Linux)
+
+---
+
+## 📜 Project Lineage & Credits
+
+GeneralsX stands on the shoulders of the RTS community and open-source pioneers:
+
+* **[Westwood Studios & EA](https://www.ea.com/)** for creating the Command & Conquer: Generals universe.
+* **[TheSuperHackers](https://github.com/TheSuperHackers/GeneralsGameCode)** for foundational code modernization, stability fixes, and upstream preservation.
+* **[Fighter19](https://github.com/Fighter19) & [feliwir](https://github.com/feliwir)** for early reference work pioneering SDL3, DXVK, and OpenAL in Zero Hour.
+
+---
+
+## 💖 Support & Contributing
+
+- **[Sponsor on GitHub](https://github.com/sponsors/fbraz3)** – Help fund test hardware, server infrastructure, CI/CD pipelines, and active development.
+- **[Contributing Guide](CONTRIBUTING.md)** – Contributions are welcome! Check our issues and pull request guidelines before opening a PR.
+
+---
+
+## 🌟 Star History
+
+<a href="https://www.star-history.com/?repos=fbraz3%2FGeneralsX&type=date&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=fbraz3/GeneralsX&type=date&theme=dark&legend=bottom-right" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=fbraz3/GeneralsX&type=date&legend=bottom-right" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=fbraz3/GeneralsX&type=date&legend=bottom-right" />
+ </picture>
+</a>
+
+---
+
+## 📄 License
+
+See the [LICENSE](./LICENSE.md) file for details.  
+*EA has not endorsed and does not support this product. Command & Conquer is a trademark of Electronic Arts Inc.*
