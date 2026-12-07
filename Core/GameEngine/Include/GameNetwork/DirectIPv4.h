@@ -12,6 +12,12 @@ constexpr bool matchesDirectHost(std::uint32_t expectedAddress, std::uint16_t ex
         && senderAddress == expectedAddress && senderPort == expectedPort;
 }
 
+constexpr bool acceptsDirectGuestPort(std::uint16_t remembered, std::uint16_t sender,
+    bool isHandshake)
+{
+    return sender != 0 && (remembered != 0 ? sender == remembered : isHandshake);
+}
+
 constexpr bool matchesDirectRoom(std::uint32_t advertisedHost, std::uint32_t replyGameIP,
     bool roomNameMatches)
 {

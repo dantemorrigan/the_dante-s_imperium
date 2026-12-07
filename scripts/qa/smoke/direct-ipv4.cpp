@@ -3,6 +3,7 @@
 
 int main()
 {
+    using rts::network::acceptsDirectGuestPort;
     using rts::network::matchesDirectHost;
     using rts::network::matchesDirectRoom;
     using rts::network::parseDirectIPv4;
@@ -16,6 +17,13 @@ int main()
     static_assert(!matchesDirectRoom(advertisedHost, advertisedHost, false));
     static_assert(!matchesDirectRoom(advertisedHost, publicHost, true));
     static_assert(!matchesDirectRoom(0, 0, true));
+    constexpr std::uint16_t translated = 49172;
+    static_assert(acceptsDirectGuestPort(0, translated, true));
+    static_assert(!acceptsDirectGuestPort(0, translated, false));
+    static_assert(acceptsDirectGuestPort(translated, translated, false));
+    static_assert(!acceptsDirectGuestPort(translated, 8086, false));
+    static_assert(!acceptsDirectGuestPort(translated, 8086, true));
+    static_assert(!acceptsDirectGuestPort(0, 0, true));
     std::uint32_t ip = 0;
     assert(parseDirectIPv4("192.168.3.3", ip) && ip == 0xc0a80303);
     assert(parseDirectIPv4(" 203.0.113.53 (host) ", ip) && ip == 0xcb007135);

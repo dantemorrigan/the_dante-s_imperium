@@ -177,6 +177,7 @@ void LANAPI::reset()
 
 	m_games = nullptr;
 	m_lobbyPlayers = nullptr;
+	m_directLobbyPeers = {};
 	m_directConnectRemoteIP = 0;
 	m_pendingAction = ACT_NONE;
 	m_expiration = 0;
@@ -186,14 +187,47 @@ void LANAPI::reset()
 
 }
 
-void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
+UnsignedShort LANAPI::directLobbyPeerPort(UnsignedInt ip) const
+{
+	if (!m_currentGame || !ip)
+		return 0;
+	for (Int i = 1; i < MAX_SLOTS; ++i)
+	{
+		const auto* slot = m_currentGame->getSlot(i);
+		if (slot && slot->isHuman() && slot->getIP() == ip)
+		{
+			for (const auto& peer : m_directLobbyPeers)
+				if (peer.address == ip)
+					return peer.port;
+			break;
+		}
+	}
+	return 0;
+}
+
+void LANAPI::rememberDirectLobbyPeer(UnsignedInt ip, UnsignedShort port)
+{
+	for (auto& peer : m_directLobbyPeers)
+	{
+		if (peer.address == ip || !directLobbyPeerPort(peer.address))
+		{
+			peer = {ip, port};
+			return;
+		}
+	}
+}
+
+void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, UnsignedShort replyPort)
 {
 	if (ip != 0)
 	{
 		// GeneralsX @build GitHubCopilot 11/04/2026 Instrument direct LAN sends for cross-platform diagnostics.
-		Bool queued = m_transport->queueSend(ip, lobbyPort, (unsigned char *)msg, sizeof(LANMessage) /*, 0, 0 */);
+		const auto observedPort = m_directLobbyOnly
+			? (replyPort ? replyPort : directLobbyPeerPort(ip)) : 0;
+		const auto destinationPort = observedPort ? observedPort : lobbyPort;
+		Bool queued = m_transport->queueSend(ip, destinationPort, (unsigned char *)msg, sizeof(LANMessage));
 		DEBUG_LOG(("LANAPI::sendMessage - direct type=%s dst=%d.%d.%d.%d:%d queued=%d",
-			GetMessageTypeString(msg->messageType).str(), PRINTF_IP_AS_4_INTS(ip), lobbyPort, queued));
+			GetMessageTypeString(msg->messageType).str(), PRINTF_IP_AS_4_INTS(ip), destinationPort, queued));
 		(void)queued;
 		/* 		fprintf(stderr, "[LAN86] send direct type=%u dst=%d.%d.%d.%d:%d queued=%d\n",
 			msg->messageType, PRINTF_IP_AS_4_INTS(ip), lobbyPort, queued); */
@@ -229,7 +263,15 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip /* = 0 */)
 				GameSlot *slot = m_currentGame->getSlot(i);
 				if ((slot != nullptr) && (slot->isHuman())) {
 					// GeneralsX @build GitHubCopilot 11/04/2026 Instrument direct-connect fan-out sends.
-					Bool queued = m_transport->queueSend(slot->getIP(), lobbyPort, (unsigned char *)msg, sizeof(LANMessage) /*, 0, 0 */);
+					// A direct guest sends control to the host only; the host
+					// sends to ports captured when each guest was admitted.
+					if (m_directLobbyOnly && m_directConnectRemoteIP != 0 && i != 0)
+						continue;
+					const auto observedPort = m_directLobbyOnly ? directLobbyPeerPort(slot->getIP()) : 0;
+					if (m_directLobbyOnly && m_directConnectRemoteIP == 0 && !observedPort)
+						continue;
+					const auto port = observedPort ? observedPort : lobbyPort;
+					Bool queued = m_transport->queueSend(slot->getIP(), port, (unsigned char *)msg, sizeof(LANMessage));
 					sentAny = TRUE;
 					(void)queued;
 					/* 					fprintf(stderr, "[LAN86] send directed-fanout type=%s dst=%d.%d.%d.%d:%d queued=%d\n",
@@ -458,6 +500,19 @@ void LANAPI::update()
 			}
 
 			LANMessage *msg = (LANMessage *)(m_transport->m_inBuffer[i].data);
+			if (m_directLobbyOnly && m_directConnectRemoteIP == 0)
+			{
+				const auto knownPort = directLobbyPeerPort(senderIP);
+				const bool handshake = msg->messageType == LANMessage::MSG_REQUEST_GAME_INFO
+					|| msg->messageType == LANMessage::MSG_REQUEST_JOIN
+					|| msg->messageType == LANMessage::MSG_REQUEST_JOIN_60HZ;
+				if (!m_currentGame || !AmIHost()
+					|| !rts::network::acceptsDirectGuestPort(knownPort, packet.port, handshake))
+				{
+					m_transport->m_inBuffer[i].length = 0;
+					continue;
+				}
+			}
 			/* 			fprintf(stderr, "[LAN86] recv type=%s (%u) len=%d from %d.%d.%d.%d local=%d.%d.%d.%d\n",
 				GetMessageTypeString(msg->messageType).str(), msg->messageType, m_transport->m_inBuffer[i].length,
 				PRINTF_IP_AS_4_INTS(senderIP), PRINTF_IP_AS_4_INTS(m_localIP));
@@ -481,14 +536,14 @@ void LANAPI::update()
 				break;
 			case LANMessage::MSG_REQUEST_GAME_INFO:
 				DEBUG_LOG(("LANAPI::update - got a MSG_REQUEST_GAME_INFO from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
-				handleRequestGameInfo( msg, senderIP );
+				handleRequestGameInfo(msg, senderIP, packet.port);
 				break;
 
 				// Joining games
 			case LANMessage::MSG_REQUEST_JOIN_60HZ:
 			case LANMessage::MSG_REQUEST_JOIN:				// Let me in!  Let me in!
 				DEBUG_LOG(("LANAPI::update - got a MSG_REQUEST_JOIN from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
-				handleRequestJoin(msg, senderIP, msg->matchesSimulationProfile(m_transport->m_inBuffer[i].length));
+				handleRequestJoin(msg, senderIP, packet.port, msg->matchesSimulationProfile(packet.length));
 				break;
 			case LANMessage::MSG_JOIN_ACCEPT:					// Okay, you can join.
 				DEBUG_LOG(("LANAPI::update - got a MSG_JOIN_ACCEPT from %d.%d.%d.%d", PRINTF_IP_AS_4_INTS(senderIP)));
@@ -1052,6 +1107,8 @@ void LANAPI::RequestGameCreate( UnicodeString gameName, Bool isDirectConnect )
 	}
 
 	// Create the local game object
+	m_directConnectRemoteIP = 0;
+	m_directLobbyPeers = {};
 	m_inLobby = false;
 	LANGameInfo *myGame = NEW LANGameInfo;
 

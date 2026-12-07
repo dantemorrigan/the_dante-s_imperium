@@ -262,7 +262,7 @@ void LANAPI::handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP )
 	OnNameChange(player->getIP(), player->getName());
 }
 
-void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP )
+void LANAPI::handleRequestGameInfo(LANMessage *msg, UnsignedInt senderIP, UnsignedShort senderPort)
 {
 	/* 	fprintf(stderr, "[LAN86] handleRequestGameInfo sender=%d.%d.%d.%d requesterIP=%d.%d.%d.%d requesterName=%ls\n",
 		PRINTF_IP_AS_4_INTS(senderIP), PRINTF_IP_AS_4_INTS(msg->PlayerInfo.ip), GetWindowsWideCharAsWchar(msg->PlayerInfo.playerName)); */
@@ -287,7 +287,7 @@ void LANAPI::handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP )
 			reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
 			reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
-			sendMessage(&reply, senderIP);
+			sendMessage(&reply, senderIP, senderPort);
 		}
 	}
 }
@@ -337,8 +337,11 @@ static Bool ContainsAnyReadableChars(const WideChar* playerName)
 	return false;
 }
 
-void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation )
+void LANAPI::handleRequestJoin(LANMessage *msg, UnsignedInt senderIP, UnsignedShort senderPort, Bool compatibleSimulation)
 {
+	if (m_directLobbyOnly && (!HasDirectTerminator(msg->name, MAX_COMPUTERNAME_LENGTH)
+		|| !HasDirectTerminator(msg->GameToJoin.serial)))
+		return;
 	UnsignedInt responseIP = senderIP;	// need this cause the player may or may not be
 																			// in the player list at the sendMessage.
 	// GeneralsX @bugfix GitHubCopilot 12/04/2026 Keep join responses unicast so the joining client does not depend on LAN broadcast delivery.
@@ -476,7 +479,8 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 			{
 				LANGameSlot *slot = m_currentGame->getLANSlot(player);
 				// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
-				if (slot->isHuman() && slot->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0)
+				if (slot->isHuman() && ((m_directLobbyOnly && slot->getIP() == senderIP)
+					|| slot->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0))
 				{
 					// just deny duplicates
 					reply.messageType = LANMessage::MSG_JOIN_DENY;
@@ -512,6 +516,8 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 					newSlot.setPort(NETWORK_BASE_PORT_NUMBER);
 					newSlot.setLastHeard(timeGetTime());
 					newSlot.setSerial(msg->GameToJoin.serial);
+					if (m_directLobbyOnly)
+						rememberDirectLobbyPeer(senderIP, senderPort);
 					m_currentGame->setSlot(player,newSlot);
 					DEBUG_LOG(("LANAPI::handleRequestJoin - added player %ls at ip 0x%08x to the game", msg->name, senderIP));
 					/* 					fprintf(stderr, "[LAN86] handleRequestJoin accept sender=%d.%d.%d.%d slot=%d responseIP=%d.%d.%d.%d game=%ls\n",
@@ -553,7 +559,7 @@ void LANAPI::handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool comp
 			ARRAY_SIZE(reply.GameNotJoined.gameName) - 1);
 		reply.GameNotJoined.gameIP = replyGameIP;
 	}
-	sendMessage(&reply, responseIP);
+	sendMessage(&reply, responseIP, senderPort);
 	RequestGameOptions(GenerateGameOptionsString(), true);
 }
 

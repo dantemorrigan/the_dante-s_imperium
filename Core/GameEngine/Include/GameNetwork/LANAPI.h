@@ -33,6 +33,7 @@
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/LANPlayer.h"
 #include "GameNetwork/LANGameInfo.h"
+#include <array>
 
 //static const Int g_lanPlayerNameLength = 20;
 static const Int g_lanPlayerNameLength = 12; // reduced length because of game option length
@@ -411,6 +412,14 @@ protected:
 	UnsignedInt m_directAdvertisedHostIP = 0;
 	UnsignedInt m_directGuestWireIP = 0;
 	UnicodeString m_directPendingRoom;
+	struct DirectLobbyPeer
+	{
+		UnsignedInt address = 0;
+		UnsignedShort port = 0;
+	};
+	std::array<DirectLobbyPeer, MAX_SLOTS> m_directLobbyPeers{};
+	UnsignedShort directLobbyPeerPort(UnsignedInt ip) const;
+	void rememberDirectLobbyPeer(UnsignedInt ip, UnsignedShort port);
 
 	// Resend timer ---------------------------------------------------------------------------
 	UnsignedInt					m_lastResendTime; // in ms
@@ -431,7 +440,7 @@ protected:
 	Bool								m_isActive;			///< is the game currently active?
 
 protected:
-	void sendMessage(LANMessage *msg, UnsignedInt ip = 0); // Convenience function
+	void sendMessage(LANMessage *msg, UnsignedInt ip = 0, UnsignedShort replyPort = 0); // Convenience function
 	void removePlayer(LANPlayer *player);
 	void removeGame(LANGameInfo *game);
 	void addPlayer(LANPlayer *player);
@@ -442,8 +451,8 @@ protected:
 	void handleRequestLocations( LANMessage *msg, UnsignedInt senderIP );
 	void handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation );
 	void handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP );
-	void handleRequestGameInfo( LANMessage *msg, UnsignedInt senderIP );
-	void handleRequestJoin( LANMessage *msg, UnsignedInt senderIP, Bool compatibleSimulation );
+	void handleRequestGameInfo(LANMessage *msg, UnsignedInt senderIP, UnsignedShort senderPort);
+	void handleRequestJoin(LANMessage *msg, UnsignedInt senderIP, UnsignedShort senderPort, Bool compatibleSimulation);
 	void handleJoinAccept( LANMessage *msg, UnsignedInt senderIP );
 	void handleJoinDeny( LANMessage *msg, UnsignedInt senderIP );
 	void handleRequestGameLeave( LANMessage *msg, UnsignedInt senderIP );
