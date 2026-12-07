@@ -1,9 +1,6 @@
 name: Build Imperium Zero Hour Windows x64
 
 'on':
-  push:
-    branches: [main]
-    paths: ['.github/workflows/imperium-win64-qa.yml']
   workflow_dispatch:
     inputs:
       upload_artifact:
@@ -16,11 +13,10 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || github.run_number == 2
     runs-on: windows-2022
     timeout-minutes: 90
     env:
-      SOURCE_SHA: 51c6cf9d5e9b5d6bc8a7f3b408f105876b2f46a0
+      SOURCE_SHA: b1f52fd29863f790710c386c22d2e6105803370d
       VCPKG_SHA: ffc071e0c08432c60c9b64f00334c0227667931b
       NGMP_SERVER_HOST: online.generalsx.org
       NGMP_SERVER_PORT: '443'
@@ -31,7 +27,7 @@ jobs:
       - name: Checkout fixed source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 51c6cf9d5e9b5d6bc8a7f3b408f105876b2f46a0
+          ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
 
       - name: Configure and build Zero Hour
@@ -69,7 +65,7 @@ jobs:
           Get-FileHash -LiteralPath $exe -Algorithm SHA256
 
       - name: Stage engine only (no game data)
-        if: ${{ (github.event_name == 'push' && github.run_number == 2) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
+        if: ${{ inputs.upload_artifact }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -81,17 +77,17 @@ jobs:
           Get-ChildItem -LiteralPath $staging -File -Filter '*.dll' | Copy-Item -Destination $engine
           Copy-Item -LiteralPath (Join-Path $staging 'generalsx.big') -Destination $engine
           Copy-Item -LiteralPath 'LICENSE.md' -Destination $engine
-          'Local playtest engine only. Requires your own original Zero Hour 1.04 and base Generals game data. Source: https://github.com/dantemorrigan/the_dante-s_imperium/tree/51c6cf9d5e9b5d6bc8a7f3b408f105876b2f46a0' | Set-Content -LiteralPath (Join-Path $engine 'README-PLAYTEST.txt')
+          "Local playtest engine only. Requires your own original Zero Hour 1.04 and base Generals game data. Source: https://github.com/dantemorrigan/the_dante-s_imperium/tree/$env:SOURCE_SHA" | Set-Content -LiteralPath (Join-Path $engine 'README-PLAYTEST.txt')
           $env:SOURCE_SHA | Set-Content -LiteralPath (Join-Path $engine 'SOURCE_SHA.txt')
           Get-ChildItem -LiteralPath $engine -File | Sort-Object Name | ForEach-Object {
             "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
           } | Set-Content -LiteralPath (Join-Path $engine 'SHA256SUMS.txt')
 
       - name: Upload optional engine-only artifact
-        if: ${{ (github.event_name == 'push' && github.run_number == 2) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
+        if: ${{ inputs.upload_artifact }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: imperium-win64-engine-51c6cf9
+          name: imperium-win64-engine-${{ env.SOURCE_SHA }}
           path: ${{ runner.temp }}/imperium-win64-engine/
           if-no-files-found: error
           retention-days: 1
