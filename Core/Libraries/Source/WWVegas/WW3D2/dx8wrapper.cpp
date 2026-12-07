@@ -138,13 +138,20 @@ struct FrameTrace
 
 		std::sort(intervals.begin(), intervals.end());
 		std::sort(present.begin(), present.end());
-		const auto missed = std::count_if(intervals.begin(), intervals.end(), [](double ms) { return ms > 25.0; });
+		const auto countOver = [&](double ms) {
+			return static_cast<unsigned>(intervals.end() - std::upper_bound(intervals.begin(), intervals.end(), ms));
+		};
+		double elapsedMs = 0.0;
+		for (const double interval : intervals)
+			elapsedMs += interval;
+		const auto missed = countOver(25.0);
 		std::fprintf(stderr,
 			"[ImperiumFrame] n=%zu frame_ms p50=%.2f p95=%.2f p99=%.2f max=%.2f "
-			"present_call_ms p50=%.2f p95=%.2f p99=%.2f over25=%u resize=%u resizeFail=%u presentFail=%u\n",
+			"present_call_ms p50=%.2f p95=%.2f p99=%.2f over25=%u resize=%u resizeFail=%u presentFail=%u elapsed_ms=%.3f over60=%u over45=%u\n",
 			used, intervals[119], intervals[227], intervals[237], intervals.back(),
 			present[119], present[227], present[237], static_cast<unsigned>(missed),
-			resizeAttempts, resizeFailures, presentFailures);
+			resizeAttempts, resizeFailures, presentFailures, elapsedMs,
+			countOver(1000.0 / 60.0), countOver(1000.0 / 45.0));
 		used = 0;
 		resizeAttempts = resizeFailures = presentFailures = 0;
 	}
