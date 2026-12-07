@@ -44,6 +44,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <vector>
 
 #if defined(_UNIX)
@@ -736,6 +737,27 @@ void BIGFileSystem::init() {
 
 #if RTS_ZEROHOUR
     loadBaseGeneralsAssetsForZH(this, primaryAssetsDirectory);
+
+    // The portable engine and the retail archives may live in different
+    // directories. Prefer this engine's own UI and fixes over any stale overlay
+    // left in the original installation, without modifying that installation.
+    AsciiString bundleDir;
+    if (loadedPrimaryAssets && getExecutableDirectory(bundleDir)) {
+#if defined(__APPLE__)
+        bundleDir.concat("/.."); // .app/Contents/Resources/bin -> Resources
+#endif
+        bundleDir.concat("/generalsx.big");
+        AsciiString primaryBundle = primaryAssetsDirectory;
+        if (primaryBundle.isNotEmpty())
+            primaryBundle.concat("/");
+        primaryBundle.concat("generalsx.big");
+        std::error_code ec;
+        const Bool alreadyMounted = std::filesystem::equivalent(bundleDir.str(), primaryBundle.str(), ec);
+        if (!alreadyMounted && TheLocalFileSystem->doesFileExist(bundleDir.str())
+            && loadOneArchiveFile(bundleDir, TRUE)) {
+            fprintf(stderr, "[BIG] Mounted bundled GeneralsX archive: %s\n", bundleDir.str());
+        }
+    }
 #endif
 }
 

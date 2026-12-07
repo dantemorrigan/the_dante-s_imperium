@@ -624,6 +624,24 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 	return;
 #endif
 
+#if defined(__APPLE__)
+	// Desktop fullscreen is a Spaces transition on macOS, not a game resolution
+	// change. Leaving and re-entering the Space on every reset races the drawable.
+	const bool wasFullscreen = (SDL_GetWindowFlags(TheSDL3Window) & SDL_WINDOW_FULLSCREEN) != 0;
+	if (!windowed) {
+		if (!wasFullscreen && (!SDL_SetWindowFullscreenMode(TheSDL3Window, nullptr)
+			|| !SDL_SetWindowFullscreen(TheSDL3Window, true)
+			|| !SDL_SyncWindow(TheSDL3Window))) {
+			fprintf(stderr, "WARNING: could not enter desktop fullscreen: %s\n", SDL_GetError());
+		}
+		return;
+	}
+	if (wasFullscreen && (!SDL_SetWindowFullscreen(TheSDL3Window, false) || !SDL_SyncWindow(TheSDL3Window))) {
+		fprintf(stderr, "WARNING: could not leave desktop fullscreen: %s\n", SDL_GetError());
+		return;
+	}
+#endif
+
 	if (!windowed) {
 		if (!SDL_SetWindowFullscreen(TheSDL3Window, false)) {
 			fprintf(stderr, "WARNING: SDL_SetWindowFullscreen(false) failed: %s\n", SDL_GetError());
@@ -671,6 +689,10 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 			fprintf(stderr, "WARNING: SDL_SetWindowSize(%d,%d) failed: %s\n", logicalWidth, logicalHeight, SDL_GetError());
 		}
 		SDL3_CenterWindowOnCurrentDisplay(TheSDL3Window, logicalWidth, logicalHeight);
+#if defined(__APPLE__)
+		if (!SDL_SyncWindow(TheSDL3Window))
+			fprintf(stderr, "WARNING: could not synchronize window resize: %s\n", SDL_GetError());
+#endif
 	}
 
 	if (!windowed) {
