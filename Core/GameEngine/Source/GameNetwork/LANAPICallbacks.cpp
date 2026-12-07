@@ -75,6 +75,12 @@ UnicodeString LANAPIInterface::getErrorStringFromReturnType( ReturnType ret )
 			return TheGameText->fetch("LAN:OK");
 		case RET_TIMEOUT:
 			return TheGameText->fetch("LAN:ErrorTimeout");
+		case RET_DIRECT_NO_ROUTE:
+			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoRoute", L"No usable IPv4 route to that host. Check the current network and address.");
+		case RET_DIRECT_NO_DISCOVERY:
+			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoDiscovery", L"No reply from the host lobby on UDP 8086. Check the address and whether the host is reachable.");
+		case RET_DIRECT_NO_CONFIRMATION:
+			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoConfirmation", L"The lobby replied, but did not confirm the join. Check that the host is still in the lobby.");
 		case RET_GAME_FULL:
 			return TheGameText->fetch("LAN:ErrorGameFull");
 		case RET_DUPLICATE_NAME:

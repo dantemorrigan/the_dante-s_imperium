@@ -318,7 +318,13 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
         TheLAN->init();
         const bool bound = TheLAN->SetDirectLocalIP(ip);
         buttonHost->winEnable(bound);
+#if defined(__ANDROID__)
+        // The network can change while this screen is visible. Join resolves
+        // the route anew, even when no LAN interface was present at open.
+        buttonJoin->winEnable(true);
+#else
         buttonJoin->winEnable(bound);
+#endif
 	}
 
 	UnsignedInt ip = TheLAN->GetLocalIP();

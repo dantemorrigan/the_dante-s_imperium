@@ -1,4 +1,5 @@
 #include "GameNetwork/DirectIPv4.h"
+#include "GameNetwork/DirectIPv4Route.h"
 #include <cassert>
 
 int main()
@@ -24,6 +25,11 @@ int main()
     static_assert(!acceptsDirectGuestPort(translated, 8086, false));
     static_assert(!acceptsDirectGuestPort(translated, 8086, true));
     static_assert(!acceptsDirectGuestPort(0, 0, true));
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    assert(rts::network::directIPv4SourceFor(0x7f000001, 8086) == 0x7f000001);
+    assert(rts::network::directIPv4SourceFor(0, 8086) == 0);
+    assert(rts::network::directIPv4SourceFor(0x7f000001, 0) == 0);
+#endif
     std::uint32_t ip = 0;
     assert(parseDirectIPv4("192.168.3.3", ip) && ip == 0xc0a80303);
     assert(parseDirectIPv4(" 203.0.113.53 (host) ", ip) && ip == 0xcb007135);

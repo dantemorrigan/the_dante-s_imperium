@@ -29,6 +29,10 @@
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/DirectIPv4.h"
+#if defined(__ANDROID__)
+#include "GameNetwork/DirectIPv4Route.h"
+#include "Common/AndroidMatchTrace.h"
+#endif
 #include "GameNetwork/networkutil.h"
 #include "Common/GlobalData.h"
 #include "Common/RandomValue.h"
@@ -745,7 +749,11 @@ void LANAPI::update()
 			/* 			fprintf(stderr, "[LAN86] action timeout action=ACT_JOIN local=%d.%d.%d.%d remote=%d.%d.%d.%d currentGame=%ls\n",
 				PRINTF_IP_AS_4_INTS(m_localIP), PRINTF_IP_AS_4_INTS(m_directConnectRemoteIP),
 				(m_currentGame != nullptr) ? m_currentGame->getName().str() : L"<null>"); */
-			OnGameJoin(RET_TIMEOUT, nullptr);
+#if defined(__ANDROID__)
+			if (m_directLobbyOnly)
+				traceAndroidMatch("Direct Connect: host announced a room but no join confirmation arrived");
+#endif
+			OnGameJoin(m_directLobbyOnly ? RET_DIRECT_NO_CONFIRMATION : RET_TIMEOUT, nullptr);
 			m_pendingAction = ACT_NONE;
 			m_currentGame = nullptr;
 			m_inLobby = true;
@@ -759,7 +767,11 @@ void LANAPI::update()
 		case ACT_JOINDIRECTCONNECT:
 			/* 			fprintf(stderr, "[LAN86] action timeout action=ACT_JOINDIRECTCONNECT local=%d.%d.%d.%d remote=%d.%d.%d.%d\n",
 				PRINTF_IP_AS_4_INTS(m_localIP), PRINTF_IP_AS_4_INTS(m_directConnectRemoteIP)); */
-			OnGameJoin(RET_TIMEOUT, nullptr);
+#if defined(__ANDROID__)
+			if (m_directLobbyOnly)
+				traceAndroidMatch("Direct Connect: no UDP lobby response");
+#endif
+			OnGameJoin(m_directLobbyOnly ? RET_DIRECT_NO_DISCOVERY : RET_TIMEOUT, nullptr);
 			m_pendingAction = ACT_NONE;
 			m_currentGame = nullptr;
 			m_inLobby = true;
@@ -871,6 +883,18 @@ void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
 		return;
 	}
 
+#if defined(__ANDROID__)
+	// The user may change Wi-Fi/mobile data while this menu remains open.
+	// Re-evaluate the exact destination at Join rather than using a saved adapter.
+	const auto routedIP = rts::network::directIPv4SourceFor(ipaddress, lobbyPort);
+	if (!routedIP || ((!m_directLobbyOnly || routedIP != m_localIP) && !SetDirectLocalIP(routedIP)))
+	{
+		traceAndroidMatch("Direct Connect: no usable local IPv4 route or lobby bind");
+		OnGameJoin(RET_DIRECT_NO_ROUTE, nullptr);
+		return;
+	}
+	traceAndroidMatch("Direct Connect: available IPv4 route; sending lobby probe");
+#endif
 	m_directConnectRemoteIP = ipaddress;
 	m_directAdvertisedHostIP = 0;
 	m_directGuestWireIP = 0;

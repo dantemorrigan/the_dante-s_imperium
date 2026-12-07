@@ -105,6 +105,9 @@ public:
 		RET_BUSY,						// OnGameCreate/Join/etc if another action is in progress
 		RET_UNKNOWN,				// Default message for oddity
 		RET_SIMULATION_MISMATCH,
+		RET_DIRECT_NO_ROUTE,       // Local failure before sending a Direct Connect probe.
+		RET_DIRECT_NO_DISCOVERY,   // No response from the host lobby.
+		RET_DIRECT_NO_CONFIRMATION,
 	};
 	UnicodeString getErrorStringFromReturnType( ReturnType ret );
 

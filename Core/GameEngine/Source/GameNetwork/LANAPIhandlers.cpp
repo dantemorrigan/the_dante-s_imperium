@@ -38,6 +38,9 @@
 #include "Common/UserPreferences.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/DirectIPv4.h"
+#if defined(__ANDROID__)
+#include "Common/AndroidMatchTrace.h"
+#endif
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/LANInterfaceDevice.h"
 #include "GameClient/MapUtil.h"
@@ -195,6 +198,10 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 				delete game;
 				return;
 			}
+#if defined(__ANDROID__)
+			if (m_directLobbyOnly)
+				traceAndroidMatch("Direct Connect: host lobby response arrived");
+#endif
 			RequestGameJoin(game, m_directConnectRemoteIP);
 		}
 	}
