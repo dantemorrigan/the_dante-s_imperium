@@ -16,7 +16,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 90
     env:
-      SOURCE_SHA: b1f52fd29863f790710c386c22d2e6105803370d
+      SOURCE_SHA: 09c5350ccd2b8e7d0d1aad0487479bf56a7efe8b
       VCPKG_SHA: ffc071e0c08432c60c9b64f00334c0227667931b
       NGMP_SERVER_HOST: online.generalsx.org
       NGMP_SERVER_PORT: '443'
