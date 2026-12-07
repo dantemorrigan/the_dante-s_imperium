@@ -18,5 +18,10 @@ Keep ordinary LAN on the existing **LAN IP** setting. Broadcast discovery and
 joining by IP are distinct checks: some tunnels route unicast but don't forward
 LAN broadcasts. Do not disable system firewall or VPN controls for the test.
 
+The current Direct Connect match path accepts exactly one remote human.
+Use the same build on both peers. The host listens for the lobby on UDP
+8086 and the match on UDP 8088. The guest need not forward a port; the
+match confirms its own UDP path rather than assuming it shares the lobby port.
+
 An internet match needs a reachable host endpoint; direct IP alone cannot
 guarantee access behind CGNAT, restrictive firewalls, or a VPN kill switch.

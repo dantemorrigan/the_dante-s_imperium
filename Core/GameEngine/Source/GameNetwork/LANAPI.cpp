@@ -38,6 +38,7 @@
 #include "GameLogic/GameLogic.h"
 
 #include "GameNetwork/LANInterfaceDevice.h"
+#include <random>
 
 static const UnsignedShort lobbyPort = 8086; ///< This is the UDP port used by all LANAPI communication
 
@@ -1017,14 +1018,52 @@ void LANAPI::RequestChat( UnicodeString message, ChatType format )
 	OnChat(m_name, m_localIP, message, format);
 }
 
+Int LANAPI::getDirectMatchPeerSlot() const
+{
+	if (!m_currentGame)
+		return -1;
+	const Int localSlot = m_currentGame->getLocalSlotNum();
+	if (localSlot < 0 || localSlot >= MAX_SLOTS)
+		return -1;
+	Int peer = -1;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		if (i == localSlot || !m_currentGame->getSlot(i)->isHuman())
+			continue;
+		if (peer >= 0)
+			return -1;
+		peer = i;
+	}
+	return peer;
+}
+
 void LANAPI::RequestGameStart()
 {
 	if (m_inLobby || !AmIHost())
 		return;
 
-	LANMessage msg;
+	LANMessage msg{};
 	msg.messageType = LANMessage::MSG_GAME_START;
-	fillInLANMessage( &msg );
+	fillInLANMessage(&msg);
+	if (m_directLobbyOnly)
+	{
+		if (getDirectMatchPeerSlot() < 0)
+		{
+			OnChat(L"SYSTEM", m_localIP, L"Direct Connect currently requires exactly one remote player.", LANCHAT_SYSTEM);
+			return;
+		}
+		std::random_device random;
+		for (auto& byte : m_directMatchToken)
+			byte = static_cast<std::uint8_t>(random());
+		if (!rts::network::validDirectMatchToken(m_directMatchToken))
+			return;
+		msg.DirectStart.version = rts::network::directMatchStartVersion;
+		std::copy(m_directMatchToken.begin(), m_directMatchToken.end(), msg.DirectStart.token);
+		// The lobby start was an unacknowledged datagram. Repeat the same
+		// ticket; a started guest ignores duplicate start notifications.
+		sendMessage(&msg);
+		sendMessage(&msg);
+	}
 	sendMessage(&msg);
 	m_transport->update(); // force a send
 

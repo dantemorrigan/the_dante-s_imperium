@@ -31,8 +31,6 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
-#include "gamespy/peer/peer.h"
-
 #include "Common/QuotedPrintable.h"
 #include "Common/OptionPreferences.h"
 #include "GameClient/AnimateWindowManager.h"
@@ -382,6 +380,8 @@ void NetworkDirectConnectUpdate( WindowLayout * layout, void *userData)
 	// We'll only be successful if we've requested to
 	if(isShuttingDown && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 		shutdownComplete(layout);
+	else if (!isShuttingDown && !LANbuttonPushed && TheLAN && TheShell->isAnimFinished())
+		TheLAN->update(); // Direct entry must also work without a visible LAN lobby.
 }
 
 //-------------------------------------------------------------------------------------------------

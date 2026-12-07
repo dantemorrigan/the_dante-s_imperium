@@ -36,6 +36,7 @@
 #include "GameNetwork/FrameMetrics.h"
 #include "GameNetwork/NetworkDefs.h"
 #include "GameNetwork/DisconnectManager.h"
+#include "GameNetwork/DirectMatchHandshake.h"
 
 class GameInfo;
 class NetCommandWrapperList;
@@ -77,6 +78,7 @@ public:
 //	void createConnections(UnsignedInt numberOfPlayers, UnsignedInt localSlot);
 	void setLocalAddress(UnsignedInt ip, UnsignedInt port);
 	void initTransport();
+	void setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host);
 	void processFrameTick(UnsignedInt frame);
 	void handleLocalPlayerLeaving(UnsignedInt frame);
 
@@ -148,6 +150,10 @@ public:
 
 private:
 	void doRelay();
+	rts::network::DirectMatchHandshake m_directMatch;
+	Int m_directMatchPeer = -1;
+	Bool m_directMatchHost = FALSE;
+	UnsignedInt m_lastDirectMatchProbe = 0;
 	void doKeepAlive();
 	void sendRemoteCommand(NetCommandRef *msg);
 	void ackCommand(NetCommandRef *ref, UnsignedInt localSlot);

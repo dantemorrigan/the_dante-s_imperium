@@ -342,6 +342,10 @@ void ConnectionManager::init()
  */
 void ConnectionManager::reset()
 {
+	m_directMatch = {};
+	m_directMatchPeer = -1;
+	m_directMatchHost = FALSE;
+	m_lastDirectMatchProbe = 0;
 //	if (m_transport == nullptr) {
 //		m_transport = new Transport;
 //	}
@@ -455,10 +459,41 @@ void ConnectionManager::destroyGameMessages() {
  * Get those commands and relay them to the appropriate Connection(s). We make the
  * assumption that a command will only be relayed once.
  */
+void ConnectionManager::setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host)
+{
+	if (slot < 0 || slot >= MAX_SLOTS || !m_connections[slot])
+		return;
+	auto* peer = m_connections[slot]->getUser();
+	m_directMatch = {peer->GetIPAddr(), peer->GetPort(), token, host != FALSE};
+	m_directMatchPeer = slot;
+	m_directMatchHost = host;
+	m_lastDirectMatchProbe = timeGetTime() - 250;
+}
+
 void ConnectionManager::doRelay() {
 	for (size_t i = 0; i < ARRAY_SIZE(m_transport->m_inBuffer); ++i) {
 		if (m_transport->m_inBuffer[i].length > 0) {
 			// This transport buffer has yet to be processed.
+
+			if (m_directMatchPeer >= 0)
+			{
+				using rts::network::DirectMatchPacket;
+				auto& entry = m_transport->m_inBuffer[i];
+				const auto result = m_directMatch.receive(entry.addr, entry.port,
+					reinterpret_cast<const std::uint8_t*>(entry.data), static_cast<std::size_t>(entry.length));
+				if (result == DirectMatchPacket::SendAck)
+				{
+					const auto reply = m_directMatch.ack();
+					if (auto* connection = m_connections[m_directMatchPeer])
+						connection->getUser()->SetPort(m_directMatch.port());
+					m_transport->queueSend(entry.addr, entry.port, reply.data(), static_cast<Int>(reply.size()));
+				}
+				if (result != DirectMatchPacket::Game)
+				{
+					entry.length = 0;
+					continue;
+				}
+			}
 
 			// make a NetPacket out of this data so it can be broken up into individual commands.
 			NetPacket packet(m_transport->m_inBuffer[i]);
@@ -1313,6 +1348,26 @@ void ConnectionManager::update(Bool isInGame) {
 
 	// take the packets from the transport, break them up into commands, and give them to the appropriate connections.
 	doRelay();
+
+	// Do not transmit simulation traffic to a guessed NAT port. The guest
+	// retries its small probe until the admitted host confirms the path.
+	if (m_directMatchPeer >= 0 && !m_directMatch.ready())
+	{
+		const auto now = timeGetTime();
+		if (!m_directMatchHost && now - m_lastDirectMatchProbe >= 250)
+		{
+			if (auto* connection = m_connections[m_directMatchPeer])
+			{
+				const auto probe = m_directMatch.probe();
+				auto* peer = connection->getUser();
+				m_transport->queueSend(peer->GetIPAddr(), peer->GetPort(),
+					probe.data(), static_cast<Int>(probe.size()));
+			}
+			m_lastDirectMatchProbe = now;
+		}
+		m_transport->doSend();
+		return;
+	}
 
 	// send any necessary keep-alive packets.
 	doKeepAlive();

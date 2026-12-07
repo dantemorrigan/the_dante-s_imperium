@@ -852,6 +852,14 @@ void LANAPI::handleGameStart( LANMessage *msg, UnsignedInt senderIP )
 {
 	if (!m_inLobby && m_currentGame && m_currentGame->getIP(0) == senderIP && !m_currentGame->isGameInProgress())
 	{
+		if (m_directLobbyOnly)
+		{
+			if (msg->DirectStart.version != rts::network::directMatchStartVersion || getDirectMatchPeerSlot() != 0)
+				return;
+			std::copy_n(msg->DirectStart.token, m_directMatchToken.size(), m_directMatchToken.begin());
+			if (!rts::network::validDirectMatchToken(m_directMatchToken))
+				return;
+		}
 		OnGameStart();
 	}
 }

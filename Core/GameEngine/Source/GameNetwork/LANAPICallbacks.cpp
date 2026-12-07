@@ -238,6 +238,8 @@ void LANAPI::OnGameStart()
 		TheNetwork->initTransport();
 
 		TheNetwork->parseUserList(m_currentGame);
+		if (m_directLobbyOnly)
+			TheNetwork->setDirectMatchPeer(getDirectMatchPeerSlot(), m_directMatchToken, AmIHost());
 
 		if (TheGameLogic->isInGame())
 			TheGameLogic->clearGameData();

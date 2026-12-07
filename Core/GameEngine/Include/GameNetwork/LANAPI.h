@@ -206,6 +206,13 @@ struct LANMessage
 			Int seconds;
 		} StartTimer;
 
+		// Direct Connect only; the legacy LAN start packet needs no payload.
+		struct
+		{
+			UnsignedInt version;
+			std::uint8_t token[rts::network::DirectMatchToken{}.size()];
+		} DirectStart;
+
 		// GameJoined is sent with REQUEST_GAME_LEAVE
 		struct
 		{
@@ -418,6 +425,8 @@ protected:
 		UnsignedShort port = 0;
 	};
 	std::array<DirectLobbyPeer, MAX_SLOTS> m_directLobbyPeers{};
+	rts::network::DirectMatchToken m_directMatchToken{};
+	Int getDirectMatchPeerSlot() const;
 	UnsignedShort directLobbyPeerPort(UnsignedInt ip) const;
 	void rememberDirectLobbyPeer(UnsignedInt ip, UnsignedShort port);
 
