@@ -50,6 +50,9 @@
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
 
+#include <algorithm>
+#include <vector>
+
 
 // window ids ------------------------------------------------------------------------------
 
@@ -77,104 +80,52 @@ static GameWindow *editPlayerName = nullptr;
 static GameWindow *comboboxRemoteIP = nullptr;
 static GameWindow *staticLocalIP = nullptr;
 
-void PopulateRemoteIPComboBox()
+// GeneralsX @bugfix Codex 07/12/2026 Keep history labels out of the IPv4 editor.
+static std::vector<UnsignedInt> LoadDirectRemoteIPs(const LANPreferences& prefs, Int count)
 {
-	LANPreferences userprefs;
-	GadgetComboBoxReset(comboboxRemoteIP);
-
-	Int numRemoteIPs = userprefs.getNumRemoteIPs();
-	Color white = GameMakeColor(255,255,255,255);
-
-	for (Int i = 0; i < numRemoteIPs; ++i)
+	std::vector<UnsignedInt> addresses;
+	for (Int i = 0; i < count; ++i)
 	{
-		UnicodeString entry;
-		entry = userprefs.getRemoteIPEntry(i);
-		GadgetComboBoxAddEntry(comboboxRemoteIP, entry, white);
+		AsciiString key;
+		key.format("RemoteIP%d", i);
+		const auto entry = prefs.find(key);
+		UnsignedInt ip = 0;
+		if (entry != prefs.end() && rts::network::parseSavedDirectIPv4(entry->second.str(), ip)
+			&& std::find(addresses.begin(), addresses.end(), ip) == addresses.end())
+			addresses.push_back(ip);
 	}
-
-	if (numRemoteIPs > 0)
-	{
-		GadgetComboBoxSetSelectedPos(comboboxRemoteIP, 0, TRUE);
-	}
-	userprefs.write();
+	return addresses;
 }
 
-void UpdateRemoteIPList()
+static void PopulateRemoteIPComboBox(const std::vector<UnsignedInt>& addresses)
 {
-	Int n1[4], n2[4];
-	LANPreferences prefs;
-	Int numEntries = GadgetComboBoxGetLength(comboboxRemoteIP);
-	Int currentSelection = -1;
-	GadgetComboBoxGetSelectedPos(comboboxRemoteIP, &currentSelection);
-	UnicodeString unisel = GadgetComboBoxGetText(comboboxRemoteIP);
-	AsciiString sel;
-	sel.translate(unisel);
-
-//	UnicodeString newEntry = prefs.getRemoteIPEntry(0);
-	UnicodeString newEntry = unisel;
-	UnicodeString newIP;
-	newEntry.nextToken(&newIP, L":");
-	Int numFields = swscanf(newIP.str(), L"%d.%d.%d.%d", &(n1[0]), &(n1[1]), &(n1[2]), &(n1[3]));
-
-	if (numFields != 4) {
-		// this is not a properly formatted IP, don't change a thing.
-		return;
-	}
-
-	prefs["RemoteIP0"] = sel;
-
-	Int currentINIEntry = 1;
-
-	for (Int i = 0; i < numEntries; ++i)
+	GadgetComboBoxReset(comboboxRemoteIP);
+	const Color white = GameMakeColor(255, 255, 255, 255);
+	for (const auto ip : addresses)
 	{
-		if (i != currentSelection)
-		{
-			GadgetComboBoxSetSelectedPos(comboboxRemoteIP, i, FALSE);
-			UnicodeString uni;
-			uni = GadgetComboBoxGetText(comboboxRemoteIP);
-			AsciiString ascii;
-			ascii.translate(uni);
-
-			// prevent more than one copy of an IP address from being put in the list.
-			if (currentSelection == -1)
-			{
-				UnicodeString oldEntry = uni;
-				UnicodeString oldIP;
-				oldEntry.nextToken(&oldIP, L":");
-
-				swscanf(oldIP.str(), L"%d.%d.%d.%d", &(n2[0]), &(n2[1]), &(n2[2]), &(n2[3]));
-
-				Bool isEqual = TRUE;
-				for (Int i = 0; (i < 4) && (isEqual == TRUE); ++i) {
-					if (n1[i] != n2[i]) {
-						isEqual = FALSE;
-					}
-				}
-				// check to see if this is a duplicate or if this is not a properly formatted IP address.
-				if (isEqual == TRUE)
-				{
-					--numEntries;
-					continue;
-				}
-			}
-			AsciiString temp;
-			temp.format("RemoteIP%d", currentINIEntry);
-			++currentINIEntry;
-			prefs[temp.str()] = ascii;
-		}
+		UnicodeString text;
+		text.translate(rts::network::formatDirectIPv4(ip).data());
+		GadgetComboBoxAddEntry(comboboxRemoteIP, text, white);
 	}
-
-	if (currentSelection == -1)
+	if (!addresses.empty())
 	{
-		++numEntries;
+		GadgetComboBoxSetSelectedPos(comboboxRemoteIP, 0, TRUE);
+		UnicodeString text;
+		text.translate(rts::network::formatDirectIPv4(addresses.front()).data());
+		GadgetComboBoxSetText(comboboxRemoteIP, text);
 	}
+}
 
-	AsciiString numRemoteIPs;
-	numRemoteIPs.format("%d", numEntries);
-
-	prefs["NumRemoteIPs"] = numRemoteIPs;
-
-	prefs.write();
+static void SaveDirectRemoteIPs(LANPreferences& prefs, const std::vector<UnsignedInt>& addresses)
+{
+	Int index = 0;
+	for (const auto ip : addresses)
+	{
+		AsciiString key;
+		key.format("RemoteIP%d", index++);
+		prefs[key].set(rts::network::formatDirectIPv4(ip).data());
+	}
+	prefs.setInt("NumRemoteIPs", index);
 }
 
 void HostDirectConnectGame()
@@ -228,10 +179,12 @@ void JoinDirectConnectGame()
 
 	LANPreferences prefs;
 	prefs["UserName"] = UnicodeStringToQuotedPrintable(name);
+	auto addresses = LoadDirectRemoteIPs(prefs, prefs.getNumRemoteIPs());
+	addresses.erase(std::remove(addresses.begin(), addresses.end(), ipaddress), addresses.end());
+	addresses.insert(addresses.begin(), ipaddress);
+	SaveDirectRemoteIPs(prefs, addresses);
 	prefs.write();
-
-	UpdateRemoteIPList();
-	PopulateRemoteIPComboBox();
+	PopulateRemoteIPComboBox(addresses);
 
 	name.truncateTo(g_lanPlayerNameLength);
 	TheLAN->RequestSetName(name);
@@ -287,7 +240,7 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
 
 	GadgetTextEntrySetText(editPlayerName, name);
 
-	PopulateRemoteIPComboBox();
+	PopulateRemoteIPComboBox(LoadDirectRemoteIPs(userprefs, userprefs.getNumRemoteIPs()));
 
 	UnicodeString ipstr;
 

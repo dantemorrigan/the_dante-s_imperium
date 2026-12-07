@@ -1,6 +1,8 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <cstdio>
 #include <string_view>
 
 namespace rts::network {
@@ -31,13 +33,19 @@ constexpr bool parseDirectIPv4(std::string_view input, std::uint32_t& result)
     while (!input.empty() && (input.back() == ' ' || input.back() == '\t'))
         input.remove_suffix(1);
 
-    // Saved entries are displayed as "address (player name)".
-    if (const auto label = input.find('('); label != std::string_view::npos) {
-        if (input.back() != ')')
+    // GeneralsX @bugfix Codex 07/12/2026 Read addresses from older decorated entries.
+    if (const auto decoration = input.find_first_of("(["); decoration != std::string_view::npos) {
+        const char closing = input[decoration] == '(' ? ')' : ']';
+        if (input.back() != closing)
             return false;
-        input = input.substr(0, label);
-        while (!input.empty() && input.back() == ' ')
+        if (decoration == 0) {
+            input.remove_prefix(1);
             input.remove_suffix(1);
+        } else {
+            input = input.substr(0, decoration);
+            while (!input.empty() && (input.back() == ' ' || input.back() == '\t'))
+                input.remove_suffix(1);
+        }
     }
 
     std::uint32_t address = 0;
@@ -65,6 +73,24 @@ constexpr bool parseDirectIPv4(std::string_view input, std::uint32_t& result)
         return false;
     result = address;
     return true;
+}
+
+// Old preferences also used "address:quoted player name".
+constexpr bool parseSavedDirectIPv4(std::string_view input, std::uint32_t& result)
+{
+    if (parseDirectIPv4(input, result))
+        return true;
+    const auto separator = input.find(':');
+    return separator != std::string_view::npos && parseDirectIPv4(input.substr(0, separator), result);
+}
+
+inline std::array<char, 16> formatDirectIPv4(std::uint32_t address)
+{
+    std::array<char, 16> text{};
+    std::snprintf(text.data(), text.size(), "%u.%u.%u.%u",
+        unsigned(address >> 24), unsigned((address >> 16) & 255),
+        unsigned((address >> 8) & 255), unsigned(address & 255));
+    return text;
 }
 
 } // namespace rts::network

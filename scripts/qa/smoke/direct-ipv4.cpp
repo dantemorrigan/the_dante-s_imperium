@@ -35,6 +35,18 @@ int main()
     assert(parseDirectIPv4(" 203.0.113.53 (host) ", ip) && ip == 0xcb007135);
     assert(parseDirectIPv4("10.0.0.1", ip) && ip == 0x0a000001);
     assert(parseDirectIPv4("192.0.2.1(saved host)", ip) && ip == 0xc0000201);
+    constexpr std::uint32_t savedAddress = 0xc000020a;
+    for (auto saved : {"192.0.2.10:Old=20Room", "[192.0.2.10]", "(192.0.2.10)",
+                       "192.0.2.10 (Old Room)", "192.0.2.10 [Old Room]"}) {
+        assert(rts::network::parseSavedDirectIPv4(saved, ip) && ip == savedAddress);
+        const auto firstJoin = rts::network::formatDirectIPv4(ip);
+        assert(std::string_view(firstJoin.data()) == "192.0.2.10");
+        assert(parseDirectIPv4(firstJoin.data(), ip) && ip == savedAddress);
+        const auto repeatJoin = rts::network::formatDirectIPv4(ip);
+        assert(repeatJoin == firstJoin);
+    }
+    assert(!rts::network::parseSavedDirectIPv4("[256.0.2.10]", ip) && ip == savedAddress);
+    assert(!parseDirectIPv4("[192.0.2.10]:8086", ip) && ip == savedAddress);
     for (auto bad : {"", "1.2.3", "1.2.3.4.5", "1.2.3.-1", "256.0.0.1",
                       "0.0.0.0", "224.1.1.1", "255.255.255.255", "1.2.3.4:8086",
                       "1.2.3.4 xyz", "1.2.3.4 (host", "0012.34.56.78"}) {
