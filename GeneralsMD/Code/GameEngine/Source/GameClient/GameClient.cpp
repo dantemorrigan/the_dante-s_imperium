@@ -40,6 +40,7 @@
 #include "Common/ActionManager.h"
 #include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
+#include "Common/AndroidMatchTrace.h"
 #include "Common/GameState.h"
 #include "Common/Recorder.h"
 #include "Common/GameUtility.h"
@@ -769,7 +770,13 @@ void GameClient::update()
 
 		if (m_drawingEnabled)
 		{
+#if defined(__ANDROID__)
+			androidMatchObserveStage(AndroidMatchStage::Draw);
+#endif
 			TheDisplay->DRAW();
+#if defined(__ANDROID__)
+			androidMatchObserveStage(AndroidMatchStage::Client);
+#endif
 		}
 	}
 

@@ -58,6 +58,7 @@
 #include "StdDevice/Common/StdLocalFileSystem.h"
 #include "Common/BIGFileSystem.h"
 #include "Common/FramePacer.h"
+#include "Common/AndroidMatchTrace.h"
 #include "Common/GlobalData.h"
 #include "Common/MessageStream.h"
 #include "Common/AudioAffect.h"
@@ -463,6 +464,11 @@ void SDL3GameEngine::reset(void)
  */
 void SDL3GameEngine::update(void)
 {
+#if defined(__ANDROID__)
+	const bool playingLan = TheGameLogic && TheNetwork && TheGameLogic->isInLanGame()
+		&& !TheGameLogic->isLoadingMap();
+	androidMatchObserveFrame(playingLan, playingLan ? TheGameLogic->getFrame() : 0);
+#endif
 	pollSDL3Events();
 	GameEngine::update();
 }
@@ -470,6 +476,50 @@ void SDL3GameEngine::update(void)
 /**
  * From GameEngine: execute() - main game loop
  */
+#if defined(__ANDROID__)
+namespace {
+struct AndroidMatchWatchdog
+{
+	std::uint64_t lastReport = 0;
+	std::uint64_t stallStamp = 0;
+
+	static Uint32 SDLCALL tick(void* opaque, SDL_TimerID, Uint32 interval)
+	{
+		auto& state = *static_cast<AndroidMatchWatchdog*>(opaque);
+		const auto sample = androidMatchStageStamp.load(std::memory_order_acquire);
+		if (!sample) {
+			state.lastReport = 0;
+			state.stallStamp = 0;
+			return interval;
+		}
+
+		const auto now = androidMatchMonotonicMs();
+		const auto age = now - (sample >> 8);
+		const auto frame = androidMatchLogicFrame.load(std::memory_order_relaxed);
+		const auto stage = static_cast<AndroidMatchStage>(sample & 0xFF);
+		if (age >= 2500) {
+			if (state.stallStamp != sample) {
+				traceAndroidMatch("LAN watchdog: main thread stopped at %s, frame %u, age %llu ms",
+					androidMatchStageName(stage), frame, static_cast<unsigned long long>(age));
+				state.stallStamp = sample;
+			}
+		} else {
+			if (state.stallStamp) {
+				traceAndroidMatch("LAN watchdog: main thread resumed, frame %u", frame);
+				state.stallStamp = 0;
+			}
+			if (!state.lastReport || now - state.lastReport >= 15000) {
+				traceAndroidMatch("LAN watchdog: heartbeat, simulation frame %u, phase %s",
+					frame, androidMatchStageName(stage));
+				state.lastReport = now;
+			}
+		}
+		return interval;
+	}
+};
+}
+#endif
+
 void SDL3GameEngine::execute(void)
 {
 	fprintf(stderr, "INFO: SDL3GameEngine::execute() - entering main loop\n");
@@ -483,7 +533,18 @@ void SDL3GameEngine::execute(void)
 	emscripten_set_main_loop_arg(browserFrame, this, 0, true);
 	emscripten_set_main_loop_timing(EM_TIMING_SETTIMEOUT, 16);
 #else
+#if defined(__ANDROID__)
+	static AndroidMatchWatchdog watchdog;
+	const SDL_TimerID timer = SDL_AddTimer(500, AndroidMatchWatchdog::tick, &watchdog);
+	if (!timer)
+		traceAndroidMatch("LAN watchdog: could not start: %s", SDL_GetError());
+#endif
 	GameEngine::execute();
+#if defined(__ANDROID__)
+	androidMatchObserveFrame(false, 0);
+	if (timer)
+		SDL_RemoveTimer(timer);
+#endif
 	fprintf(stderr, "INFO: SDL3GameEngine::execute() - exited main loop\n");
 #endif
 }
@@ -573,24 +634,40 @@ void SDL3GameEngine::pollSDL3Events(void)
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
+#if defined(__ANDROID__)
+				androidMatchObserveStage(AndroidMatchStage::FocusGained);
+#endif
 				m_IsActive = true;
+#if !defined(__ANDROID__)
 				if (TheAudio) {
 					TheAudio->unmuteAudio(AudioManager::MuteAudioReason_WindowFocus);
 				}
+#endif
 				if (TheMouse) {
 					TheMouse->regainFocus();
 					TheMouse->refreshCursorCapture();
 				}
+#if defined(__ANDROID__)
+				androidMatchObserveStage(AndroidMatchStage::Events);
+#endif
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:
+#if defined(__ANDROID__)
+				androidMatchObserveStage(AndroidMatchStage::FocusLost);
+#endif
 #if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
 				SDL3TouchControls::cancel();
 #endif
 				m_IsActive = false;
+				// Android can lose focus to a transient system overlay while the
+				// Activity stays resumed. Do not run synchronous volume changes
+				// on the simulation thread for those focus notifications.
+#if !defined(__ANDROID__)
 				if (TheAudio && !TheAudio->getAudioSettings()->m_playAudioInBackground) {
 					TheAudio->muteAudio(AudioManager::MuteAudioReason_WindowFocus);
 				}
+#endif
 				if (m_IsTextInputActive) {
 					SDL_StopTextInput(m_SDLWindow);
 					m_IsTextInputActive = false;
@@ -599,6 +676,9 @@ void SDL3GameEngine::pollSDL3Events(void)
 				if (TheMouse) {
 					TheMouse->loseFocus();
 				}
+#if defined(__ANDROID__)
+				androidMatchObserveStage(AndroidMatchStage::Events);
+#endif
 				break;
 
 			case SDL_EVENT_WINDOW_MOUSE_ENTER:

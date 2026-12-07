@@ -1,6 +1,11 @@
 package io.github.dantemorrigan.imperium;
 
+import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.system.ErrnoException;
 import android.system.Os;
 import java.io.File;
@@ -32,6 +37,38 @@ public final class GameActivity extends SDLActivity {
             android.util.Log.e("Imperium", "Could not set private runtime paths", e);
         }
         super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        enterImmersiveMode();
+    }
+
+    private void enterImmersiveMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controls = getWindow().getInsetsController();
+            if (controls != null) {
+                controls.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controls.hide(WindowInsets.Type.systemBars());
+                return;
+            }
+        }
+        getWindow().getDecorView().setSystemUiVisibility(
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION);
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        android.util.Log.i("Imperium", "Window focus: " + hasFocus);
+        if (hasFocus) enterImmersiveMode();
+    }
+
+    @Override protected void onPause() {
+        android.util.Log.i("Imperium", "Activity paused");
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        android.util.Log.i("Imperium", "Activity resumed");
     }
 
     @Override public void setOrientationBis(int w, int h, boolean resizable, String hint) {

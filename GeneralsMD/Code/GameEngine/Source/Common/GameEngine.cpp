@@ -39,6 +39,7 @@
 #include "Common/PlayerList.h"
 #include "Common/GameAudio.h"
 #include "Common/GameEngine.h"
+#include "Common/AndroidMatchTrace.h"
 #include "Common/INI.h"
 #include "Common/INIException.h"
 #if defined(__ANDROID__)
@@ -1174,12 +1175,24 @@ void GameEngine::update()
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
+#if defined(__ANDROID__)
+			androidMatchObserveStage(AndroidMatchStage::Audio);
+#endif
 			TheAudio->UPDATE();
+#if defined(__ANDROID__)
+			androidMatchObserveStage(AndroidMatchStage::Client);
+#endif
 			TheGameClient->UPDATE();
+#if defined(__ANDROID__)
+			androidMatchObserveStage(AndroidMatchStage::Messages);
+#endif
 			TheMessageStream->propagateMessages();
 
 			if (TheNetwork != nullptr)
 			{
+#if defined(__ANDROID__)
+				androidMatchObserveStage(AndroidMatchStage::Network);
+#endif
 				TheNetwork->UPDATE();
 			}
 
@@ -1208,6 +1221,9 @@ void GameEngine::update()
 				if (TheFramePacer->isGameHalted())
 					break;
 			}
+#if defined(__ANDROID__)
+			androidMatchObserveStage(AndroidMatchStage::Logic);
+#endif
 			TheGameLogic->UPDATE();
 
 			if (!TheFramePacer->isTimeFrozen())
@@ -1300,6 +1316,9 @@ void GameEngine::executeFrame()
 		// also throttles the input sampling rate. A low FPS cap therefore makes the mouse feel
 		// laggy (hard to click moving units) even though the fixed 30 Hz simulation is unchanged.
 		// See RenderFpsPreset::s_fpsValues in FrameRateLimit.cpp for the full explanation.
+#if defined(__ANDROID__)
+		androidMatchObserveStage(AndroidMatchStage::Pacing);
+#endif
 		TheFramePacer->update();
 
 		// NOTE: TheDisplay->draw() is called via TheGameClient->UPDATE() above.
