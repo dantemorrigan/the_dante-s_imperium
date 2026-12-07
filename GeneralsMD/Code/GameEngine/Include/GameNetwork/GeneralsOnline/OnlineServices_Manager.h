@@ -5,6 +5,7 @@
 #define ONLINE_SERVICES_MANAGER_H
 
 #include "GameNetwork/GeneralsOnline/NGMPWebSocket.h"
+#include "GameNetwork/GeneralsOnline/MatchmakingRequestQueue.h"
 #include "Common/GameDefines.h"
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 
@@ -23,6 +24,7 @@
 #include <memory>
 #include <thread>
 #include <atomic>
+#include <cstdint>
 #include <chrono>
 #include <unordered_map>
 #include <type_traits>
@@ -62,11 +64,14 @@ struct NGMPEvent {
         EVENT_MATCHMAKING_MATCH_FOUND,
         EVENT_MATCHMAKING_MESSAGE,
         EVENT_MOTD_FETCHED,
-        EVENT_OUTCOME_COMMITTED
+        EVENT_OUTCOME_COMMITTED,
+        EVENT_MATCHMAKING_REQUEST_ACCEPTED,
+        EVENT_MATCHMAKING_REQUEST_FAILED
     };
 
     Type type = EVENT_NONE;
     std::string payload;
+    std::uint64_t matchmakingAttempt = 0;
 };
 
 struct NGMPLobby {
@@ -212,7 +217,7 @@ public:
     // Async playlists fetch
     void requestPlaylistsAsync();
     const std::vector<PlaylistEntry>& getPlaylists() const { return m_playlists; }
-    void startMatchmakingAsync(uint16_t playlistID, const std::vector<int>& selectedMapIndexes);
+    std::uint64_t startMatchmakingAsync(uint16_t playlistID, const std::vector<int>& selectedMapIndexes);
     void cancelMatchmakingAsync();
     void widenMatchmakingAsync();
 
@@ -312,6 +317,8 @@ private:
     std::thread m_lobbyThread;
 
     // Matchmaking state
+    NGMP::MatchmakingRequestQueue m_matchmakingRequests;
+    std::uint64_t m_matchmakingAttempt = 0; // Main-thread sequence for local PUT results.
     std::atomic<bool> m_playlistsRequestInFlight = false;
     std::vector<PlaylistEntry> m_playlists;
     std::thread m_playlistsThread;

@@ -44,6 +44,7 @@
 #include "GameNetwork/GeneralsOnline/OnlineServices_LobbyInterface.h"
 #include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 #include "GameNetwork/GeneralsOnline/NGMPGame.h"
+#include "GameNetwork/GeneralsOnline/MatchmakingRequestStatus.h"
 #include "Common/GlobalData.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GameText.h"
@@ -144,6 +145,15 @@ static const Image *selectedImage = nullptr;
 static const Image *unselectedImage = nullptr;
 #if defined(SAGE_USE_NGMP)
 static std::vector<int> s_qmRowToPlaylistMapIndex;
+static std::uint64_t s_matchmakingAttempt = 0;
+
+static void cancelQuickMatchSearch()
+{
+	if (s_matchmakingAttempt != 0) {
+		s_matchmakingAttempt = 0;
+		NGMP_OnlineServicesManager::getInstance().cancelMatchmakingAsync();
+	}
+}
 #endif
 
 // GeneralsX @feature fbraz3 27/09/2026 Map QuickMatch listbox rows to clickable URLs
@@ -1078,7 +1088,7 @@ void WOLQuickMatchMenuShutdown( WindowLayout *layout, void *userData )
 	{
 		TheGameSpyInfo->unregisterTextWindow(quickmatchTextWindow);
 	}
-	NGMP_OnlineServicesManager::getInstance().cancelMatchmakingAsync();
+	cancelQuickMatchSearch();
 #else
 	if (TheGameSpyInfo && quickmatchTextWindow)
 	{
@@ -1210,6 +1220,25 @@ void WOLQuickMatchMenuUpdate( WindowLayout * layout, void *userData)
 				populateQuickMatchMapSelectListbox(pref);
 				UpdateStartButton();
 			}
+		} else if (ev.type == NGMPEvent::EVENT_MATCHMAKING_REQUEST_ACCEPTED ||
+			ev.type == NGMPEvent::EVENT_MATCHMAKING_REQUEST_FAILED) {
+			if (!NGMP::isCurrentMatchmakingRequest(s_matchmakingAttempt, ev.matchmakingAttempt))
+				continue;
+
+			UnicodeString uMsg = NGMP::UTF8ToUnicode(ev.payload);
+			Int idx = GadgetListBoxAddEntryText(quickmatchTextWindow, uMsg, GameSpyColor[GSCOLOR_DEFAULT], -1, -1);
+			GadgetListBoxSetItemData(quickmatchTextWindow, (void*)(intptr_t)-1, idx);
+			if (ev.type == NGMPEvent::EVENT_MATCHMAKING_REQUEST_FAILED) {
+				s_matchmakingAttempt = 0;
+				buttonWiden->winEnable(FALSE);
+				buttonStart->winHide(FALSE);
+				buttonStop->winHide(TRUE);
+				enableOptionsGadgets(TRUE);
+				UpdateStartButton();
+				buttonBack->winEnable(TRUE);
+			} else {
+				buttonWiden->winEnable(TRUE);
+			}
 		} else if (ev.type == NGMPEvent::EVENT_MATCHMAKING_MESSAGE) {
 			UnicodeString uMsg = NGMP::UTF8ToUnicode(ev.payload);
 			Int idx = GadgetListBoxAddEntryText(quickmatchTextWindow, uMsg, GameSpyColor[GSCOLOR_DEFAULT], -1, -1);
@@ -1222,6 +1251,7 @@ void WOLQuickMatchMenuUpdate( WindowLayout * layout, void *userData)
 				lowerMsg.find("cancel") != std::string::npos ||
 				lowerMsg.find("fail") != std::string::npos ||
 				lowerMsg.find("could not") != std::string::npos) {
+				s_matchmakingAttempt = 0;
 				buttonWiden->winEnable(FALSE);
 				buttonStart->winHide(FALSE);
 				buttonStart->winEnable(TRUE);
@@ -1230,6 +1260,7 @@ void WOLQuickMatchMenuUpdate( WindowLayout * layout, void *userData)
 				buttonBack->winEnable(TRUE);
 			}
 		} else if (ev.type == NGMPEvent::EVENT_MATCHMAKING_MATCH_FOUND) {
+			s_matchmakingAttempt = 0;
 			buttonBack->winEnable(TRUE);
 			buttonStop->winEnable(FALSE);
 			buttonWiden->winEnable(FALSE);
@@ -1847,14 +1878,14 @@ WindowMsgHandledType WOLQuickMatchMenuSystem( GameWindow *window, UnsignedInt ms
 				if ( controlID == buttonStopID )
 				{
 #if defined(SAGE_USE_NGMP)
-					NGMP_OnlineServicesManager::getInstance().cancelMatchmakingAsync();
+					cancelQuickMatchSearch();
 					buttonWiden->winEnable(FALSE);
 					buttonStart->winHide(FALSE);
 					buttonStart->winEnable(TRUE);
 					buttonStop->winHide(TRUE);
 					enableOptionsGadgets(TRUE);
 					buttonBack->winEnable(TRUE);
-					UnicodeString msg(L"Matchmaking cancelled.");
+					UnicodeString msg(L"QuickMatch stopped on this client.");
 					Int idx = GadgetListBoxAddEntryText(quickmatchTextWindow, msg, GameSpyColor[GSCOLOR_DEFAULT], -1, -1);
 					GadgetListBoxSetItemData(quickmatchTextWindow, (void*)(intptr_t)-1, idx);
 #else
@@ -1925,9 +1956,9 @@ WindowMsgHandledType WOLQuickMatchMenuSystem( GameWindow *window, UnsignedInt ms
 								break;
 							}
 
-							NGMP_OnlineServicesManager::getInstance().startMatchmakingAsync(pl.PlaylistID, selectedMaps);
-							
-							buttonWiden->winEnable(TRUE);
+							s_matchmakingAttempt = NGMP_OnlineServicesManager::getInstance().startMatchmakingAsync(pl.PlaylistID, selectedMaps);
+
+							buttonWiden->winEnable(FALSE);
 							buttonStart->winHide(TRUE);
 							buttonStop->winHide(FALSE);
 							buttonStop->winEnable(TRUE);
@@ -1935,7 +1966,7 @@ WindowMsgHandledType WOLQuickMatchMenuSystem( GameWindow *window, UnsignedInt ms
 							buttonBack->winEnable(TRUE);
 
 							UnicodeString startMsg;
-							startMsg.format(L"Searching for %hs match...", pl.Name.c_str());
+							startMsg.format(L"Joining the %hs QuickMatch queue...", pl.Name.c_str());
 							Int idx = GadgetListBoxAddEntryText(quickmatchTextWindow, startMsg, GameSpyColor[GSCOLOR_DEFAULT], -1, -1);
 							GadgetListBoxSetItemData(quickmatchTextWindow, (void*)(intptr_t)-1, idx);
 						}
@@ -2123,7 +2154,7 @@ WindowMsgHandledType WOLQuickMatchMenuSystem( GameWindow *window, UnsignedInt ms
 				{
 					buttonPushed = true;
 #if defined(SAGE_USE_NGMP)
-					NGMP_OnlineServicesManager::getInstance().cancelMatchmakingAsync();
+					cancelQuickMatchSearch();
 #else
 					TheGameSpyInfo->leaveGroupRoom();
 #endif

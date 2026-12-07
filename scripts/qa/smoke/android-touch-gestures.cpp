@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Run with: c++ -std=c++17 -ICore/GameEngineDevice/Include \
-// scripts/qa/smoke/android-touch-gestures.cpp -o /tmp/gx-touch-check
+// Compile with C++17 and add Core/GameEngineDevice/Include to the include path.
 #include "SDL3Device/TouchGestures.h"
 #include <cassert>
 #include <limits>

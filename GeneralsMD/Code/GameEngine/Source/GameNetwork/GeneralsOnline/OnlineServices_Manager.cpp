@@ -1,5 +1,6 @@
 #include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
 #include "GameNetwork/GeneralsOnline/NGMPGame.h"
+#include "GameNetwork/GeneralsOnline/MatchmakingRequestStatus.h"
 #include "GameNetwork/GeneralsOnline/NetworkMesh.h"
 #include "GameNetwork/GeneralsOnline/NGMP_Helpers.h"
 #include "GameNetwork/GeneralsOnline/ngmp_curl_utils.h"
@@ -33,6 +34,7 @@ NetworkMesh* NGMP_OnlineServicesManager::GetNetworkMesh() {
 
 NGMP_OnlineServicesManager::NGMP_OnlineServicesManager() = default;
 NGMP_OnlineServicesManager::~NGMP_OnlineServicesManager() {
+    m_matchmakingRequests.drain();
     shutdown();
     stopReplayWorker();
 }
@@ -1241,16 +1243,32 @@ void NGMP_OnlineServicesManager::requestPlaylistsAsync() {
     });
 }
 
-void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, const std::vector<int>& selectedMapIndexes) {
-    std::thread([this, playlistID, selectedMapIndexes]() {
+std::uint64_t NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, const std::vector<int>& selectedMapIndexes) {
+    const auto attempt = ++m_matchmakingAttempt;
+    const auto authToken = getAuthToken();
+    const auto exeCRC = TheGlobalData ? TheGlobalData->m_exeCRC : 0;
+    const auto iniCRC = TheGlobalData ? TheGlobalData->m_iniCRC : 0;
+
+    const auto session = getSessionGeneration();
+
+    m_matchmakingRequests.submit([this, session, attempt, playlistID, selectedMapIndexes, authToken, exeCRC, iniCRC]() {
+        if (session != getSessionGeneration())
+            return;
         CURL* curl = curl_easy_init();
-        if (!curl) return;
+        if (!curl) {
+            NGMPEvent event;
+            event.type = NGMPEvent::EVENT_MATCHMAKING_REQUEST_FAILED;
+            event.payload = "Could not initialize the QuickMatch connection. Try again.";
+            event.matchmakingAttempt = attempt;
+            postEvent(event);
+            return;
+        }
 
         json payload;
         payload["playlist"] = playlistID;
         payload["maps"] = selectedMapIndexes;
-        payload["exe_crc"] = TheGlobalData ? TheGlobalData->m_exeCRC : 0;
-        payload["ini_crc"] = TheGlobalData ? TheGlobalData->m_iniCRC : 0;
+        payload["exe_crc"] = exeCRC;
+        payload["ini_crc"] = iniCRC;
         payload["anticheat_id"] = -1;
 
         std::string payloadStr = payload.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -1259,7 +1277,7 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
 
         struct curl_slist* headers = nullptr;
         headers = curl_slist_append(headers, "Content-Type: application/json");
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        std::string authHeader = "Authorization: Bearer " + authToken;
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1277,18 +1295,37 @@ void NGMP_OnlineServicesManager::startMatchmakingAsync(uint16_t playlistID, cons
         curl_slist_free_all(headers);
         curl_easy_cleanup(curl);
 
-        if (res == CURLE_OK && (httpCode == 200 || httpCode == 201 || httpCode == 204)) {
+        NGMPEvent event;
+        event.matchmakingAttempt = attempt;
+        const auto status = NGMP::classifyMatchmakingRequest(res == CURLE_OK, httpCode);
+        if (status == NGMP::MatchmakingRequestStatus::Accepted) {
+            event.type = NGMPEvent::EVENT_MATCHMAKING_REQUEST_ACCEPTED;
+            event.payload = "QuickMatch queue joined. Waiting for another player.";
             fprintf(stderr, "[NGMP] Matchmaking request accepted (http=%ld)\n", httpCode);
-            fflush(stderr);
         } else {
+            event.type = NGMPEvent::EVENT_MATCHMAKING_REQUEST_FAILED;
+            if (status == NGMP::MatchmakingRequestStatus::ConnectionFailed) {
+                event.payload = "No response from the QuickMatch service. Try again.";
+            } else {
+                event.payload = "QuickMatch request rejected (HTTP " + std::to_string(httpCode) + ").";
+                if (httpCode == 401 || httpCode == 403) {
+                    event.payload += " Sign in again before retrying.";
+                }
+            }
             fprintf(stderr, "[NGMP] Failed to start matchmaking (curl=%d, http=%ld)\n", res, httpCode);
-            fflush(stderr);
         }
-    }).detach();
+        fflush(stderr);
+        postEvent(event);
+    });
+    return attempt;
 }
 
 void NGMP_OnlineServicesManager::cancelMatchmakingAsync() {
-    std::thread([this]() {
+    const auto authToken = getAuthToken();
+    const auto session = getSessionGeneration();
+    m_matchmakingRequests.submit([this, session, authToken]() {
+        if (session != getSessionGeneration())
+            return;
         CURL* curl = curl_easy_init();
         if (!curl) return;
 
@@ -1296,7 +1333,7 @@ void NGMP_OnlineServicesManager::cancelMatchmakingAsync() {
         NGMP::Internal::CurlResponse response;
 
         struct curl_slist* headers = nullptr;
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        std::string authHeader = "Authorization: Bearer " + authToken;
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1313,18 +1350,22 @@ void NGMP_OnlineServicesManager::cancelMatchmakingAsync() {
         curl_slist_free_all(headers);
         curl_easy_cleanup(curl);
 
-        if (res == CURLE_OK && httpCode == 200) {
+        if (res == CURLE_OK && (httpCode == 200 || httpCode == 204)) {
             fprintf(stderr, "[NGMP] Matchmaking cancelled successfully\n");
             fflush(stderr);
         } else {
             fprintf(stderr, "[NGMP] Failed to cancel matchmaking (curl=%d, http=%ld)\n", res, httpCode);
             fflush(stderr);
         }
-    }).detach();
+    });
 }
 
 void NGMP_OnlineServicesManager::widenMatchmakingAsync() {
-    std::thread([this]() {
+    const auto authToken = getAuthToken();
+    const auto session = getSessionGeneration();
+    m_matchmakingRequests.submit([this, session, authToken]() {
+        if (session != getSessionGeneration())
+            return;
         CURL* curl = curl_easy_init();
         if (!curl) return;
 
@@ -1332,7 +1373,7 @@ void NGMP_OnlineServicesManager::widenMatchmakingAsync() {
         NGMP::Internal::CurlResponse response;
 
         struct curl_slist* headers = nullptr;
-        std::string authHeader = "Authorization: Bearer " + m_authToken;
+        std::string authHeader = "Authorization: Bearer " + authToken;
         headers = curl_slist_append(headers, authHeader.c_str());
 
         curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
@@ -1357,7 +1398,7 @@ void NGMP_OnlineServicesManager::widenMatchmakingAsync() {
             fprintf(stderr, "[NGMP] Failed to widen matchmaking search (curl=%d, http=%ld)\n", res, httpCode);
             fflush(stderr);
         }
-    }).detach();
+    });
 }
 
 bool NGMP_OnlineServicesManager::hasGlobalStats() const {

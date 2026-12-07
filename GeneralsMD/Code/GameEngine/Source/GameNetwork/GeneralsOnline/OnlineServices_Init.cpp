@@ -121,6 +121,7 @@ void NGMP_OnlineServicesManager::shutdown() {
     }
 
     m_shuttingDown = true;
+    m_matchmakingRequests.drain();
 
     fprintf(stderr, "[NGMP] Shutting down NGMP Online Services\n");
     fflush(stderr);
