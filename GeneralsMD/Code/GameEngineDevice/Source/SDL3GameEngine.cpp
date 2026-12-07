@@ -41,6 +41,7 @@
 #endif
 #include "SDL3Device/GameClient/SDL3Mouse.h"
 #include "SDL3Device/GameClient/SDL3Keyboard.h"
+#include "SDL3Device/SDL3MacTrackpad.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/GameWindow.h"
@@ -617,10 +618,19 @@ void SDL3GameEngine::pollSDL3Events(void)
 				forwardTextInputEvent(event.text.text);
 				break;
 
+#if defined(SDL_PLATFORM_MACOS) && SDL_VERSION_ATLEAST(3, 4, 0)
+			case SDL_EVENT_PINCH_UPDATE:
+				SDL3MacTrackpad::pinch(m_SDLWindow, event.pinch);
+				break;
+#endif
 			case SDL_EVENT_MOUSE_MOTION:
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP:
 			case SDL_EVENT_MOUSE_WHEEL:
+#if defined(SDL_PLATFORM_MACOS) && SDL_VERSION_ATLEAST(3, 4, 0)
+				if (event.type == SDL_EVENT_MOUSE_WHEEL && SDL3MacTrackpad::panWithModifier(m_SDLWindow, event.wheel))
+					break;
+#endif
 				// Fighter19 pattern: direct addSDLEvent() call with raw SDL_Event
 				// GeneralsX @refactor felipebraz 16/02/2026 Simplified event routing
 				if (TheMouse) {
