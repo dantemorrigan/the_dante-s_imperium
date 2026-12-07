@@ -41,6 +41,9 @@
 #include "GameClient/GameText.h"
 #include "GameNetwork/NetworkDefs.h"
 
+#include <cstdio>
+#include <cstring>
+
 
 
 
@@ -67,6 +70,99 @@ extern Bool g_useStringFile;
 
 // Retval is number of cmd-line args eaten
 typedef Int (*FuncPtr)( char *args[], int num );
+
+namespace
+{
+	CommandLine::ImperiumQaSpawn imperiumQaSpawns[CommandLine::ImperiumQaRequestLimit] = {};
+	int imperiumQaRequestCount = 0;
+	int imperiumQaSpeed = 0;
+	int imperiumQaDelaySeconds = 0;
+
+#if RTS_ZEROHOUR && !defined(__EMSCRIPTEN__)
+	char imperiumQaTemplateNames[CommandLine::ImperiumQaRequestLimit][128] = {};
+	int imperiumQaUnitCount = 0;
+
+	// Parse strictly and check limits before multiplying to reject integer overflow.
+	int parseImperiumQaBounded(const char* raw, int limit)
+	{
+		if (!*raw)
+			return -1;
+		int value = 0;
+		for (const char* c = raw; *c; ++c)
+		{
+			if (*c < '0' || *c > '9' || value > limit / 10)
+				return -1;
+			value = value * 10 + (*c - '0');
+			if (value > limit)
+				return -1;
+		}
+		return value;
+	}
+
+	Int parseImperiumQaSpawn(char* args[], int num)
+	{
+		const int count = num >= 3 ? parseImperiumQaBounded(args[2], CommandLine::ImperiumQaSpawnLimit) : -1;
+		const std::size_t length = num >= 2 ? std::strlen(args[1]) : 0;
+		if (count < 1 || count + imperiumQaUnitCount > CommandLine::ImperiumQaSpawnLimit
+			|| imperiumQaRequestCount >= CommandLine::ImperiumQaRequestLimit
+			|| length == 0 || length >= sizeof(imperiumQaTemplateNames[0]) || args[1][0] == '-')
+		{
+			std::fprintf(stderr, "[ImperiumQA] Ignored invalid -imperiumQaSpawn <template> <count>; maximum 128 objects/player and 4 requests.\n");
+			return 1;
+		}
+		char* name = imperiumQaTemplateNames[imperiumQaRequestCount];
+		std::memcpy(name, args[1], length + 1);
+		imperiumQaSpawns[imperiumQaRequestCount++] = {name, count};
+		imperiumQaUnitCount += count;
+		return 3;
+	}
+
+	Int parseImperiumQaSpeed(char* args[], int num)
+	{
+		const int speed = num >= 2 ? parseImperiumQaBounded(args[1], 4) : -1;
+		if (speed < 1)
+		{
+			std::fprintf(stderr, "[ImperiumQA] Ignored invalid -imperiumQaSpeed <1..4>.\n");
+			return 1;
+		}
+		imperiumQaSpeed = speed;
+		return 2;
+	}
+
+	Int parseImperiumQaAt(char* args[], int num)
+	{
+		const int seconds = num >= 2 ? parseImperiumQaBounded(args[1], CommandLine::ImperiumQaDelayLimit) : -1;
+		if (seconds < 0)
+		{
+			std::fprintf(stderr, "[ImperiumQA] Ignored invalid -imperiumQaAt <0..1800 seconds>.\n");
+			return 1;
+		}
+		imperiumQaDelaySeconds = seconds;
+		return 2;
+	}
+#endif
+}
+
+const CommandLine::ImperiumQaSpawn* CommandLine::getImperiumQaSpawns(int& count)
+{
+	count = imperiumQaRequestCount;
+	return imperiumQaSpawns;
+}
+
+int CommandLine::getImperiumQaSpeed()
+{
+	return imperiumQaSpeed;
+}
+
+int CommandLine::getImperiumQaDelaySeconds()
+{
+	return imperiumQaDelaySeconds;
+}
+
+bool CommandLine::isImperiumQaRequested()
+{
+	return imperiumQaRequestCount != 0 || imperiumQaSpeed != 0;
+}
 
 static const UnsignedByte F_NOCASE = 1; // Case-insensitive
 
@@ -1276,6 +1372,11 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-playStats", parsePlayStats },
 	{ "-noshaders", parseNoShaders },
 	{ "-quickstart", parseQuickStart },
+#if RTS_ZEROHOUR && !defined(__EMSCRIPTEN__)
+	{ "-imperiumQaSpawn", parseImperiumQaSpawn },
+	{ "-imperiumQaSpeed", parseImperiumQaSpeed },
+	{ "-imperiumQaAt", parseImperiumQaAt },
+#endif
 	{ "-useWaveEditor", parseUseWaveEditor },
 
 	// TheSuperHackers @feature bobtista 22/07/2026 Load a save game file from the command line.

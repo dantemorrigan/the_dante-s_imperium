@@ -25,6 +25,7 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/Recorder.h"
+#include "Common/CommandLine.h"
 #include "Common/SimulationFileProfile.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
@@ -546,6 +547,14 @@ void RecorderClass::startRecording(GameDifficulty diff, GameMode originalGameMod
 
 	m_mode = RECORDERMODETYPE_RECORD;
 	m_originalGameMode = originalGameMode;
+
+	// QA spawns are intentionally absent from the replay protocol; never replace LastReplay.rep with one.
+	if (originalGameMode == GAME_SKIRMISH && !TheNetwork && CommandLine::isImperiumQaRequested())
+	{
+		if (TheSkirmishGameInfo)
+			TheSkirmishGameInfo->setCRCInterval(REPLAY_CRC_INTERVAL);
+		return;
+	}
 
 	AsciiString filepath = getReplayDir();
 

@@ -48,6 +48,9 @@ int GeneralsXBrowserShouldHoldMatch(void);
 #include "Common/AudioAffect.h"
 #include "Common/AudioHandleSpecialValues.h"
 #include "Common/BuildAssistant.h"
+#include "Common/CommandLine.h"
+
+#include <cstdio>
 #include "Common/CRCDebug.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
@@ -150,6 +153,14 @@ int GeneralsXBrowserShouldHoldMatch(void);
 #include "Lib/Profile.h"
 
 struct QuitGameException {};
+
+namespace
+{
+	// Process local, never part of save/replay/network state. -1 is disarmed.
+	int imperiumQaSpawnFrame = -1;
+	void runImperiumQaStart();
+	void runImperiumQaSpawns();
+}
 
 DECLARE_PERF_TIMER(SleepyMaintenance)
 
@@ -471,6 +482,7 @@ void GameLogic::init()
 //-------------------------------------------------------------------------------------------------
 void GameLogic::reset()
 {
+	imperiumQaSpawnFrame = -1;
 	m_thingTemplateBuildableOverrides.clear();
 	m_controlBarOverrides.clear();
 
@@ -1195,6 +1207,8 @@ void GameLogic::updateDisplayBusyState()
 void GameLogic::setGameMode( GameMode mode )
 {
 	GameMode prev = m_gameMode;
+	if (prev != mode)
+		imperiumQaSpawnFrame = -1;
 	m_gameMode = mode;
 
 	TheMouse->onGameModeChanged(prev, mode);
@@ -1223,6 +1237,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 {
+	imperiumQaSpawnFrame = -1;
 
 	#ifdef DUMP_PERF_STATS
 	__int64 startTime64;
@@ -2588,6 +2603,13 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 #endif
 
 
+	// This fixture runs only at the end of a new, offline skirmish's map setup.
+	if (!loadingSaveGame && m_gameMode == GAME_SKIRMISH && !TheNetwork && TheRecorder
+		&& !TheRecorder->isPlaybackMode() && CommandLine::isImperiumQaRequested())
+	{
+		runImperiumQaStart();
+	}
+
   if ( isInReplayGame() && TheInGameUI && TheGameText )
   {
 		TheInGameUI->messageNoFormat( TheGameText->FETCH_OR_SUBSTITUTE( "GUI:FastForwardInstructions", L"Press F to toggle Fast Forward" ) );
@@ -2598,6 +2620,108 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 	message.format("GameStart: %s", TheGlobalData->m_mapName.str());
 	PROFILER_MSG(message.str(), message.getLength());
 #endif
+}
+
+namespace
+{
+	void findImperiumQaAnchor(Object* object, void* userData)
+	{
+		auto& anchor = *static_cast<Object**>(userData);
+		if (!anchor && object->isKindOf(KINDOF_COMMANDCENTER))
+			anchor = object;
+	}
+
+	void runImperiumQaStart()
+	{
+		const int speed = CommandLine::getImperiumQaSpeed();
+		if (speed)
+		{
+			// Scale offline wall time without changing the engine's lockstep rate.
+			const Int target = LOGICFRAMES_PER_SECOND * speed;
+			if (TheFramePacer->getFramesPerSecondLimit() < target)
+				TheFramePacer->setFramesPerSecondLimit(target);
+			TheFramePacer->configureGameLogicRate(target);
+			std::fprintf(stderr, "[ImperiumQA] Offline skirmish speed requested: %dx.\n", speed);
+		}
+
+		int requestCount = 0;
+		CommandLine::getImperiumQaSpawns(requestCount);
+		if (requestCount)
+		{
+			const int seconds = CommandLine::getImperiumQaDelaySeconds();
+			imperiumQaSpawnFrame = seconds * LOGICFRAMES_PER_SECOND;
+			std::fprintf(stderr, "[ImperiumQA] Spawn fixture armed for %d simulated seconds (tick %d).\n", seconds, imperiumQaSpawnFrame);
+		}
+	}
+
+	void runImperiumQaSpawns()
+	{
+		Region3D mapExtent;
+		TheTerrainLogic->getMaximumPathfindExtent(&mapExtent);
+
+		int requestCount = 0;
+		const auto* requests = CommandLine::getImperiumQaSpawns(requestCount);
+		for (int request = 0; request < requestCount; ++request)
+		{
+			const auto& spec = requests[request];
+			const ThingTemplate* type = TheThingFactory->findTemplate(spec.templateName, FALSE);
+			if (!type || !(type->isKindOf(KINDOF_STRUCTURE) || type->isKindOf(KINDOF_INFANTRY)
+				|| type->isKindOf(KINDOF_VEHICLE)))
+			{
+				std::fprintf(stderr, "[ImperiumQA] Unknown or unsupported unit/structure: %s.\n", spec.templateName);
+				continue;
+			}
+
+			int spawnedTotal = 0;
+			for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+			{
+				Player* player = ThePlayerList->getNthPlayer(i);
+				if (!player || !player->isPlayerActive()
+					|| (player->getPlayerType() != PLAYER_HUMAN && player->getPlayerType() != PLAYER_COMPUTER))
+					continue;
+
+				Object* anchor = nullptr;
+				player->iterateObjects(findImperiumQaAnchor, &anchor);
+				if (!anchor)
+					continue;
+
+				// Resolve dirty positions from earlier groups before testing this group's placements.
+				ThePartitionManager->update();
+				const Coord3D center = *anchor->getPosition();
+				const Real step = 2.0f * type->getTemplateGeometryInfo().getBoundingCircleRadius() + 8.0f;
+				const Real spacing = step > 28.0f ? step : 28.0f;
+				const auto options = BuildAssistant::TERRAIN_RESTRICTIONS | BuildAssistant::NO_OBJECT_OVERLAP;
+				int spawned = 0;
+				// Search a finite grid in expanding square rings, using the normal construction placement checks.
+				for (int ring = 1; ring <= 16 && spawned < spec.perPlayer; ++ring)
+				{
+					for (int y = -ring; y <= ring && spawned < spec.perPlayer; ++y)
+					{
+						for (int x = -ring; x <= ring && spawned < spec.perPlayer; ++x)
+						{
+							if (x != -ring && x != ring && y != -ring && y != ring)
+								continue;
+
+							Coord3D pos = center;
+							pos.x += spacing * x;
+							pos.y += spacing * y;
+							if (!mapExtent.containsWithin(pos.asCoord2D()))
+								continue;
+							pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
+							if (TheBuildAssistant->isLocationLegalToBuild(&pos, type, 0.0f, options, nullptr, player) != LBC_OK)
+								continue;
+
+							if (TheBuildAssistant->buildObjectNow(nullptr, type, &pos, 0.0f, player))
+								++spawned;
+						}
+					}
+				}
+				spawnedTotal += spawned;
+				std::fprintf(stderr, "[ImperiumQA] %s player %d: spawned %d/%d.\n", spec.templateName, i, spawned, spec.perPlayer);
+			}
+			std::fprintf(stderr, "[ImperiumQA] %s spawned total: %d.\n", spec.templateName, spawnedTotal);
+		}
+	}
 }
 
 //-----------------------------------------------------------------------------------------
@@ -4029,6 +4153,19 @@ void GameLogic::update()
 	// This way changes in bridges are noted in the script engine before being cleared in TerrainLogic->update
 	{
 		TheTerrainLogic->UPDATE();
+	}
+
+	if (imperiumQaSpawnFrame >= 0)
+	{
+		// Defense in depth: recheck the mode even though only a fresh skirmish can arm this.
+		if (m_gameMode != GAME_SKIRMISH || TheNetwork || !TheRecorder || TheRecorder->isPlaybackMode())
+			imperiumQaSpawnFrame = -1;
+		else if (now >= static_cast<UnsignedInt>(imperiumQaSpawnFrame))
+		{
+			imperiumQaSpawnFrame = -1; // Consume before executing the fixture, once per match.
+			std::fprintf(stderr, "[ImperiumQA] Applying spawn fixture on simulation tick %u.\n", now);
+			runImperiumQaSpawns();
+		}
 	}
 
 	// force CRC calculation, so we can keep a cache of the last N CRCs.  We do this right where the recorder

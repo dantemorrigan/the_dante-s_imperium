@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -68,7 +70,34 @@ def stock_assets(source, dest, names, required):
             (dest / local.name).symlink_to(local.resolve())
 
 
+def qa_options(args):
+    opts = []
+    requests = getattr(args, "qa_spawn", None) or []
+    if len(requests) > 4:
+        raise ValueError("use at most four --qa-spawn settings")
+    total = 0
+    for template, raw in requests:
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,127}", template):
+            raise ValueError(f"invalid unit or building template: {template}")
+        if not re.fullmatch(r"[0-9]{1,3}", raw) or not 1 <= int(raw) <= 128:
+            raise ValueError("each --qa-spawn count must be between 1 and 128")
+        total += int(raw)
+        opts += ["-imperiumQaSpawn", template, raw]
+    if total > 128:
+        raise ValueError("total --qa-spawn objects must not exceed 128 per player")
+    speed = getattr(args, "qa_speed", None)
+    if speed is not None:
+        opts += ["-imperiumQaSpeed", str(speed)]
+    at = getattr(args, "qa_at", None)
+    if at is not None:
+        if not requests or not 0 <= at <= 1800:
+            raise ValueError("--qa-at needs --qa-spawn and accepts 0 to 1800 simulated seconds")
+        opts += ["-imperiumQaAt", str(at)]
+    return opts
+
+
 def run_game(args):
+    options = qa_options(args)
     resource = args.app.resolve() / "Contents" / "Resources"
     engine = resource / "bin" / "GeneralsXZH"
     for path in (engine, resource / "generalsx.big"):
@@ -88,11 +117,9 @@ def run_game(args):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(args.maps, dest)
 
-    env = os.environ.copy()
-    for key in ("DYLD_INSERT_LIBRARIES", "DYLD_FALLBACK_LIBRARY_PATH", "SDL_VIDEODRIVER",
-                "SDL_AUDIO_DRIVER", "SDL_AUDIODRIVER", "SAGE_PATCH_CONFIG"):
-        env.pop(key, None)
-    env.update(HOME=str(home), CNC_GENERALS_PATH=str(base), CNC_GENERALS_INSTALLPATH=str(base),
+    stripped = ("DYLD_INSERT_LIBRARIES", "DYLD_FALLBACK_LIBRARY_PATH", "SDL_VIDEODRIVER",
+                "SDL_AUDIO_DRIVER", "SDL_AUDIODRIVER", "SAGE_PATCH_CONFIG")
+    settings = dict(HOME=str(home), CNC_GENERALS_PATH=str(base), CNC_GENERALS_INSTALLPATH=str(base),
                CNC_GENERALS_ZH_PATH=str(zh), CNC_ZH_LANGUAGE="english", SAGE_PATCH_DISABLED="1",
                DYLD_LIBRARY_PATH=os.pathsep.join(str(resource / n) for n in ("lib", "bin")),
                DXVK_WSI_DRIVER="SDL3", DXVK_HUD="0", DXVK_CONFIG_FILE=str(resource / "dxvk.conf"),
@@ -103,8 +130,34 @@ def run_game(args):
     if args.mode == "replay":
         cmd += ["-headless", "-replay", str(args.replay.resolve())]
     else:
-        cmd += ["-win", "-quickstart", "-noshellmap"]
+        cmd += ["-win", "-quickstart", "-noshellmap", *options]
     logfile = job / "engine.log"
+    if args.mode == "prepare-window":
+        # Register a distinct LS application. exec keeps SDL in the registered PID;
+        # direct spawning otherwise leaves some desktop tools unable to target it.
+        app = job / "Imperium QA Play.app"
+        macos = app / "Contents" / "MacOS"
+        macos.mkdir(parents=True)
+        bundle_id = "com.dantemorrigan.imperium.qa." + job.name.replace("_", "-")
+        with (app / "Contents" / "Info.plist").open("wb") as stream:
+            plistlib.dump({"CFBundleName": "Imperium QA Play", "CFBundlePackageType": "APPL",
+                           "CFBundleExecutable": "play", "CFBundleVersion": "1",
+                           "CFBundleIdentifier": bundle_id,
+                           "NSHighResolutionCapable": True}, stream)
+        q = shlex.quote
+        launch = macos / "play"
+        launch.write_text("#!/bin/sh\nset -e\n"
+                          + "unset " + " ".join(stripped) + "\n"
+                          + "".join(f"export {name}={q(value)}\n" for name, value in settings.items())
+                          + f"cd {q(str(zh))}\n"
+                          + "exec " + " ".join(q(arg) for arg in cmd)
+                          + f" > {q(str(logfile))} 2>&1\n")
+        launch.chmod(0o755)
+        return {"pass": True, "mode": args.mode, "app": str(app),
+                "profile": str(home), "log": str(logfile), "launched": False}
+
+    env = {name: value for name, value in os.environ.items() if name not in stripped}
+    env.update(settings)
     started = time.monotonic()
     timed_out = False
     with logfile.open("w") as stream:
@@ -141,6 +194,7 @@ def main():
     sub = parser.add_subparsers(dest="mode", required=True)
     for name, help_text in (("smoke", "open the game briefly and verify menu init"),
                             ("window", "open a separate playable window with its own profile"),
+                            ("prepare-window", "create a separate macOS app for visible testing"),
                             ("replay", "run an offline replay with strict CRC checks")):
         p = sub.add_parser(name, help=help_text)
         for option in ("app", "base", "zh", "out"):
@@ -148,7 +202,15 @@ def main():
         p.add_argument("--maps", type=Path)
         if name == "replay":
             p.add_argument("--replay", type=Path, required=True)
-        p.add_argument("--seconds", type=int, default={"smoke": 15, "window": 900, "replay": 180}[name])
+        if name != "prepare-window":
+            p.add_argument("--seconds", type=int, default={"smoke": 15, "window": 900, "replay": 180}[name])
+        if name in ("window", "prepare-window"):
+            p.add_argument("--qa-spawn", action="append", nargs=2, metavar=("TEMPLATE", "COUNT"),
+                           help="offline QA build only: spawn this template per occupied slot")
+            p.add_argument("--qa-speed", type=int, choices=range(1, 5),
+                           help="offline QA build only: speed multiplier at skirmish start")
+            p.add_argument("--qa-at", type=int, metavar="SECONDS",
+                           help="offline QA build only: delay all spawns by 0 to 1800 simulated seconds")
     p = sub.add_parser("compare", help="compare two completed headless replay logs")
     p.add_argument("left", type=Path)
     p.add_argument("right", type=Path)
@@ -157,7 +219,7 @@ def main():
         if args.mode == "compare":
             result = comparison(read_result(args.left), read_result(args.right))
         else:
-            if not 1 <= args.seconds <= 7200:
+            if args.mode != "prepare-window" and not 1 <= args.seconds <= 7200:
                 parser.error("--seconds must be between 1 and 7200")
             result = run_game(args)
     except (OSError, ValueError) as error:

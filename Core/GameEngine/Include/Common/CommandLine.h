@@ -40,4 +40,19 @@ public:
 	// Returns true if command-line parsing consumed the zero-based argument index.
 	// The index excludes the executable name.
 	static bool wasCommandLineArgumentParsed(int argIndex);
+
+	// Explicit developer fixture. These options are never transmitted or persisted.
+	struct ImperiumQaSpawn
+	{
+		const char* templateName;
+		int perPlayer;
+	};
+
+	static constexpr int ImperiumQaSpawnLimit = 128;
+	static constexpr int ImperiumQaRequestLimit = 4;
+	static constexpr int ImperiumQaDelayLimit = 1800;
+	static const ImperiumQaSpawn* getImperiumQaSpawns(int& count);
+	static int getImperiumQaSpeed();
+	static int getImperiumQaDelaySeconds();
+	static bool isImperiumQaRequested();
 };

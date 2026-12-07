@@ -46,3 +46,16 @@ them wholesale.
   No WAN/NAT traversal is implied by that UI. NGMP is a separate online path.
 - Stock Twilight Flame is an eight-slot test candidate. The upstream six-slot
   replay is not a substitute for an eight-player performance run.
+
+## Fresh native Mac recordings
+
+- GeneralsX 1.0.10, Alpine Assault: controlled one slot against one AI, issued
+  production input, saved a 00:19 recording, then passed two independent strict
+  replays with the same first checkpoint.
+- Same engine and asset set, Twilight Flame: one controlled slot and seven
+  hard AI slots, saved a 02:04 recording, then passed strict replay without a
+  detected CRC mismatch. The live test was ended manually, not played to a win.
+- During the first two minutes of Twilight Flame, 18 process samples over
+  85 seconds showed approximately 454–535 MiB RSS, without growth over that
+  sample window. This is a startup/early-match baseline, not a late-game,
+  large-army, frame-time or leak benchmark. No live Windows result yet.
