@@ -51,6 +51,7 @@
 #include "Common/AudioSettings.h"
 #include "Common/AsciiString.h"
 #include "Common/AudioEventInfo.h"
+#include "Common/AndroidMatchTrace.h"
 #include "Common/FileSystem.h"
 #include "Common/GameCommon.h"
 #include "Common/GameSounds.h"
@@ -259,10 +260,25 @@ void MiniAudioManager::update()
 	// GeneralsX @bugfix Codex 06/08/2026 No job threads in the browser: drain decode jobs on the main thread.
 	while (ma_resource_manager_process_next_job(&m_resourceManager) == MA_SUCCESS) {}
 #endif
+#if defined(__ANDROID__)
+	androidMatchObserveStage(AndroidMatchStage::AudioListener);
+#endif
 	setDeviceListenerPosition();
+#if defined(__ANDROID__)
+	androidMatchObserveStage(AndroidMatchStage::AudioRequests);
+#endif
 	processRequestList();
+#if defined(__ANDROID__)
+	androidMatchObserveStage(AndroidMatchStage::AudioPlaying);
+#endif
 	processPlayingList();
+#if defined(__ANDROID__)
+	androidMatchObserveStage(AndroidMatchStage::AudioFading);
+#endif
 	processFadingList();
+#if defined(__ANDROID__)
+	androidMatchObserveStage(AndroidMatchStage::AudioStopped);
+#endif
 	processStoppedList();
 }
 
@@ -502,13 +518,16 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 	{
 	case AT_Music:
 		groupToUse = &m_musicGroup;
-#ifndef RTS_HAS_FFMPEG
+// Android's no-FFmpeg build uses the encoded in-memory buffer path. A
+// streaming sound's close posts a resource-manager job and waits on the game
+// thread; keep that path out of Android without disabling music or speech.
+#if !defined(RTS_HAS_FFMPEG) && !defined(__ANDROID__)
 		flags |= MA_SOUND_FLAG_STREAM;
 #endif
 		break;
 	case AT_Streaming:
 		groupToUse = &m_speechGroup;
-#ifndef RTS_HAS_FFMPEG
+#if !defined(RTS_HAS_FFMPEG) && !defined(__ANDROID__)
 		flags |= MA_SOUND_FLAG_STREAM;
 #endif
 		break;
@@ -564,8 +583,14 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 
 	audio->m_sound = sound;
 #else
+#if defined(__ANDROID__)
+	androidMatchObserveStage(AndroidMatchStage::AudioLoad);
+#endif
 	ma_sound *sound = (ma_sound *)malloc(sizeof(ma_sound));
 	ma_result result = ma_sound_init_from_file(&m_engine, fileToPlay.str(), flags, groupToUse, NULL, sound);
+#if defined(__ANDROID__)
+	androidMatchObserveStage(AndroidMatchStage::AudioRequests);
+#endif
 	if (result != MA_SUCCESS) {
 		DEBUG_LOG(("MiniAudio: Failed to decode audio: %d for '%s'\n", result, fileToPlay.str()));
 		free(sound);
@@ -725,6 +750,9 @@ void MiniAudioManager::releaseMiniAudioHandles(PlayingAudio *release)
 {
 	// Uninit sound BEFORE audio buffer — sound holds reference to buffer
 	if (release->m_sound) {
+#if defined(__ANDROID__)
+		androidMatchObserveStage(AndroidMatchStage::AudioRelease);
+#endif
 		ma_sound_uninit(release->m_sound);
 		free(release->m_sound);
 		release->m_sound = NULL;
@@ -1341,7 +1369,10 @@ void MiniAudioManager::processRequestList(void)
 {
 	for (auto it = m_audioRequests.begin(); it != m_audioRequests.end(); ) {
 		AudioRequest *req = (*it);
-		if (req == NULL) { continue; }
+		if (!req) {
+			it = m_audioRequests.erase(it);
+			continue;
+		}
 
 		if (!req->isReadyToProcess(timeGetTime())) {
 			++it;

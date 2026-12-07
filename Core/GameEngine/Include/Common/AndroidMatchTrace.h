@@ -24,7 +24,9 @@ inline void traceAndroidMatch(const char* format, ...)
 
 enum class AndroidMatchStage : std::uint8_t
 {
-    Idle, Events, FocusLost, FocusGained, Audio, Client, Draw, Messages, Network, Logic, Pacing
+    Idle, Events, FocusLost, FocusGained, Audio, AudioListener, AudioRequests,
+    AudioLoad, AudioRelease, AudioPlaying, AudioFading, AudioStopped,
+    Client, Draw, Messages, Network, Logic, Pacing
 };
 
 inline constexpr const char* androidMatchStageName(AndroidMatchStage stage)
@@ -34,6 +36,13 @@ inline constexpr const char* androidMatchStageName(AndroidMatchStage stage)
     case AndroidMatchStage::FocusLost: return "focus-lost-handler";
     case AndroidMatchStage::FocusGained: return "focus-gained-handler";
     case AndroidMatchStage::Audio: return "audio-update";
+    case AndroidMatchStage::AudioListener: return "audio-listener";
+    case AndroidMatchStage::AudioRequests: return "audio-requests";
+    case AndroidMatchStage::AudioLoad: return "audio-sound-load";
+    case AndroidMatchStage::AudioRelease: return "audio-sound-release";
+    case AndroidMatchStage::AudioPlaying: return "audio-playing";
+    case AndroidMatchStage::AudioFading: return "audio-fading";
+    case AndroidMatchStage::AudioStopped: return "audio-stopped";
     case AndroidMatchStage::Client: return "client-update";
     case AndroidMatchStage::Draw: return "draw-present";
     case AndroidMatchStage::Messages: return "input-message-dispatch";
