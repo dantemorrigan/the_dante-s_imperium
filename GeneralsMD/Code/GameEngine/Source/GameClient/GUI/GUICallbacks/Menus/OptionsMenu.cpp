@@ -1134,11 +1134,15 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	if (comboBoxOnlineIP)
 	{
 		UnsignedInt selectedIP = pref->getOnlineIPAddress();
+		IPEnumeration defaults;
+		auto* standard = defaults.getAddresses();
+		const UnsignedInt fallbackIP = standard ? standard->getIP() : 0;
 		UnicodeString str;
 		IPEnumeration IPs;
-		EnumeratedIP *IPlist = IPs.getAddresses();
+		EnumeratedIP *IPlist = IPs.getAddresses(TRUE);
 		Int index;
 		Int selectedIndex = -1;
+		Int fallbackIndex = -1;
 		Int count = 0;
 		GadgetComboBoxReset(comboBoxOnlineIP);
 		while (IPlist)
@@ -1147,6 +1151,8 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 			str.translate(IPlist->getIPstring());
 			index = GadgetComboBoxAddEntry(comboBoxOnlineIP, str, color);
 			GadgetComboBoxSetItemData(comboBoxOnlineIP, index, (void *)(IPlist->getIP()));
+			if (fallbackIP == IPlist->getIP())
+				fallbackIndex = index;
 			if (selectedIP == IPlist->getIP())
 			{
 				selectedIndex = index;
@@ -1157,13 +1163,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 		{
 			GadgetComboBoxSetSelectedPos(comboBoxOnlineIP, selectedIndex);
 		}
-		else
+		else if (fallbackIndex >= 0)
 		{
-			GadgetComboBoxSetSelectedPos(comboBoxOnlineIP, 0);
-			if (IPs.getAddresses())
-			{
-				pref->setOnlineIPAddress(IPs.getAddresses()->getIPstring());
-			}
+			GadgetComboBoxSetSelectedPos(comboBoxOnlineIP, fallbackIndex);
+			pref->setOnlineIPAddress(standard->getIPstring());
 		}
 	}
 

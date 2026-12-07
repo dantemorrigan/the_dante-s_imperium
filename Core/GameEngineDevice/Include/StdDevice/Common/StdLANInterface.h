@@ -34,7 +34,7 @@
 class StdLANInterface
 {
 public:
-	static Int getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs);
+	static Int getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs, Bool includeTunnels = FALSE);
 	static Int getSubnetBroadcastAddresses(UnsignedInt localIP, UnsignedInt *outAddrs, Int maxAddrs);
 	// GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Check if IP matches any local active interface on POSIX.
 	static Bool isLocalHostAddress(UnsignedInt ip);

@@ -156,7 +156,7 @@ UnsignedInt OptionPreferences::getOnlineIPAddress()
 {
 	AsciiString selectedIP = (*this)["GameSpyIPAddress"];
 	IPEnumeration IPs;
-	EnumeratedIP *IPlist = IPs.getAddresses();
+	EnumeratedIP *IPlist = IPs.getAddresses(TRUE);
 	while (IPlist)
 	{
 		if (selectedIP.compareNoCase(IPlist->getIPstring()) == 0)

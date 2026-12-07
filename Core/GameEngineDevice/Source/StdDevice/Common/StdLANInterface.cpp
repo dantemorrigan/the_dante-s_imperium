@@ -138,6 +138,16 @@ static bool IsUsableInterface(const struct ifaddrs *ifa)
 
 	return true;
 }
+// Only explicit Direct Connect may select a routed tunnel. It never uses this
+// list for broadcast discovery. Keep tunnels behind the regular LAN choices.
+static bool IsExplicitTunnel(const struct ifaddrs *ifa)
+{
+	return ifa && ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET
+		&& (ifa->ifa_flags & (IFF_UP | IFF_RUNNING | IFF_POINTOPOINT | IFF_LOOPBACK))
+			== (IFF_UP | IFF_RUNNING | IFF_POINTOPOINT)
+		&& (ifa->ifa_flags & IFF_BROADCAST) == 0;
+}
+
 // GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Identify wireless interface name prefixes (e.g. wlan*, wlp*, wls*, wlo*, ra*)
 // to allow prioritizing wired physical Ethernet adapters before Wi-Fi adapters in enumeration.
 static bool IsWirelessInterfaceName(const char *name)
@@ -158,7 +168,7 @@ static bool IsWirelessInterfaceName(const char *name)
 
 // GeneralsX @feature Mr. Meesseeks 17/09/2026 Enumerate local active IPv4 interface addresses on POSIX.
 // GeneralsX @bugfix Mr. Meesseeks 29/09/2026 Prioritize wired physical Ethernet interfaces before wireless adapters.
-Int StdLANInterface::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs)
+Int StdLANInterface::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs, Bool includeTunnels)
 {
 	if (outAddrs == nullptr || maxAddrs <= 0)
 	{
@@ -166,6 +176,7 @@ Int StdLANInterface::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs)
 	}
 
 #if defined(__EMSCRIPTEN__)
+	(void)includeTunnels;
 	const UnsignedInt webIP = GetWebLanVirtualIP();
 	if (webIP != 0)
 	{
@@ -223,9 +234,19 @@ Int StdLANInterface::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs)
 		}
 	}
 
+	if (includeTunnels)
+	{
+		for (const struct ifaddrs *ifa = ifaddr; ifa != nullptr && count < maxAddrs; ifa = ifa->ifa_next)
+		{
+			if (IsExplicitTunnel(ifa))
+				appendIfa(ifa);
+		}
+	}
+
 	freeifaddrs(ifaddr);
 	return count;
 #else
+	(void)includeTunnels;
 	return 0;
 #endif
 }
@@ -374,9 +395,9 @@ Int StdLANInterface::getSubnetBroadcastAddresses(UnsignedInt localIP, UnsignedIn
 }
 
 // GeneralsX @feature Mr. Meesseeks 17/09/2026 Bridge LANInterfaceDevice platform abstraction to StdLANInterface on POSIX.
-Int LANInterfaceDevice::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs)
+Int LANInterfaceDevice::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs, Bool includeTunnels)
 {
-	return StdLANInterface::getLocalHostAddresses(outAddrs, maxAddrs);
+	return StdLANInterface::getLocalHostAddresses(outAddrs, maxAddrs, includeTunnels);
 }
 
 Int LANInterfaceDevice::getSubnetBroadcastAddresses(UnsignedInt localIP, UnsignedInt *outAddrs, Int maxAddrs)

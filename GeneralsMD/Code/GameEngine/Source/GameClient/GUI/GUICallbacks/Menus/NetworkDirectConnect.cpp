@@ -303,7 +303,7 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
         OptionPreferences prefs;
         UnsignedInt ip = prefs.getOnlineIPAddress();
         IPEnumeration interfaces;
-        auto* first = interfaces.getAddresses();
+        auto* first = interfaces.getAddresses(TRUE);
         bool available = false;
         for (auto* entry = first; entry; entry = entry->getNext()) {
             if (entry->getIP() == ip) {
@@ -311,8 +311,11 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
                 break;
             }
         }
-        if (!available)
-            ip = first ? first->getIP() : 0;
+        if (!available) {
+            IPEnumeration defaults;
+            auto* standard = defaults.getAddresses();
+            ip = standard ? standard->getIP() : 0;
+        }
 
         TheLAN->init();
         const bool bound = TheLAN->SetDirectLocalIP(ip);

@@ -53,7 +53,7 @@ IPEnumeration::~IPEnumeration()
 	}
 }
 
-EnumeratedIP * IPEnumeration::getAddresses()
+EnumeratedIP * IPEnumeration::getAddresses(Bool includeTunnels)
 {
 	if (m_IPlist)
 		return m_IPlist;
@@ -88,7 +88,7 @@ EnumeratedIP * IPEnumeration::getAddresses()
 
 	// GeneralsX @refactor Mr. Meesseeks 17/09/2026 Enumerate local IPv4 interfaces via LANInterfaceDevice platform abstraction.
 	UnsignedInt addrs[16];
-	Int count = LANInterfaceDevice::getLocalHostAddresses(addrs, ARRAY_SIZE(addrs));
+	Int count = LANInterfaceDevice::getLocalHostAddresses(addrs, ARRAY_SIZE(addrs), includeTunnels);
 	for (Int i = 0; i < count; ++i)
 	{
 		const UnsignedInt hostAddr = addrs[i];

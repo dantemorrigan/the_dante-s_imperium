@@ -39,7 +39,7 @@ public:
 	 * Populates outAddrs (up to maxAddrs) with IPv4 addresses in host byte order.
 	 * Returns the count of addresses populated.
 	 */
-	static Int getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs);
+	static Int getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs, Bool includeTunnels = FALSE);
 
 	/**
 	 * Calculate directed subnet broadcast addresses for the given localIP (in host byte order).

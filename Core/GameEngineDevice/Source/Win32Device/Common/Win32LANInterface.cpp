@@ -81,7 +81,7 @@ Bool Win32LANInterface::isLocalHostAddress(UnsignedInt ip)
 	return isRealLocalInterfaceAddress(ip);
 }
 
-Int LANInterfaceDevice::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs)
+Int LANInterfaceDevice::getLocalHostAddresses(UnsignedInt *outAddrs, Int maxAddrs, Bool /*includeTunnels*/)
 {
 	return Win32LANInterface::getLocalHostAddresses(outAddrs, maxAddrs);
 }
