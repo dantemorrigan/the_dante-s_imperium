@@ -280,8 +280,6 @@ public:
 	/// @todo: Cache/Store face normals someplace so they are not recomputed when lights move.
 	const Vector3& GetPolygonNormal(long dwPolyNormId) const
 	{
-		if (m_posedNormals)
-			return m_posedNormals[dwPolyNormId];	//skin: normals rebuilt from this frame's pose
 		WWASSERT(m_polygonNormals);
 		return m_polygonNormals[dwPolyNormId];
 	}
@@ -360,11 +358,7 @@ protected:
 	// GeneralsX @feature Olcay Seygan / Ilyas Akin 08/10/2026 Support volumetric shadows for skinned meshes
 	Bool isSkin () const { return m_isSkin; }
 	Int getNumSourceVerts () const { return m_numSourceVerts; }
-	void setPosedData (const Vector3 *verts, const Vector3 *normals)
-	{
-		m_posedVerts = verts;
-		m_posedNormals = normals;
-	}
+	void setPosedVertices (const Vector3 *verts) { m_posedVerts = verts; }
 
 	MeshClass *m_mesh;	///< W3D mesh for this geometry
 	Int m_meshRobjIndex;	///<index of this mesh within hlod robj
@@ -382,7 +376,6 @@ protected:
 	Bool m_isSkin;	///<mesh deforms with the skeleton, so its silhouette must be rebuilt from the current pose.
 	Int m_numSourceVerts;	///<vertex count before duplicates were merged - the range m_parentVerts indexes into.
 	const Vector3 *m_posedVerts;	///<this frame's deformed vertices, nullptr unless a skin is being updated.
-	const Vector3 *m_posedNormals;	///<face normals matching m_posedVerts, nullptr unless a skin is being updated.
 
 };
 
@@ -971,7 +964,6 @@ W3DShadowGeometryMesh::W3DShadowGeometryMesh()
 	m_isSkin = FALSE;
 	m_numSourceVerts = 0;
 	m_posedVerts = nullptr;
-	m_posedNormals = nullptr;
 }
 
 // ~W3DShadowGeometry ============================================================
@@ -2092,28 +2084,21 @@ void W3DVolumetricShadow::updateVolumes(Real zoffset)
 //not live in W3DShadowGeometryMesh - that object is cached by model name and shared by every unit
 //using the model, so per-instance pose data must never be stored in it.
 static Vector3 *skinPosedVerts = nullptr;
-static Vector3 *skinPosedNormals = nullptr;
 static Int skinPosedVertsSize = 0;
-static Int skinPosedNormalsSize = 0;
 static UnsignedInt s_skinBudgetFrame = 0;
 static Int s_skinRebuildsThisFrame = 0;
 
 void W3DVolumetricShadow::releaseSkinScratch(void)
 {
 	delete [] skinPosedVerts;
-	delete [] skinPosedNormals;
 	skinPosedVerts = nullptr;
-	skinPosedNormals = nullptr;
 	skinPosedVertsSize = 0;
-	skinPosedNormalsSize = 0;
 	s_skinBudgetFrame = 0;
 	s_skinRebuildsThisFrame = 0;
 }
 
-/**Pose a skinned mesh into the shared scratch buffers and point the geometry's vertex/normal
-accessors at them.  Get_Deformed_Vertices() hands back world-space positions - the same ones the
-renderer draws with an identity world transform - so the silhouette and the extruded volume come out
-in world space.  Returns FALSE if the scratch could not be grown, in which case nothing was posed.*/
+/**Pose a skinned mesh into shared scratch. Get_Deformed_Vertices() supplies world-space
+positions, so silhouettes and extruded volumes are also in world space.*/
 Bool W3DVolumetricShadow::poseSkinMesh(W3DShadowGeometryMesh *geomMesh, MeshClass *mesh)
 {
 	Int numVerts = geomMesh->getNumSourceVerts();
@@ -2136,34 +2121,8 @@ Bool W3DVolumetricShadow::poseSkinMesh(W3DShadowGeometryMesh *geomMesh, MeshClas
 		skinPosedVertsSize = numVerts;
 	}
 
-	if (numPolys > skinPosedNormalsSize)
-	{	delete [] skinPosedNormals;
-		skinPosedNormals = NEW Vector3[numPolys];
-		skinPosedNormalsSize = numPolys;
-	}
-
-	//world-space positions for the current animation frame
 	mesh->Get_Deformed_Vertices(skinPosedVerts);
-
-	//the accessors must already see the posed vertices while the face normals are computed
-	geomMesh->setPosedData(skinPosedVerts, nullptr);
-
-	for (Int i=0; i<numPolys; i++)
-	{
-		short indexList[3];
-		geomMesh->GetPolygonIndex(i,indexList);
-
-		const Vector3& v0=geomMesh->GetVertex(indexList[0]);
-		const Vector3& v1=geomMesh->GetVertex(indexList[1]);
-		const Vector3& v2=geomMesh->GetVertex(indexList[2]);
-
-		//same winding convention as buildPolygonNormal()
-		Vector3 edge1=v1-v0;
-		Vector3 edge2=v1-v2;
-		Vector3::Normalized_Cross_Product(edge2,edge1,&skinPosedNormals[i]);
-	}
-
-	geomMesh->setPosedData(skinPosedVerts, skinPosedNormals);
+	geomMesh->setPosedVertices(skinPosedVerts);
 
 	return TRUE;
 }
@@ -2491,7 +2450,7 @@ void W3DVolumetricShadow::updateMeshVolume(Int meshIndex, Int lightIndex, MeshCl
 				constructVolumeVB( &lightPosObject, vectorScaleMax, lightIndex, meshIndex );
 
 			if (isSkin)
-				geomMesh->setPosedData(nullptr,nullptr);	//scratch is shared - never leave it hooked up
+				geomMesh->setPosedVertices(nullptr);	//scratch is shared - never leave it hooked up
 
 			//
 			// store the current light position and orientation that
@@ -2719,6 +2678,8 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 
 	geomMesh = m_geometry->getMesh(meshIndex);
 
+	const Bool posedSkin = geomMesh->m_posedVerts != nullptr;
+
 	//record where this meshes indices will begin.
 	meshEdgeStart=m_numSilhouetteIndices[meshIndex];
 
@@ -2732,9 +2693,6 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 
 		// take this opportunity to initialize our processing flags to zero
 		polyNeighbor->status = 0;
-
-		// get the normal for this polygon
-		const Vector3& normal=geomMesh->GetPolygonNormal(i);
 
 		// get the vertex indices at this polygon
 		geomMesh->GetPolygonIndex( i, poly );
@@ -2751,6 +2709,20 @@ void W3DVolumetricShadow::buildSilhouette(Int meshIndex, Vector3 *lightPosObject
 		//
 		const Vector3& vertex=geomMesh->GetVertex( poly[ 0 ] );
 		lightVector= vertex - *lightPosObject;
+
+		Vector3 normal;
+		if (posedSkin)
+		{
+			// GeneralsX @performance Codex 07/12/2026 Classify posed faces without a separate normal pass.
+			// The test below uses only the sign, so the cross product needs no normalization.
+			const Vector3& v1 = geomMesh->GetVertex(poly[1]);
+			const Vector3& v2 = geomMesh->GetVertex(poly[2]);
+			Vector3::Cross_Product(v1 - v2, v1 - vertex, &normal);
+		}
+		else
+		{
+			normal = geomMesh->GetPolygonNormal(i);
+		}
 
 		//
 		// dot the light vector with the normal of the polygon to see if the
