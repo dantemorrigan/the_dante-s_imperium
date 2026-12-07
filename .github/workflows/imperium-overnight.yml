@@ -23,6 +23,8 @@ jobs:
         run: bash scripts/qa/smoke/imperium-overnight.sh
 
   build:
+    # Compile the full engine only when deliberately checking a candidate.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     timeout-minutes: 90
     env:
