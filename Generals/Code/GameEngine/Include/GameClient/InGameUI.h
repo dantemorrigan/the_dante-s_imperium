@@ -384,6 +384,12 @@ public:  // ********************************************************************
 	virtual void displayCantBuildMessage( LegalBuildCode lbc ); ///< display message to use as to why they can't build here
 
 	// interface for graphical "hints" which provide visual feedback for user-interface commands
+	// Local preview only: touch commits selection through the standard mouse path.
+	void previewAreaSelect(const IRegion2D &region)
+	{
+		m_dragSelectRegion = region;
+		m_isDragSelecting = TRUE;
+	}
 	virtual void beginAreaSelectHint( const GameMessage *msg );	///< Used by HintSpy. An area selection is occurring, start graphical "hint"
 	virtual void endAreaSelectHint( const GameMessage *msg );		///< Used by HintSpy. An area selection had occurred, finish graphical "hint"
 	virtual void createMoveHint( const GameMessage *msg );			///< A move command has occurred, start graphical "hint"

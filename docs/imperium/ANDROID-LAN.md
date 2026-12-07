@@ -29,6 +29,16 @@ Adreno phone.
    z_generals. Android's target emits libmain.so with SDL_main, not a
    freestanding executable. The native entry remains the existing game entry.
 
+## Touch controls
+
+- Tap selects a unit, works with the active mouse scheme, and clicks HUD controls.
+  Long stationary press is a context (right mouse) click.
+- Drag one finger to move the camera. Drag two fingers to pan; pinch to zoom.
+- Hold on the map for a quarter-second, then drag to draw a live selection box.
+  Release on the map to select. A second touch or focus loss cancels the box.
+- A gesture starting on HUD or a black margin cannot pan the map or activate
+  a map command just because the release landed in a different area.
+
 ## Gates before calling it playable
 
 - Package the version-matched SDLActivity and the native dependencies. Import

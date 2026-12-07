@@ -15,32 +15,46 @@ int main()
 	input.begin(one, {100, 100}, 10000, true, 5);
 	assert(input.end(one, {101, 100}, 500000000).action == Action::Context);
 	input.begin(one, {100, 100}, 10000, true, 5);
-	input.motion(one, {111, 111});
-	const auto box = input.end(one, {120, 115}, 100000000);
+	const auto preview = input.motion(one, {111, 111}, 270000000);
+	assert(preview.action == Action::PreviewBox && preview.start.x == 100 && preview.position.y == 111);
+	const auto nextPreview = input.motion(one, {115, 113}, 280000000);
+	assert(nextPreview.action == Action::PreviewBox && nextPreview.start.x == 100 && nextPreview.position.y == 113);
+	const auto box = input.end(one, {120, 115}, 290000000);
 	assert(box.action == Action::SelectBox && box.start.x == 100 && box.position.x == 120);
 	input.begin(one, {100, 100}, 0, true, 10);
-	input.motion(one, {125, 100});
-	assert(input.end(one, {100, 100}, 100000).action == Action::None); // drag returned to start
+	auto pan = input.motion(one, {125, 80}, 1000);
+	assert(pan.action == Action::Camera && pan.pan.x == 25 && pan.pan.y == -20 && pan.scale == 1);
+	pan = input.motion(one, {97, 104}, 280000000);
+	assert(pan.action == Action::Camera && pan.pan.x == -28 && pan.pan.y == 24);
+	pan = input.end(one, {100, 100}, 300000000);
+	assert(pan.action == Action::Camera && pan.pan.x == 3 && pan.pan.y == -4); // no tap on release
+	input.begin(one, {100, 100}, 0, true, 10);
+	assert(input.motion(one, {125, 100}, 260000000).action == Action::PreviewBox);
+	assert(input.end(one, {100, 100}, 300000000).action == Action::None); // box collapsed
+	input.begin(one, {100, 100}, 0, true, 10);
+	assert(input.end(one, {103, 101}, 100000000).action == Action::Tap);
 	input.begin(one, {100, 100}, 0, false, 5);
 	assert(input.end(one, {110, 100}, 100000).action == Action::None); // menu drag never activates
 	input.begin(one, {50, 100}, 0, true, 5);
 	input.begin(two, {150, 100}, 0, true, 5);
-	const auto pinch = input.motion(two, {170, 100});
+	const auto pinch = input.motion(two, {170, 100}, 150000000);
 	assert(pinch.action == Action::Camera && pinch.scale > 1 && pinch.pan.x == 10);
+	const auto shrink = input.motion(two, {145, 94}, 160000000);
+	assert(shrink.action == Action::Camera && shrink.scale < 1 && shrink.pan.x < 0 && shrink.pan.y < 0);
 	assert(input.end(two, {170, 100}, 100).action == Action::None);
 	assert(input.end(one, {50, 100}, 110).action == Action::None);
 	input.begin(one, {50, 100}, 0, true, 5);
 	input.begin(two, {50, 100}, 0, true, 5);
-	assert(input.motion(two, {51, 101}).scale == 1); // coincident contact
+	assert(input.motion(two, {51, 101}, 150000000).scale == 1); // coincident contact
 	input.begin(three, {80, 100}, 0, true, 5);
-	assert(input.motion(one, {49, 100}).action == Action::None);
+	assert(input.motion(one, {49, 100}, 150000000).action == Action::None);
 	input.end(three, {80, 100}, 50);
-	assert(input.motion(one, {48, 100}).action == Action::None); // third contact suppresses until drained
+	assert(input.motion(one, {48, 100}, 150000000).action == Action::None); // third contact suppresses until drained
 	input.cancel();
 	assert(input.end(one, {48, 100}, 100).action == Action::None);
 	input.begin(one, {50, 100}, 0, true, 5);
 	input.begin(otherDevice, {80, 100}, 0, false, 5);
-	assert(input.motion(one, {49, 100}).action == Action::None); // second contact on HUD blocks camera
+	assert(input.motion(one, {49, 100}, 150000000).action == Action::None); // second contact on HUD blocks camera
 	assert(input.end(otherDevice, {80, 100}, 100).action == Action::None);
 	assert(input.end(one, {49, 100}, 110).action == Action::None);
 	input.begin(one, {std::numeric_limits<float>::quiet_NaN(), 100}, 0, true, 5);

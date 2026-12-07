@@ -24,7 +24,7 @@ struct FingerKey
 	bool operator==(const FingerKey &other) const { return device == other.device && finger == other.finger; }
 };
 
-enum class Action { None, Tap, Context, SelectBox, Camera };
+enum class Action { None, Tap, Context, PreviewBox, SelectBox, Camera };
 struct Result
 {
 	Action action = Action::None;
@@ -52,7 +52,8 @@ public:
 			start = point;
 			sinceNs = timeNs;
 			radius = std::max(slop, 1.0f);
-			moved = false;
+			drifted = false;
+			mode = SoloMode::Waiting;
 			solo = true;
 		} else {
 			solo = false;
@@ -61,13 +62,27 @@ public:
 		}
 	}
 
-	Result motion(FingerKey key, Point point)
+	Result motion(FingerKey key, Point point, std::uint64_t timeNs)
 	{
 		auto *contact = find(key);
 		if (!contact || !valid(point))
 			return {};
-		if (solo)
-			noteMovement(point);
+		if (solo && count == 1 && !suppress) {
+			const auto previous = contact->p;
+			contact->p = point;
+			if (mode == SoloMode::Waiting && distance(start, point) > radius) {
+				drifted = true;
+				if (contact->tactical)
+					mode = held(timeNs, selectionHoldNs) ? SoloMode::Box : SoloMode::Pan;
+				if (mode == SoloMode::Pan)
+					return {Action::Camera, start, point, difference(point, start), 1};
+			}
+			if (mode == SoloMode::Pan)
+				return {Action::Camera, start, point, difference(point, previous), 1};
+			if (mode == SoloMode::Box)
+				return {Action::PreviewBox, start, point, {}, 1};
+			return {};
+		}
 		if (count != 2 || suppress) {
 			contact->p = point;
 			return {};
@@ -91,14 +106,13 @@ public:
 			return {};
 		Result result;
 		if (solo && !suppress && valid(point)) {
-			noteMovement(point);
-			if (moved) {
-				if (contact->tactical && distance(start, point) > radius)
-					result = {Action::SelectBox, start, point, {}, 1};
-			} else {
-				const bool held = timeNs >= sinceNs && timeNs - sinceNs >= 400000000;
-				result = {held && contact->tactical ? Action::Context : Action::Tap, start, point, {}, 1};
-			}
+			if (mode == SoloMode::Box && distance(start, point) > radius)
+				result = {Action::SelectBox, start, point, {}, 1};
+			else if (mode == SoloMode::Pan)
+				result = {Action::Camera, start, point, difference(point, contact->p), 1};
+			else if (!drifted && distance(start, point) <= radius)
+				result = {held(timeNs, contextHoldNs) && contact->tactical ? Action::Context : Action::Tap,
+					start, point, {}, 1};
 		}
 		contact->active = false;
 		if (--count == 0)
@@ -126,7 +140,14 @@ private:
 	}
 	static bool valid(Point p) { return std::isfinite(p.x) && std::isfinite(p.y); }
 	static float distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
-	void noteMovement(Point p) { moved = moved || distance(start, p) > radius; }
+	bool held(std::uint64_t now, std::uint64_t threshold) const
+	{
+		return now >= sinceNs && now - sinceNs >= threshold;
+	}
+
+	enum class SoloMode { Waiting, Pan, Box };
+	static constexpr std::uint64_t selectionHoldNs = 250000000;
+	static constexpr std::uint64_t contextHoldNs = 400000000;
 
 	std::array<Contact, 8> contacts{};
 	unsigned count = 0;
@@ -135,6 +156,7 @@ private:
 	float radius = 1;
 	bool solo = false;
 	bool suppress = false;
-	bool moved = false;
+	bool drifted = false;
+	SoloMode mode = SoloMode::Waiting;
 };
 }

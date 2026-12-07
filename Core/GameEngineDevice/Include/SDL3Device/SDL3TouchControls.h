@@ -21,7 +21,24 @@ inline TouchGestures::Recognizer &recognizer()
 	return state;
 }
 
-inline void cancel() { recognizer().cancel(); }
+inline bool &previewActive()
+{
+	static bool active = false;
+	return active;
+}
+
+inline void clearPreview()
+{
+	if (previewActive() && TheInGameUI)
+		TheInGameUI->endAreaSelectHint(nullptr);
+	previewActive() = false;
+}
+
+inline void cancel()
+{
+	clearPreview();
+	recognizer().cancel();
+}
 
 // Keep SDL's accessory mouse input, but do not deliver its touchscreen emulation
 // in addition to the gestures below (including already queued mouse events).
@@ -64,19 +81,25 @@ inline bool insideTactical(SDL_WindowID id, TouchGestures::Point pos)
 		gameX < x + TheTacticalView->getWidth() && gameY < y + TheTacticalView->getHeight();
 }
 
+inline TouchGestures::Point pictureSize(int w, int h)
+{
+	int x, y, viewportW, viewportH;
+	if (!TheDisplay || !TheDisplay->getViewportRect(x, y, viewportW, viewportH) ||
+		TheDisplay->getWidth() <= 0 || TheDisplay->getHeight() <= 0)
+		return {float(w), float(h)};
+	// Same aspect-fit in logical points as SDL3Mouse::scaleMouseCoordinates.
+	const float aspect = float(TheDisplay->getWidth()) / float(TheDisplay->getHeight());
+	return {std::min(float(w), h * aspect), std::min(float(h), w / aspect)};
+}
+
 inline bool insidePicture(TouchGestures::Point p, int w, int h)
 {
 	if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.y < 0 || p.x >= w || p.y >= h)
 		return false;
-	int x, y, viewportW, viewportH;
-	if (!TheDisplay || !TheDisplay->getViewportRect(x, y, viewportW, viewportH) ||
-		TheDisplay->getWidth() <= 0 || TheDisplay->getHeight() <= 0)
-		return true;
-	// Same aspect-fit in logical points as SDL3Mouse::scaleMouseCoordinates.
-	const float aspect = float(TheDisplay->getWidth()) / float(TheDisplay->getHeight());
-	const float fitW = std::min(float(w), h * aspect);
-	const float fitH = std::min(float(h), w / aspect);
-	return std::abs(p.x - w * .5f) < fitW * .5f && std::abs(p.y - h * .5f) < fitH * .5f;
+	const auto fit = pictureSize(w, h);
+	const float left = (w - fit.x) * .5f;
+	const float top = (h - fit.y) * .5f;
+	return p.x >= left && p.x < left + fit.x && p.y >= top && p.y < top + fit.y;
 }
 
 inline void emitMotion(SDL3Mouse &mouse, SDL_WindowID id, Uint64 timestamp,
@@ -111,6 +134,14 @@ inline void emitButton(SDL3Mouse &mouse, SDL_WindowID id, Uint64 timestamp,
 	mouse.addSDL3MouseButtonEvent(click);
 }
 
+inline IRegion2D selectionRegion(SDL_WindowID id, TouchGestures::Point from, TouchGestures::Point to)
+{
+	int x0, y0, x1, y1;
+	SDL3Mouse::scaleMouseCoordinates(from.x, from.y, id, x0, y0);
+	SDL3Mouse::scaleMouseCoordinates(to.x, to.y, id, x1, y1);
+	return {{std::min(x0, x1), std::min(y0, y1)}, {std::max(x0, x1), std::max(y0, y1)}};
+}
+
 inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event)
 {
 	using namespace TouchGestures;
@@ -132,25 +163,44 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event)
 	const Point p{event.x * width, event.y * height};
 	const bool visible = insidePicture(p, width, height);
 	if (event.type == SDL_EVENT_FINGER_DOWN) {
-		if (visible)
-			recognizer().begin(key, p, event.timestamp, insideTactical(id, p),
-				std::max(4.0f, std::min(width, height) * .012f));
+		clearPreview();
+		// Track even contacts that start on a letterbox bar so they can never
+		// promote an existing tactical gesture into a fresh tap.
+		recognizer().begin(key, p, event.timestamp, visible && insideTactical(id, p),
+			std::max(4.0f, std::min(width, height) * .012f));
 		return;
 	}
 
 	// Avoid truncating a selection into the HUD or an action from a black bar.
 	const bool up = event.type == SDL_EVENT_FINGER_UP;
-	const Result r = up ? recognizer().end(key, p, event.timestamp) : recognizer().motion(key, p);
+	const Result r = up ? recognizer().end(key, p, event.timestamp)
+		: recognizer().motion(key, p, event.timestamp);
+	if (up || !visible)
+		clearPreview();
 	if (!visible)
 		return;
 
+	if (r.action == Action::PreviewBox) {
+		if (insideTactical(id, r.start) && insideTactical(id, r.position)
+			&& !TheInGameUI->isSelecting() && !TheInGameUI->getGUICommand()
+			&& TheInGameUI->getPendingPlaceSourceObjectID() == INVALID_ID) {
+			TheInGameUI->previewAreaSelect(selectionRegion(id, r.start, r.position));
+			previewActive() = true;
+		} else {
+			clearPreview();
+		}
+		return;
+	}
+
 	if (r.action == Action::Camera) {
-		if (!cameraAllowed() || TheInGameUI->isSelecting())
+		if (!cameraAllowed() || !TheDisplay || TheInGameUI->isSelecting())
 			return;
-		const float longEdge = float(std::max(width, height));
+		const auto fit = pictureSize(width, height);
+		// W3DView::scrollBy consumes game-pixel offsets in 250-pixel units.
+		// Convert logical touch points on each axis before passing the delta.
 		const Coord2D pan{
-			std::clamp(-r.pan.x * 450.f / longEdge, -6.f, 6.f),
-			std::clamp(-r.pan.y * 450.f / longEdge, -6.f, 6.f)};
+			-r.pan.x * TheDisplay->getWidth() / (fit.x * 250.f),
+			-r.pan.y * TheDisplay->getHeight() / (fit.y * 250.f)};
 		const float heightRange = TheTacticalView->getMaxHeightAboveGround() - TheTacticalView->getMinHeightAboveGround();
 		if (pan.x || pan.y)
 			TheTacticalView->userScrollBy(&pan);
@@ -164,8 +214,18 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event)
 	if (!mouse)
 		return;
 	const bool selection = r.action == Action::SelectBox;
-	if ((selection || r.action == Action::Context) && !insideTactical(id, r.position))
+	const bool startedOnMap = insideTactical(id, r.start);
+	const bool endedOnMap = insideTactical(id, r.position);
+	if (!insidePicture(r.start, width, height) || startedOnMap != endedOnMap
+		|| ((selection || r.action == Action::Context) && !endedOnMap))
 		return;
+	if (selection) {
+		const auto region = selectionRegion(id, r.start, r.position);
+		if (TheInGameUI->getGUICommand() || TheInGameUI->getPendingPlaceSourceObjectID() != INVALID_ID
+			|| (region.hi.x - region.lo.x <= mouse->m_dragTolerance
+				&& region.hi.y - region.lo.y <= mouse->m_dragTolerance))
+			return;
+	}
 	const Point press = selection ? r.start : r.position;
 	const Uint8 button = r.action == Action::Context ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
 	emitMotion(*mouse, id, event.timestamp, press, {}, false);
