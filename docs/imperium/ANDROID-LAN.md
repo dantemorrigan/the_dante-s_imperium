@@ -42,3 +42,29 @@ Adreno phone.
   collect logs from both devices and check for desynchronization or disconnects.
 - On newer Android targets, request the platform's local network permission
   where required. LAN is not an Internet/NAT traversal test.
+
+## Local test APK staging
+
+The build wrapper `scripts/build/android/build-apk-local.sh` uses Android
+SDK build-tools and the matching SDL3 Java classes. It builds an arm64-only
+test APK, adds no retail assets, enables local network sockets, and signs with
+an isolated local test key. `--java-smoke` validates the manifest, Java and
+DEX inputs without claiming a runnable APK.
+
+Set `JAVA_HOME` to Android Studio's JBR, `IMPERIUM_APK_WORK` to a local
+staging directory, and `IMPERIUM_SDL3_JAVA` to the matching SDL3 checkout's
+`android-project/app/src/main/java`. For the full build, set:
+
+- `IMPERIUM_OVERLAY`: the source-built engine's `generalsx.big`.
+- `IMPERIUM_ARM64_LIBS`: a clean directory containing `libmain.so`,
+  `libSDL3.so`, `libdxvk_d3d8.so`, `libdxvk_d3d9.so`, `libc++_shared.so`
+  and any additional non-system dependencies found by `llvm-readelf -d`.
+  Verify the NDK ELF load segment alignment and the APK's 16 KiB alignment.
+  Do not put unrelated libraries in the staging directory.
+
+The launcher imports original game archives from two user-selected folders
+into app storage before boot. An APK build is **not** release readiness:
+first run the APK on a separate Android guest. Host on Mac, join by IPv4 from
+Android, advance a map at normal speed, issue commands on both ends and check
+both logs for stalls, disconnects or checksum mismatches. Only after this
+gate is passed deliver the APK privately to Nikita for a real OnePlus 15R run.
