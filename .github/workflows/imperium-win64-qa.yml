@@ -1,6 +1,9 @@
 name: Build Imperium Zero Hour Windows x64
 
 'on':
+  push:
+    branches: [main]
+    paths: ['.github/workflows/imperium-win64-qa.yml']
   workflow_dispatch:
     inputs:
       upload_artifact:
@@ -65,7 +68,7 @@ jobs:
           Get-FileHash -LiteralPath $exe -Algorithm SHA256
 
       - name: Stage engine only (no game data)
-        if: ${{ inputs.upload_artifact }}
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -84,7 +87,7 @@ jobs:
           } | Set-Content -LiteralPath (Join-Path $engine 'SHA256SUMS.txt')
 
       - name: Upload optional engine-only artifact
-        if: ${{ inputs.upload_artifact }}
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: imperium-win64-engine-${{ env.SOURCE_SHA }}
