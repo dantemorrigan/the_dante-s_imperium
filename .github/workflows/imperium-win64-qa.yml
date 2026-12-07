@@ -1,0 +1,93 @@
+name: Build Imperium Zero Hour Windows x64
+
+'on':
+  push:
+    branches: [main]
+    paths: ['.github/workflows/imperium-win64-qa.yml']
+  workflow_dispatch:
+    inputs:
+      upload_artifact:
+        description: Upload the engine executable and runtime DLLs to this public repository's Actions run
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.run_number == 1
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      SOURCE_SHA: 51c6cf9d5e9b5d6bc8a7f3b408f105876b2f46a0
+      VCPKG_SHA: ffc071e0c08432c60c9b64f00334c0227667931b
+      NGMP_SERVER_HOST: online.generalsx.org
+      NGMP_SERVER_PORT: '443'
+      NGMP_USE_SSL: 'ON'
+      VSLANG: '1033'
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - name: Checkout fixed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 51c6cf9d5e9b5d6bc8a7f3b408f105876b2f46a0
+          persist-credentials: false
+
+      - name: Configure and build Zero Hour
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -ne $env:SOURCE_SHA) { throw 'Unexpected source SHA' }
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+          if (-not $vs) { throw 'MSVC x64 tools not present' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          cmd.exe /d /c "call `"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process') }
+          }
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'MSVC x64 initialization failed' }
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'gx-vcpkg'
+          git init $vcpkg
+          git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_SHA
+          git -C $vcpkg checkout --detach FETCH_HEAD
+          if ((git -C $vcpkg rev-parse HEAD).Trim() -ne $env:VCPKG_SHA) { throw 'Unexpected vcpkg SHA' }
+          & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
+          $env:VCPKG_ROOT = $vcpkg
+          cmake --preset win64 -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_ZEROHOUR=ON
+          cmake --build --preset win64 --target z_generals
+          $exe = 'build/win64/GeneralsMD/RelWithDebInfo/GeneralsXZH.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }
+          $pe = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, $header + 4) -ne 0x8664) { throw 'Expected an x64 PE binary' }
+          Get-FileHash -LiteralPath $exe -Algorithm SHA256
+
+      - name: Stage engine only (no game data)
+        if: ${{ (github.event_name == 'push' && github.run_number == 1) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $staging = Join-Path $env:RUNNER_TEMP 'imperium-win64-staging'
+          $engine = Join-Path $env:RUNNER_TEMP 'imperium-win64-engine'
+          & ./scripts/build/windows/deploy-windows-zh.ps1 -Preset win64 -Config RelWithDebInfo -Destination $staging
+          New-Item -ItemType Directory -Path $engine | Out-Null
+          Copy-Item -LiteralPath (Join-Path $staging 'GeneralsXZH.exe') -Destination $engine
+          Get-ChildItem -LiteralPath $staging -File -Filter '*.dll' | Copy-Item -Destination $engine
+          Copy-Item -LiteralPath (Join-Path $staging 'generalsx.big') -Destination $engine
+          Copy-Item -LiteralPath 'LICENSE.md' -Destination $engine
+          'Local playtest engine only. Requires your own original Zero Hour 1.04 and base Generals game data. Source: https://github.com/dantemorrigan/the_dante-s_imperium/tree/51c6cf9d5e9b5d6bc8a7f3b408f105876b2f46a0' | Set-Content -LiteralPath (Join-Path $engine 'README-PLAYTEST.txt')
+          $env:SOURCE_SHA | Set-Content -LiteralPath (Join-Path $engine 'SOURCE_SHA.txt')
+          Get-ChildItem -LiteralPath $engine -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
+          } | Set-Content -LiteralPath (Join-Path $engine 'SHA256SUMS.txt')
+
+      - name: Upload optional engine-only artifact
+        if: ${{ (github.event_name == 'push' && github.run_number == 1) || (github.event_name == 'workflow_dispatch' && inputs.upload_artifact) }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: imperium-win64-engine-51c6cf9
+          path: ${{ runner.temp }}/imperium-win64-engine/
+          if-no-files-found: error
+          retention-days: 1
