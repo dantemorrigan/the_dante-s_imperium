@@ -47,6 +47,7 @@
 #include "GameClient/GameWindowTransitions.h"
 
 #include "GameNetwork/IPEnumeration.h"
+#include "GameClient/DirectInviteMenu.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/LANAPICallbacks.h"
 
@@ -76,6 +77,18 @@ static GameWindow *buttonJoin = nullptr;
 static GameWindow *editPlayerName = nullptr;
 static GameWindow *comboboxRemoteIP = nullptr;
 static GameWindow *staticLocalIP = nullptr;
+
+#if defined(IMPERIUM_HAVE_MINIUPNPC)
+static rts::network::DirectInviteMenu directInviteMenu;
+static void BeginDirectInvite()
+{
+    if (TheLAN)
+        directInviteMenu.start(TheLAN->GetLocalIP());
+}
+
+static void CancelDirectInvite() { directInviteMenu.cancel(); }
+#endif
+
 
 void PopulateRemoteIPComboBox()
 {
@@ -202,6 +215,10 @@ void HostDirectConnectGame()
 	TheLAN->RequestGameCreate(localIPString, TRUE);
 }
 
+#if defined(IMPERIUM_HAVE_MINIUPNPC)
+static void CopyDirectInviteAndHost() { directInviteMenu.accept(HostDirectConnectGame); }
+#endif
+
 void JoinDirectConnectGame()
 {
 	// Init LAN API Singleton
@@ -216,17 +233,16 @@ void JoinDirectConnectGame()
 	AsciiString asciientry;
 	asciientry.translate(ipunistring);
 
-	AsciiString ipstring;
-	asciientry.nextToken(&ipstring, "(");
-
-	Int ip1, ip2, ip3, ip4;
-	Int numFields = sscanf(ipstring.str(), "%d.%d.%d.%d", &ip1, &ip2, &ip3, &ip4);
-	(void)numFields; DEBUG_ASSERTCRASH(numFields == 4, ("JoinDirectConnectGame - invalid IP address format: %s", ipstring.str()));
-
-	DEBUG_LOG(("JoinDirectConnectGame - joining at %d.%d.%d.%d", ip1, ip2, ip3, ip4));
-
-	ipaddress = (ip1 << 24) + (ip2 << 16) + (ip3 << 8) + ip4;
-//	ipaddress = htonl(ipaddress);
+    if (!rts::network::parseDirectIPv4(asciientry.str(), ipaddress)
+        && !rts::network::parseDirectInviteCode(asciientry.str(), ipaddress))
+    {
+        MessageBoxOk(TheGameText->fetch("GUI:Error"),
+            UnicodeString(L"Enter an IPv4 address or an 8-character invite code."), nullptr);
+        return;
+    }
+    UnicodeString plainAddress;
+    plainAddress.translate(rts::network::formatDirectIPv4(ipaddress).data());
+    GadgetComboBoxSetText(comboboxRemoteIP, plainAddress);
 
 	UnicodeString name;
 	name = GadgetTextEntryGetText(editPlayerName);
@@ -279,6 +295,8 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
 	// GeneralsX @bugfix Codex 08/12/2026 Keep the remote address editable with custom HUD layouts.
 	comboboxRemoteIP->winHide(FALSE);
 	GadgetComboBoxSetIsEditable(comboboxRemoteIP, TRUE);
+	GadgetComboBoxSetLettersAndNumbersOnly(comboboxRemoteIP, FALSE);
+	GadgetComboBoxSetAsciiOnly(comboboxRemoteIP, TRUE);
 
 //	// animate controls
 //	TheShell->registerWithAnimateManager(buttonBack, WIN_ANIMATION_SLIDE_LEFT, TRUE, 800);
@@ -374,6 +392,11 @@ static void shutdownComplete( WindowLayout *layout )
 //-------------------------------------------------------------------------------------------------
 void NetworkDirectConnectShutdown( WindowLayout *layout, void *userData )
 {
+#if defined(IMPERIUM_HAVE_MINIUPNPC)
+    if (directInviteMenu.waiting())
+        directInviteMenu.cancel();
+#endif
+
 	isShuttingDown = true;
 
 	// if we are shutting down for an immediate pop, skip the animations
@@ -397,6 +420,11 @@ void NetworkDirectConnectShutdown( WindowLayout *layout, void *userData )
 //-------------------------------------------------------------------------------------------------
 void NetworkDirectConnectUpdate( WindowLayout * layout, void *userData)
 {
+#if defined(IMPERIUM_HAVE_MINIUPNPC)
+    if (!isShuttingDown && !LANbuttonPushed)
+        directInviteMenu.poll(CopyDirectInviteAndHost, CancelDirectInvite, HostDirectConnectGame);
+#endif
+
 	// We'll only be successful if we've requested to
 	if(isShuttingDown && TheShell->isAnimFinished() && TheTransitionHandler->isFinished())
 		shutdownComplete(layout);
@@ -508,12 +536,21 @@ WindowMsgHandledType NetworkDirectConnectSystem( GameWindow *window, UnsignedInt
 					TheShell->pop();
 				}
 				else if (controlID == buttonHostID)
-				{
-					HostDirectConnectGame();
+                {
+#if defined(IMPERIUM_HAVE_MINIUPNPC)
+                    if (!directInviteMenu.waiting())
+                        rts::network::DirectInviteMenu::offer(BeginDirectInvite, HostDirectConnectGame);
+#else
+                    HostDirectConnectGame();
+#endif
 				}
 				else if (controlID == buttonJoinID)
-				{
-					JoinDirectConnectGame();
+                {
+#if defined(IMPERIUM_HAVE_MINIUPNPC)
+                    if (directInviteMenu.waiting())
+                        directInviteMenu.cancel();
+#endif
+                    JoinDirectConnectGame();
 				}
 				break;
 			}

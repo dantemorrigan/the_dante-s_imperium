@@ -2,6 +2,12 @@
     "version": 1,
     "dependencies": [
         {
+            "name": "miniupnpc",
+            "version-string": "2.3.0",
+            "port-version": 0,
+            "git-tree": "1df0846b7dbe04a4f9904be58d30759b16f119f0"
+        },
+        {
             "name": "curl",
             "version-string": "8.13.0",
             "port-version": 0,

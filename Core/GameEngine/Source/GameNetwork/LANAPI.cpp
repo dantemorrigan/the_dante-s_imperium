@@ -29,6 +29,7 @@
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/DirectIPv4.h"
+#include "GameNetwork/DirectInviteHost.h"
 #include "GameNetwork/DirectIPv4Route.h"
 #if defined(__ANDROID__)
 #include "Common/AndroidMatchTrace.h"
@@ -151,6 +152,7 @@ void LANAPI::init()
 
 void LANAPI::reset()
 {
+	rts::network::stopDirectInviteHost();
 	if (m_inLobby)
 	{
 		LANMessage msg;
@@ -930,6 +932,7 @@ void LANAPI::sendDirectLobbyProbe(UnsignedInt now)
 
 void LANAPI::RequestGameLeave()
 {
+	rts::network::stopDirectInviteHost();
 	LANMessage msg;
 	msg.messageType = LANMessage::MSG_REQUEST_GAME_LEAVE;
 	fillInLANMessage( &msg );

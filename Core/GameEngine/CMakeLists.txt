@@ -1156,6 +1156,7 @@ set(GAMEENGINE_SRC
     Source/GameNetwork/GameSpyOverlay.cpp
 #    Source/GameNetwork/GUIUtil.cpp
     Source/GameNetwork/IPEnumeration.cpp
+    Source/GameNetwork/DirectInviteHost.cpp
     Source/GameNetwork/LANAPI.cpp
     Source/GameNetwork/LANAPICallbacks.cpp
     Source/GameNetwork/LANAPIhandlers.cpp
@@ -1232,4 +1233,20 @@ if(SAGE_UPDATE_CHECK)
         ${CMAKE_CURRENT_SOURCE_DIR}/Source/Common/UpdateChecker.cpp
     )
     target_link_libraries(corei_gameengine_public INTERFACE CURL::libcurl SDL3::SDL3)
+endif()
+
+# Imperium Direct Connect: guests only need the portable invite codec.
+if(SAGE_USE_SDL3 AND TARGET SDL3::SDL3)
+    target_link_libraries(corei_gameengine_public INTERFACE SDL3::SDL3)
+endif()
+if(SAGE_USE_SDL3 AND NOT ANDROID AND NOT EMSCRIPTEN)
+    find_package(miniupnpc CONFIG QUIET)
+    if(TARGET miniupnpc::miniupnpc)
+        target_compile_definitions(corei_gameengine_private INTERFACE IMPERIUM_HAVE_MINIUPNPC)
+        target_include_directories(corei_gameengine_private INTERFACE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../GameEngineDevice/Include")
+        target_link_libraries(corei_gameengine_private INTERFACE miniupnpc::miniupnpc)
+    else()
+        message(WARNING "miniupnpc not found: Direct Connect invitations can be joined, but UPnP hosting is unavailable")
+    endif()
 endif()
