@@ -167,6 +167,19 @@ public:
 
 	virtual void scrollBy( const Coord2D *delta ) override;  ///< Shift the view by the given delta
 
+	// Direct manipulation is a world-space displacement, not desktop scroll
+	// velocity. Keep the existing zoom and camera-bound handling.
+	bool userPanByWorld( const Coord2D &delta )
+	{
+		auto pos = getPosition();
+		pos.x += delta.x;
+		pos.y += delta.y;
+		if (!userSetPosition(pos))
+			return false;
+		m_recalcCamera = true;
+		return true;
+	}
+
 	virtual void forceRedraw() override;
 	virtual void onHeightMapChanged() override { m_lastScreenToTerrainValid = false; }
 	virtual void onBridgeChanged() override { m_lastScreenToTerrainValid = false; }

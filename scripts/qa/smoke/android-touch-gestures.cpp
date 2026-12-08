@@ -7,8 +7,21 @@
 using namespace TouchGestures;
 int main()
 {
+	const float mapSlop = dragSlop(1272, true), guiSlop = dragSlop(1272, false);
+	assert(mapSlop < 10 && guiSlop > 25);
+	const auto panGround = groundPanDelta({55, 80}, {40, 100}, 100);
+	assert(panGround.x == 15 && panGround.y == -20); // ground follows finger on both axes
+	const auto nearHorizon = groundPanDelta({60, 80}, {0, 0}, 25);
+	assert(nearHorizon.x == 15 && nearHorizon.y == 20); // bounded even for very distant projection
+	assert(groundPanDelta({std::numeric_limits<float>::infinity(), 0}, {}, 100).x == 0);
+
 	Recognizer input;
 	const FingerKey one{1, 1}, two{1, 2}, otherDevice{2, 1}, three{1, 3};
+	input.begin(one, {100, 100}, 0, false, guiSlop);
+	assert(input.motion(one, {113, 109}, 30'000'000).action == Action::None);
+	assert(input.end(one, {113, 109}, 60'000'000).action == Action::Tap); // mobile button jitter
+	input.begin(one, {100, 100}, 0, false, guiSlop);
+	assert(input.end(one, {127, 100}, 60'000'000).action == Action::None); // intentional UI swipe
 	input.begin(one, {100, 100}, 10000, false, 5);
 	assert(input.end(one, {101, 100}, 500000000).action == Action::Tap); // long menu tap stays primary
 	input.begin(one, {100, 100}, 10000, true, 5);
@@ -37,7 +50,7 @@ int main()
 	input.begin(one, {50, 100}, 0, true, 5);
 	input.begin(two, {150, 100}, 0, true, 5);
 	const auto pinch = input.motion(two, {170, 100}, 150000000);
-	assert(pinch.action == Action::Camera && pinch.scale > 1 && pinch.pan.x == 10);
+	assert(pinch.action == Action::Camera && pinch.scale > 1 && pinch.pan.x == 10 && pinch.start.x == 100 && pinch.position.x == 110);
 	const auto shrink = input.motion(two, {145, 94}, 160000000);
 	assert(shrink.action == Action::Camera && shrink.scale < 1 && shrink.pan.x < 0 && shrink.pan.y < 0);
 	assert(input.end(two, {145, 94}, 170000000).action == Action::None);

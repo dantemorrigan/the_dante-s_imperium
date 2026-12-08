@@ -17,6 +17,26 @@ struct Point
 inline Point difference(Point a, Point b) { return {a.x - b.x, a.y - b.y}; }
 inline Point midpoint(Point a, Point b) { return {(a.x + b.x) * .5f, (a.y + b.y) * .5f}; }
 
+inline float dragSlop(float shortAxis, bool tactical)
+{
+	// On dense mobile displays GUI taps need more leeway than map drags.
+	return std::max(tactical ? 4.0f : 8.0f, shortAxis * (tactical ? .007f : .020f));
+}
+
+inline Point groundPanDelta(Point groundUnderPrevious, Point groundUnderCurrent, float maxStep)
+{
+	Point pan = difference(groundUnderPrevious, groundUnderCurrent);
+	const float length = std::hypot(pan.x, pan.y);
+	if (!std::isfinite(length) || !std::isfinite(maxStep) || maxStep <= 0.0f)
+		return {};
+	// A ray close to the horizon can produce a very distant intersection.
+	if (length > maxStep) {
+		const float scale = maxStep / length;
+		pan = {pan.x * scale, pan.y * scale};
+	}
+	return pan;
+}
+
 struct FingerKey
 {
 	std::uint64_t device = 0;
@@ -102,7 +122,7 @@ public:
 		const float minSpan = radius * 2.0f;
 		const float scale = oldSpan >= minSpan && newSpan >= minSpan
 			? std::clamp(newSpan / oldSpan, .8f, 1.25f) : 1.0f;
-		return {Action::Camera, {}, {}, difference(newMid, oldMid), scale};
+		return {Action::Camera, oldMid, newMid, difference(newMid, oldMid), scale};
 	}
 
 	Result end(FingerKey key, Point point, std::uint64_t timeNs)

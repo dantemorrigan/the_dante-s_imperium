@@ -3,14 +3,16 @@
 
 #include "SDL3Device/TouchGestures.h"
 
+#include "Common/AndroidMatchTrace.h"
 #include "GameClient/Display.h"
+#include "GameClient/GUICallbacks.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/InGameUI.h"
-#include "GameClient/Shell.h"
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
 #include "SDL3Device/GameClient/SDL3Mouse.h"
+#include "W3DDevice/GameClient/W3DView.h"
 #include <SDL3/SDL.h>
 
 namespace SDL3TouchControls
@@ -53,32 +55,59 @@ inline bool isEmulatedMouse(const SDL_Event &event)
 	}
 }
 
-inline bool cameraAllowed()
+inline bool inMatch()
 {
-	auto *focus = TheWindowManager ? TheWindowManager->winGetFocus() : nullptr;
-	return TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isLoadingMap() &&
-		TheTacticalView && TheInGameUI && TheInGameUI->getInputEnabled() &&
-		!(TheShell && TheShell->isShellActive()) &&
-		!(focus && BitIsSet(focus->winGetStyle(), GWS_ENTRY_FIELD)) &&
-		!(TheWindowManager && (TheWindowManager->winGetCapture() || TheWindowManager->winGetGrabWindow()));
+	return TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() &&
+		!TheGameLogic->isLoadingMap() && !TheGameLogic->isLoadingSave();
 }
 
-inline bool insideTactical(SDL_WindowID id, TouchGestures::Point pos)
+inline const char *cameraBlocked(SDL_Window *window)
 {
-	if (!cameraAllowed())
+	if (!inMatch() || !TheTacticalView || !TheInGameUI)
+		return "not-in-match";
+	if (!TheInGameUI->getInputEnabled() || TheInGameUI->isQuitMenuVisible())
+		return "game-input-disabled";
+	if (SDL_ScreenKeyboardShown(window))
+		return "screen-keyboard";
+	if (TheWindowManager && (TheWindowManager->hasModalWindow() || TheWindowManager->winGetCapture()
+		|| TheWindowManager->winGetGrabWindow()))
+		return "window-capture";
+	return nullptr;
+}
+
+inline bool windowClaimsPointer(TouchGestures::Point pos, const SDL_WindowID id)
+{
+	if (!TheWindowManager)
 		return false;
+	int x = 0, y = 0;
+	SDL3Mouse::scaleMouseCoordinates(pos.x, pos.y, id, x, y);
+	auto *overlay = TheWindowManager->getWindowUnderCursor(x, y);
+	if (!overlay || BitIsSet(overlay->winGetStatus(), WIN_STATUS_NO_INPUT))
+		return false;
+	const auto defaultInput = TheWindowManager->getDefaultInput();
+	for (; overlay; overlay = overlay->winGetParent()) {
+		const auto callback = overlay->winGetInputFunc();
+		// ControlBarInput is an intentionally passive full-screen parent.
+		// Real gadget handlers and the radar still own the gesture.
+		if (!BitIsSet(overlay->winGetStatus(), WIN_STATUS_NO_INPUT) && callback
+			&& callback != defaultInput && callback != ControlBarInput)
+			return true;
+	}
+	return false;
+}
+
+inline const char *tacticalBlocked(SDL_Window *window, SDL_WindowID id, TouchGestures::Point pos)
+{
+	if (const auto *reason = cameraBlocked(window))
+		return reason;
 	Int x = 0, y = 0;
 	TheTacticalView->getOrigin(&x, &y);
 	int gameX = 0, gameY = 0;
 	SDL3Mouse::scaleMouseCoordinates(pos.x, pos.y, id, gameX, gameY);
-	// Respect the same HUD/modal occlusion rule as picking and box-selection.
-	auto *overlay = TheWindowManager ? TheWindowManager->getWindowUnderCursor(gameX, gameY) : nullptr;
-	for (; overlay; overlay = overlay->winGetParent()) {
-		if (!BitIsSet(overlay->winGetStatus(), WIN_STATUS_SEE_THRU))
-			return false;
-	}
-	return gameX >= x && gameY >= y &&
-		gameX < x + TheTacticalView->getWidth() && gameY < y + TheTacticalView->getHeight();
+	if (gameX < x || gameY < y || gameX >= x + TheTacticalView->getWidth()
+		|| gameY >= y + TheTacticalView->getHeight())
+		return "outside-tactical-view";
+	return windowClaimsPointer(pos, id) ? "interactive-hud" : nullptr;
 }
 
 inline SDL_FRect pictureRect(int w, int h)
@@ -146,6 +175,53 @@ inline IRegion2D selectionRegion(SDL_WindowID id, TouchGestures::Point from, Tou
 	return {{std::min(x0, x1), std::min(y0, y1)}, {std::max(x0, x1), std::max(y0, y1)}};
 }
 
+inline bool panCamera(SDL_WindowID id, const TouchGestures::Result &gesture, const SDL_FRect &fit)
+{
+	using namespace TouchGestures;
+	auto *view = dynamic_cast<W3DView *>(TheTacticalView);
+	if (!view || (!gesture.pan.x && !gesture.pan.y))
+		return false;
+
+	Int originX = 0, originY = 0;
+	view->getOrigin(&originX, &originY);
+	const Int width = view->getWidth(), height = view->getHeight();
+	if (width < 2 || height < 2)
+		return false;
+	const auto screen = [&](Point p) {
+		int x = 0, y = 0;
+		SDL3Mouse::scaleMouseCoordinates(p.x, p.y, id, x, y);
+		return ICoord2D{std::clamp(x, originX, originX + width - 1),
+			std::clamp(y, originY, originY + height - 1)};
+	};
+	auto previous = screen(difference(gesture.position, gesture.pan));
+	auto current = screen(gesture.position);
+	if (previous.x == current.x && previous.y == current.y)
+		return false;
+
+	Coord3D previousWorld{}, currentWorld{};
+	const auto project = [&](const ICoord2D &from, const ICoord2D &to) {
+		const float z = view->getPosition().z;
+		return view->screenToWorldAtZ(&from, &previousWorld, z) == PlaneClass::INSIDE_SEGMENT &&
+			view->screenToWorldAtZ(&to, &currentWorld, z) == PlaneClass::INSIDE_SEGMENT;
+	};
+	if (!project(previous, current)) {
+		// When the sampled ray is above the horizon, use the same screen
+		// displacement at the center of the view instead.
+		const ICoord2D center{originX + width / 2, originY + height / 2};
+		const ICoord2D shifted{std::clamp(center.x + current.x - previous.x, originX, originX + width - 1),
+			std::clamp(center.y + current.y - previous.y, originY, originY + height - 1)};
+		if (!project(center, shifted))
+			return false;
+	}
+
+	const float maxStep = std::max(32.f, 2.f * view->getHeightAboveGround()) *
+		std::clamp(std::hypot(gesture.pan.x / fit.w, gesture.pan.y / fit.h), .02f, 1.f);
+	const auto delta = groundPanDelta({previousWorld.x, previousWorld.y}, {currentWorld.x, currentWorld.y}, maxStep);
+	if (!delta.x && !delta.y)
+		return false;
+	return view->userPanByWorld({delta.x, delta.y});
+}
+
 inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (*interceptTap)() = nullptr)
 {
 	using namespace TouchGestures;
@@ -164,14 +240,26 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 		return;
 	}
 	const FingerKey key{event.touchID, event.fingerID};
-	const Point p{event.x * width, event.y * height};
+	const Point p{event.x * (width - 1), event.y * (height - 1)};
 	const bool visible = insidePicture(p, width, height);
 	if (event.type == SDL_EVENT_FINGER_DOWN) {
 		clearPreview();
 		// Track even contacts that start on a letterbox bar so they can never
 		// promote an existing tactical gesture into a fresh tap.
-		recognizer().begin(key, p, event.timestamp, visible && insideTactical(id, p),
-			std::max(4.0f, std::min(width, height) * .006f));
+		const auto *blocked = visible ? tacticalBlocked(window, id, p) : "outside-picture";
+		recognizer().begin(key, p, event.timestamp, !blocked, dragSlop(std::min(width, height), !blocked));
+#if defined(__ANDROID__)
+		static unsigned samples = 0;
+		if (inMatch() && samples < 12) {
+			++samples;
+			traceAndroidMatch("touch: down %s (surface %dx%d)", blocked ? blocked : "on-map", width, height);
+		}
+#endif
+		// A short tap still activates on release. Show the real widget hover
+		// immediately, without queueing a premature click.
+		if (visible && blocked && windowClaimsPointer(p, id))
+			if (auto *mouse = dynamic_cast<SDL3Mouse *>(TheMouse))
+				emitMotion(*mouse, id, event.timestamp, p, {}, false);
 		return;
 	}
 
@@ -187,7 +275,7 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 		return;
 
 	if (r.action == Action::PreviewBox) {
-		if (insideTactical(id, r.start) && insideTactical(id, r.position)
+		if (!tacticalBlocked(window, id, r.start) && !tacticalBlocked(window, id, r.position)
 			&& !TheInGameUI->isSelecting() && !TheInGameUI->getGUICommand()
 			&& TheInGameUI->getPendingPlaceSourceObjectID() == INVALID_ID) {
 			TheInGameUI->previewAreaSelect(selectionRegion(id, r.start, r.position));
@@ -199,17 +287,20 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 	}
 
 	if (r.action == Action::Camera) {
-		if (!cameraAllowed() || !TheDisplay || TheInGameUI->isSelecting())
+		if (cameraBlocked(window))
 			return;
 		const auto fit = pictureRect(width, height);
-		// W3DView::scrollBy consumes game-pixel offsets in 250-pixel units.
-		// Convert logical touch points on each axis before passing the delta.
-		const Coord2D pan{
-			-r.pan.x * TheDisplay->getWidth() / (fit.w * 250.f),
-			-r.pan.y * TheDisplay->getHeight() / (fit.h * 250.f)};
 		const float heightRange = TheTacticalView->getMaxHeightAboveGround() - TheTacticalView->getMinHeightAboveGround();
-		if (pan.x || pan.y)
-			TheTacticalView->userScrollBy(&pan);
+		const bool panned = panCamera(id, r, fit);
+#if defined(__ANDROID__)
+		static unsigned samples = 0;
+		if ((r.pan.x || r.pan.y) && samples < 12) {
+			++samples;
+			traceAndroidMatch("touch: pan %s (delta %.1f,%.1f)", panned ? "applied" : "not-applied", r.pan.x, r.pan.y);
+		}
+#else
+		(void)panned;
+#endif
 		if (heightRange > 0 && r.scale != 1)
 			TheTacticalView->userZoom(-std::clamp(std::log2(r.scale), -.15f, .15f) * heightRange);
 		return;
@@ -222,9 +313,10 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 	if (!mouse)
 		return;
 	const bool selection = r.action == Action::SelectBox;
-	const bool startedOnMap = insideTactical(id, r.start);
-	const bool endedOnMap = insideTactical(id, r.position);
-	if (startedOnMap != endedOnMap
+	const bool startedOnMap = !tacticalBlocked(window, id, r.start);
+	const bool endedOnMap = !tacticalBlocked(window, id, r.position);
+	const bool guiTap = r.action == Action::Tap && !startedOnMap;
+	if ((!guiTap && startedOnMap != endedOnMap)
 		|| ((selection || r.action == Action::Context) && !endedOnMap))
 		return;
 	if (selection) {
@@ -234,12 +326,12 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 				&& region.hi.y - region.lo.y <= mouse->m_dragTolerance))
 			return;
 	}
-	const Point press = selection ? r.start : r.position;
+	const Point press = (selection || guiTap) ? r.start : r.position;
 	const Uint8 button = r.action == Action::Context ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
 	emitMotion(*mouse, id, event.timestamp, press, {}, false);
 	emitButton(*mouse, id, event.timestamp, press, button, true);
 	if (selection)
 		emitMotion(*mouse, id, event.timestamp, r.position, difference(r.position, press), true);
-	emitButton(*mouse, id, event.timestamp, r.position, button, false);
+	emitButton(*mouse, id, event.timestamp, guiTap ? press : r.position, button, false);
 }
 }
