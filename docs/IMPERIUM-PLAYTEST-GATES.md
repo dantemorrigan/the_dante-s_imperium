@@ -12,6 +12,23 @@ Compare two engine builds on **the same machine**: the baseline without the coll
 - Run `python3 scripts/qa/imperium_qa.py inspect-stress FULL.log --scenario limit-128 --slots 8 --speed 1` to verify spawn and clean shutdown (pass `--at` if used), then `python3 scripts/qa/perf/present_budget.py COMBAT.log` on the selected blocks. Keep the logs rather than just the average FPS.
 - Report real-time average Present cadence, worst-block p99, longest interval, counts above 16.67 ms and 22.22 ms, and Present failures for each run. API call duration is not GPU time. As a proposed 45-FPS acceptance gate, require at least 45 average FPS, at most 1% of sampled intervals above 22.22 ms, no interval of 100 ms or more, and no failed presents. Report 60-FPS results separately. This is a gate for the measured scene, not a guarantee on all maps or hardware.
 
+### Late-game bases and simultaneous battles
+
+Use the arm64 QA bundle and launch the app produced by
+`imperium_qa.py prepare-window --app APP --base BASE --zh ZERO_HOUR --out LOGS --qa-late-game`.
+The fixture uses Twilight Flame at 1× with eight Brutal AI armies, all
+construction-menu building types for China, USA and GLA, and 128 combat
+units per army. The observer visits three distinct paired fronts. Stock
+game data stays on the local machine.
+
+Verify all eight `ImperiumLateArmy` rows and the per-slot building lists.
+`ImperiumLateDestroyed` records buildings lost to enemy fire. Each
+`ImperiumLateCombat` row gives hostile hits, hits near the base, surviving
+fixture buildings, surviving fixture troops and confirmed hostile building
+losses for each slot. Use complete Present blocks during the fixed 12–75
+and 72–135 second phases. Record camera changes and keep them in the
+combat timing. Keep the profiling run separate from scored runs.
+
 ## 2. Simulation and sync
 
 Run the same known retail replay on baseline and candidate with strict CRC verification, then use `python3 scripts/qa/imperium_qa.py compare BASELINE.log CANDIDATE.log`. A missing checkpoint or early exit is a failure, not a pass. Record both source SHAs. Repeat across the available native platforms before accepting simulation changes. This confirms replay determinism, not networking or GPU performance.

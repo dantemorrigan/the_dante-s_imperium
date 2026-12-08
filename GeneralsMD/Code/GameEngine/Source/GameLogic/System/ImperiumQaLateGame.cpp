@@ -215,11 +215,18 @@ unsigned countAlive(const std::vector<ObjectID>& objects)
 
 void chooseCamera(unsigned view)
 {
-	const int fronts[] = {0, 3, 6};
-	const int slot = fronts[view];
-	TheTacticalView->lookAt(&armies[slot].front);
-	const Coord3D& camera = TheTacticalView->getPosition();
-	std::fprintf(stderr, "[ImperiumLateCamera] view=%u slot=%d x=%.2f y=%.2f\n", view, slot, camera.x, camera.y);
+	unsigned pair = 0;
+	for (int slot = 0; slot < MAX_SLOTS; ++slot)
+	{
+		if (slot > armies[slot].enemy)
+			continue;
+		if (pair++ != view)
+			continue;
+		TheTacticalView->lookAt(&armies[slot].front);
+		const Coord3D& camera = TheTacticalView->getPosition();
+		std::fprintf(stderr, "[ImperiumLateCamera] view=%u slot=%d x=%.2f y=%.2f\n", view, slot, camera.x, camera.y);
+		return;
+	}
 }
 } // namespace
 

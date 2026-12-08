@@ -2735,9 +2735,10 @@ namespace
 
 		int requestCount = 0;
 		CommandLine::getImperiumQaSpawns(requestCount);
-		if (requestCount)
+		const bool late = imperiumQaLateGameRequested();
+		if (requestCount || late)
 		{
-			const int seconds = CommandLine::getImperiumQaDelaySeconds();
+			const int seconds = late ? 0 : CommandLine::getImperiumQaDelaySeconds();
 			imperiumQaSpawnFrame = seconds * LOGICFRAMES_PER_SECOND;
 			std::fprintf(stderr, "[ImperiumQA] Spawn fixture armed for %d simulated seconds (tick %d).\n", seconds, imperiumQaSpawnFrame);
 		}

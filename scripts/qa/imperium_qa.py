@@ -168,7 +168,10 @@ def qa_options(args):
 
 
 def run_game(args):
-    options = qa_options(args)
+    late_game = getattr(args, "qa_late_game", False)
+    if late_game and (scenario_requests(args) or args.qa_at is not None or args.qa_speed not in (None, 1)):
+        raise ValueError("--qa-late-game uses its own immediate 1x fixture")
+    options = ["-imperiumQaSpeed", "1"] if late_game else qa_options(args)
     resource = args.app.resolve() / "Contents" / "Resources"
     engine = resource / "bin" / "GeneralsXZH"
     for path in (engine, resource / "generalsx.big"):
@@ -197,6 +200,17 @@ def run_game(args):
                FONTCONFIG_FILE=str(resource / "fontconfig/fonts.conf"), GX_BUNDLE_FONTS=str(resource / "fonts"),
                VK_DRIVER_FILES=str(resource / "MoltenVK_icd.json"),
                VK_ICD_FILENAMES=str(resource / "MoltenVK_icd.json"))
+    if late_game:
+        settings.update(IMPERIUM_QA_MASS_FIGHT="1", IMPERIUM_QA_LATE_GAME="1",
+                        IMPERIUM_FRAME_TRACE="1", IMPERIUM_FRAME_TRACE_SAMPLES="1")
+        preferences = home / "Library/Application Support/GeneralsX/GeneralsZH"
+        preferences.mkdir(parents=True, exist_ok=True)
+        (preferences / "Options.ini").write_text(
+            "IdealStaticGameLOD = High\nStaticGameLOD = High\nResolution = 800 600\n", encoding="utf-8")
+        (preferences / "Skirmish.ini").write_text(
+            "Map = maps/twilight flame/twilight flame.map\n"
+            "PlayerTemplate = 3\nStartingCash = 10000\n"
+            "SuperweaponRestrict = No\nTickRate = 30\nUserName = Q_00A_00\n", encoding="utf-8")
     cmd = [str(engine)]
     if args.mode == "replay":
         cmd += ["-headless", "-replay", str(args.replay.resolve())]
@@ -277,6 +291,9 @@ def main():
             p.add_argument("--seconds", type=int, default={"smoke": 15, "window": 900, "replay": 180}[name])
         if name in ("window", "prepare-window"):
             p.add_argument("--qa-scenario", choices=SCENARIOS, help="named offline fixture")
+            if name == "prepare-window":
+                p.add_argument("--qa-late-game", action="store_true",
+                               help="eight Brutal AI armies with complete bases and 128 troops each")
             p.add_argument("--qa-spawn", action="append", nargs=2, metavar=("TEMPLATE", "COUNT"),
                            help="offline QA build only: spawn this template per occupied slot")
             p.add_argument("--qa-speed", type=int, choices=range(1, 5),
