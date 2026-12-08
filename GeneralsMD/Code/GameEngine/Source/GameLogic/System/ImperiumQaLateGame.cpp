@@ -432,8 +432,11 @@ void updateImperiumQaLateGame(UnsignedInt tick)
 	unsigned viewAge = elapsed;
 	if (soakAge)
 	{
-		const unsigned checkpoint = elapsed >= soakAge - CheckpointWarmup ? soakAge
-			: std::min(soakAge, ((elapsed + CheckpointWarmup) / CheckpointInterval) * CheckpointInterval);
+		const unsigned finalStage = soakAge - CheckpointWarmup;
+		unsigned intermediate = ((elapsed + CheckpointWarmup) / CheckpointInterval) * CheckpointInterval;
+		if (intermediate && intermediate + CheckpointDuration >= finalStage)
+			intermediate -= CheckpointInterval;
+		const unsigned checkpoint = elapsed >= finalStage ? soakAge : intermediate;
 		const unsigned measurementStart = checkpoint;
 		const unsigned measurementEnd = checkpoint ? checkpoint + CheckpointDuration : Duration;
 		const unsigned stageAt = checkpoint ? checkpoint - CheckpointWarmup : 0;
