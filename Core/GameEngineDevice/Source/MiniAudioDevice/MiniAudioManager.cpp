@@ -236,6 +236,10 @@ void MiniAudioManager::reset()
 
 	AudioManager::reset();
 	stopAllAudioImmediately();
+#ifdef RTS_HAS_FFMPEG
+	m_decodedSoundEffects.clear();
+	m_decodedSoundEffectBytes = 0;
+#endif
 	// GeneralsX @bugfix coolswood 18/07/2026 Restart sound groups in reset() to fix silent audio after loadGame.
 	// stopAllAudioImmediately() releases individual PlayingAudio entries but does not touch the four
 	// ma_sound_group nodes. pauseAudio() and stopAudio() used to stop these groups (e.g. via the ESC
@@ -473,6 +477,62 @@ static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
 
 	return audioBuffer;
 }
+
+// GeneralsX @performance Codex 08/12/2026 Reuse decoded effects across simultaneous battle voices.
+std::shared_ptr<const ma_audio_buffer> MiniAudioManager::getDecodedSoundEffect(const AsciiString& filename)
+{
+	for (auto it = m_decodedSoundEffects.begin(); it != m_decodedSoundEffects.end(); ++it)
+	{
+		if (it->filename == filename)
+		{
+			m_decodedSoundEffects.splice(m_decodedSoundEffects.begin(), m_decodedSoundEffects, it);
+			return m_decodedSoundEffects.front().buffer;
+		}
+	}
+
+	File* file = gxOpenAudioFile(filename.str(), File::NONE);
+	if (!file)
+		return {};
+	ma_audio_buffer* decoded = decodeSampleBuffer(file, filename.str());
+	if (!decoded)
+		return {};
+	std::shared_ptr<const ma_audio_buffer> buffer(decoded, [](ma_audio_buffer* sample)
+	{
+		ma_audio_buffer_uninit(sample);
+		free(sample);
+	});
+
+	constexpr ma_uint64 maxBytes = 8 * 1024 * 1024;
+	constexpr std::size_t maxSamples = 96;
+	const auto& data = decoded->ref;
+	const auto bytes = data.sizeInFrames * ma_get_bytes_per_frame(data.format, data.channels);
+	if (bytes <= maxBytes)
+	{
+		while (m_decodedSoundEffects.size() >= maxSamples || m_decodedSoundEffectBytes + bytes > maxBytes)
+		{
+			m_decodedSoundEffectBytes -= m_decodedSoundEffects.back().bytes;
+			m_decodedSoundEffects.pop_back();
+		}
+		m_decodedSoundEffects.push_front({filename, buffer, bytes});
+		m_decodedSoundEffectBytes += bytes;
+	}
+	return buffer;
+}
+
+static ma_audio_buffer* createSoundEffectVoice(const ma_audio_buffer_ref& data)
+{
+	auto* voice = static_cast<ma_audio_buffer*>(malloc(sizeof(ma_audio_buffer)));
+	if (!voice)
+		return nullptr;
+	const auto cfg = ma_audio_buffer_config_init(data.format, data.channels, data.sizeInFrames, data.pData, nullptr);
+	if (ma_audio_buffer_init(&cfg, voice) != MA_SUCCESS)
+	{
+		free(voice);
+		return nullptr;
+	}
+	voice->ref.sampleRate = data.sampleRate;
+	return voice;
+}
 #endif
 
 //-------------------------------------------------------------------------------------------------
@@ -543,28 +603,40 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 	}
 
 #ifdef RTS_HAS_FFMPEG
-	Int access = File::NONE;
-#ifndef __EMSCRIPTEN__
-	if (info->m_soundType == AT_Music) access = File::INDEPENDENT_STREAM;
-#endif
-	File *file = gxOpenAudioFile(fileToPlay.str(), access);
-	if (!file) {
-		DEBUG_LOG(("MiniAudio: Failed to open file: %s\n", fileToPlay.str()));
-		releasePlayingAudio(audio);
-		return;
-	}
-
-	ma_data_source *source;
-#ifndef __EMSCRIPTEN__
-	// GeneralsX @bugfix Codex 24/11/2026 Keep soundtrack decoding off the game thread.
-	if (info->m_soundType == AT_Music) {
-		audio->m_musicStream = NEW MiniAudioMusicStream();
-		source = audio->m_musicStream->open(file) ? audio->m_musicStream->source() : nullptr;
-	} else
-#endif
+	ma_data_source* source = nullptr;
+	if (info->m_soundType == AT_SoundEffect)
 	{
-		audio->m_audioBuffer = decodeSampleBuffer(file, fileToPlay.str());
+		audio->m_sampleData = getDecodedSoundEffect(fileToPlay);
+		if (audio->m_sampleData)
+			audio->m_audioBuffer = createSoundEffectVoice(audio->m_sampleData->ref);
 		source = audio->m_audioBuffer;
+	}
+	else
+	{
+		Int access = File::NONE;
+#ifndef __EMSCRIPTEN__
+		if (info->m_soundType == AT_Music) access = File::INDEPENDENT_STREAM;
+#endif
+		File* file = gxOpenAudioFile(fileToPlay.str(), access);
+		if (!file)
+		{
+			DEBUG_LOG(("MiniAudio: Failed to open file: %s\n", fileToPlay.str()));
+			releasePlayingAudio(audio);
+			return;
+		}
+#ifndef __EMSCRIPTEN__
+		// GeneralsX @bugfix Codex 24/11/2026 Keep soundtrack decoding off the game thread.
+		if (info->m_soundType == AT_Music)
+		{
+			audio->m_musicStream = NEW MiniAudioMusicStream();
+			source = audio->m_musicStream->open(file) ? audio->m_musicStream->source() : nullptr;
+		}
+		else
+#endif
+		{
+			audio->m_audioBuffer = decodeSampleBuffer(file, fileToPlay.str());
+			source = audio->m_audioBuffer;
+		}
 	}
 	if (!source) {
 		DEBUG_LOG(("MiniAudio: Failed to decode '%s'\n", fileToPlay.str()));
@@ -762,6 +834,10 @@ void MiniAudioManager::releaseMiniAudioHandles(PlayingAudio *release)
 		free(release->m_audioBuffer);
 		release->m_audioBuffer = NULL;
 	}
+#ifdef RTS_HAS_FFMPEG
+	// Each voice shares immutable PCM with its own cursor. Drop the PCM after detaching the voice.
+	release->m_sampleData.reset();
+#endif
 #if defined(RTS_HAS_FFMPEG) && !defined(__EMSCRIPTEN__)
 	// The mixer has detached. Let any in-flight file read finish off the game thread.
 	if (release->m_musicStream) {
