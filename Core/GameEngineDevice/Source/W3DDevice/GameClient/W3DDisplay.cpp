@@ -3446,6 +3446,11 @@ void W3DDisplay::drawImage( const Image *image, Int startX, Int startY,
 
 VideoBuffer*	W3DDisplay::createVideoBuffer()
 {
+#if defined(__ANDROID__) && defined(RTS_HAS_FFMPEG)
+	// Android's Vulkan path already uses this 32-bit format for game rendering.
+	// Keep video uploads in a matching lockable texture, independent of legacy chipset flags.
+	return NEW W3DVideoBuffer(VideoBuffer::TYPE_A8R8G8B8);
+#else
 	VideoBuffer::Type format = VideoBuffer::TYPE_UNKNOWN;
 
 	/// @todo query video player for supported formats - we assume bink formats here
@@ -3490,6 +3495,7 @@ VideoBuffer*	W3DDisplay::createVideoBuffer()
 	W3DVideoBuffer *buffer = NEW W3DVideoBuffer( format );
 
 	return buffer;
+#endif
 }
 
 //============================================================================

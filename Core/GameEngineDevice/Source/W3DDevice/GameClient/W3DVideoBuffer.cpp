@@ -50,6 +50,10 @@
 #include "WW3D2/textureloader.h"
 #include "W3DDevice/GameClient/W3DVideoBuffer.h"
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 //----------------------------------------------------------------------------
 //         Externals
 //----------------------------------------------------------------------------
@@ -134,13 +138,21 @@ Bool W3DVideoBuffer::allocate( UnsignedInt width, UnsignedInt height )
 
 	m_texture  = MSGNEW("TextureClass") TextureClass ( m_textureWidth, m_textureHeight, w3dFormat, MIP_LEVELS_1 );
 
-	if ( m_texture == nullptr )
+	if (!m_texture || !m_texture->Peek_D3D_Texture())
 	{
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_WARN, "ImperiumStartup",
+			"Could not create %ux%u video texture (format %d)", m_textureWidth, m_textureHeight, w3dFormat);
+#endif
+		free();
 		return FALSE;
 	}
 
-	if ( lock() == nullptr )
+	if (lock() == nullptr)
 	{
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_WARN, "ImperiumStartup", "Could not lock video texture (format %d)", w3dFormat);
+#endif
 		free();
 		return FALSE;
 	}
@@ -237,6 +249,10 @@ WW3DFormat W3DVideoBuffer::TypeToW3DFormat( VideoBuffer::Type format )
 	{
 		case TYPE_X8R8G8B8:
 			w3dFormat = WW3D_FORMAT_X8R8G8B8;
+			break;
+
+		case TYPE_A8R8G8B8:
+			w3dFormat = WW3D_FORMAT_A8R8G8B8;
 			break;
 
  		case TYPE_R8G8B8:
