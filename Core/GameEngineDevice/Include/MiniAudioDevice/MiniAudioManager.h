@@ -28,6 +28,7 @@
 #include "Common/AudioEventRTS.h"
 #include "Common/GameAudio.h"
 #include <miniaudio.h>
+#include <memory>
 
 class MiniAudioMusicStream;
 
@@ -45,6 +46,9 @@ struct PlayingAudio
 {
 	ma_sound* m_sound;
 	ma_audio_buffer* m_audioBuffer;
+#ifdef RTS_HAS_FFMPEG
+	std::shared_ptr<const ma_audio_buffer> m_sampleData;
+#endif
 	MiniAudioMusicStream *m_musicStream = nullptr;
 	PlayingAudioType m_type;
 	RefCountPtr<DynamicAudioEventRTS> m_audioEventRTS;
@@ -192,6 +196,18 @@ protected:
 	void adjustPlayingVolume(PlayingAudio *audio);
 
 	void stopAllSpeech(void);
+
+#ifdef RTS_HAS_FFMPEG
+	std::shared_ptr<const ma_audio_buffer> getDecodedSoundEffect(const AsciiString& filename);
+	struct DecodedSoundEffect
+	{
+		AsciiString filename;
+		std::shared_ptr<const ma_audio_buffer> buffer;
+		ma_uint64 bytes;
+	};
+	std::list<DecodedSoundEffect> m_decodedSoundEffects;
+	ma_uint64 m_decodedSoundEffectBytes = 0;
+#endif
 
 protected:
 	ma_device_info* m_playbackDevices;
