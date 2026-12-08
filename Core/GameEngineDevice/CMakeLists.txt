@@ -233,6 +233,7 @@ target_link_libraries(corei_gameenginedevice_private INTERFACE
     corei_always
     corei_main
     stb
+    $<$<BOOL:${WIN32}>:iphlpapi>
 )
 
 # GeneralsX @build BenderAI 13/02/2026 Platform-specific multimedia stubs
