@@ -31,7 +31,7 @@
 
 namespace
 {
-constexpr unsigned SecondsPerView = 45;
+constexpr unsigned SecondsPerView = 25;
 constexpr unsigned Duration = SecondsPerView * 3;
 constexpr unsigned TickRate = LOGICFRAMES_PER_SECOND;
 constexpr int TroopsPerArmy = 128;

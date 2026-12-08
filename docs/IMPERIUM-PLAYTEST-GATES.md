@@ -25,8 +25,8 @@ Verify all eight `ImperiumLateArmy` rows and the per-slot building lists.
 `ImperiumLateDestroyed` records buildings lost to enemy fire. Each
 `ImperiumLateCombat` row gives hostile hits, hits near the base, surviving
 fixture buildings, surviving fixture troops and confirmed hostile building
-losses for each slot. Use complete Present blocks during the fixed 12–75
-and 72–135 second phases. Record camera changes and keep them in the
+losses for each slot. Use complete Present blocks from second 8 through second 75.
+Repeat this active window in each match. Record camera changes and keep them in the
 combat timing. Keep the profiling run separate from scored runs.
 
 ## 2. Simulation and sync
