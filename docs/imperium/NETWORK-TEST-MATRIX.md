@@ -8,7 +8,8 @@ both screens. Record the platform and transport used for every scenario.
 | Scenario | Host / guest | How to connect |
 | --- | --- | --- |
 | Physical LAN | Mac / Android on the same Wi-Fi | LAN discovery; no public IP or virtual adapter needed |
-| Internet IPv4 | Mac on Wi-Fi / Android on mobile data | Direct Connect to a reachable public IPv4; run separately from LAN |
+| Internet IPv4 | macOS host / Windows guest | Direct Connect to the Mac network's public IPv4 from a different Internet connection |
+| Internet IPv4 (reverse) | Windows host / macOS guest | Direct Connect to the Windows network's public IPv4 from a different Internet connection |
 | Radmin VPN | Windows / Windows | Join the same private Radmin network. Record normal LAN discovery separately; if unavailable, choose each device's virtual adapter address under Online IP, then use Direct Connect to the host's Radmin IP |
 | Hamachi | Supported desktops in the same private mesh network | Same procedure using the Hamachi adapter and virtual IPv4 |
 
@@ -25,3 +26,25 @@ match confirms its own UDP path rather than assuming it shares the lobby port.
 
 An internet match needs a reachable host endpoint; direct IP alone cannot
 guarantee access behind CGNAT, restrictive firewalls, or a VPN kill switch.
+
+## Verify both Internet directions
+
+1. Run the same clean engine revision and use the same stock two-player map.
+   Use different Internet connections and enter the host network's public
+   IPv4 in **Direct Connect**.
+2. For a host behind a home router, forward **UDP 8086 and 8088** to that
+   computer's local IPv4 and allow inbound traffic for the game in the host
+   firewall. The other player needs no forwarding as guest. The host's
+   **Online IP** is the local adapter facing that router.
+3. Create the Direct Connect room, join from the guest, and start the match.
+   Both players should give orders and start construction. Verify that each
+   action appears on both screens and let the game run several minutes.
+4. Repeat with the roles reversed. Each player needs a reachable public
+   endpoint when hosting. A host behind ISP CGNAT needs a public IPv4 or an
+   alternative transport such as a private overlay or Generals Online.
+
+Enable `IMPERIUM_NETWORK_CRC_TRACE=1` on both clients to record Direct Connect
+stage markers and the existing live CRC. UDP 8086 is the lobby stage. If
+that succeeds and the match handshake never finishes, check UDP 8088 and the
+host firewall. Confirm matching CRC during the game as described in the
+[playtest gates](../IMPERIUM-PLAYTEST-GATES.md).

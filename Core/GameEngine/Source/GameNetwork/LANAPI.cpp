@@ -29,8 +29,8 @@
 #include "Common/Registry.h"
 #include "GameNetwork/LANAPI.h"
 #include "GameNetwork/DirectIPv4.h"
-#if defined(__ANDROID__)
 #include "GameNetwork/DirectIPv4Route.h"
+#if defined(__ANDROID__)
 #include "Common/AndroidMatchTrace.h"
 #endif
 #include "GameNetwork/networkutil.h"
@@ -739,6 +739,11 @@ void LANAPI::update()
 		OnGameList(m_games);
 	}
 
+	// Retry discovery after a dropped datagram without extending the join deadline.
+	if (m_directLobbyOnly && m_pendingAction == ACT_JOINDIRECTCONNECT
+		&& rts::network::shouldRetryDirectDiscovery(now, m_lastDirectLobbyProbe, m_expiration))
+		sendDirectLobbyProbe(now);
+
 	// Time out old actions
 	if (m_pendingAction != ACT_NONE && now > m_expiration)
 	{
@@ -883,17 +888,20 @@ void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
 		return;
 	}
 
-#if defined(__ANDROID__)
-	// The user may change Wi-Fi/mobile data while this menu remains open.
-	// Re-evaluate the exact destination at Join rather than using a saved adapter.
-	const auto routedIP = rts::network::directIPv4SourceFor(ipaddress, lobbyPort);
-	if (!routedIP || ((!m_directLobbyOnly || routedIP != m_localIP) && !SetDirectLocalIP(routedIP)))
+#if !defined(__EMSCRIPTEN__)
+	// GeneralsX @bugfix Codex 08/12/2026 Bind a Direct Connect guest to the route for the actual host.
+	// The saved hosting adapter can differ from the route to an Internet or VPN peer.
+#if !RTS_ZEROHOUR
+	if (m_directLobbyOnly)
+#endif
 	{
-		traceAndroidMatch("Direct Connect: no usable local IPv4 route or lobby bind");
-		OnGameJoin(RET_DIRECT_NO_ROUTE, nullptr);
-		return;
+		const auto routedIP = rts::network::directIPv4SourceFor(ipaddress, lobbyPort);
+		if (!routedIP || ((!m_directLobbyOnly || routedIP != m_localIP) && !SetDirectLocalIP(routedIP)))
+		{
+			OnGameJoin(RET_DIRECT_NO_ROUTE, nullptr);
+			return;
+		}
 	}
-	traceAndroidMatch("Direct Connect: available IPv4 route; sending lobby probe");
 #endif
 	m_directConnectRemoteIP = ipaddress;
 	m_directAdvertisedHostIP = 0;
@@ -903,17 +911,21 @@ void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
 	/* 	fprintf(stderr, "[LAN86] RequestGameJoinDirectConnect local=%d.%d.%d.%d remote=%d.%d.%d.%d prevPending=%d\n",
 		PRINTF_IP_AS_4_INTS(m_localIP), PRINTF_IP_AS_4_INTS(ipaddress), m_pendingAction); */
 
+	const auto now = timeGetTime();
+	m_pendingAction = ACT_JOINDIRECTCONNECT;
+	m_expiration = now + m_actionTimeout;
+	sendDirectLobbyProbe(now);
+}
+
+void LANAPI::sendDirectLobbyProbe(UnsignedInt now)
+{
 	LANMessage msg;
 	msg.messageType = LANMessage::MSG_REQUEST_GAME_INFO;
 	fillInLANMessage(&msg);
 	msg.PlayerInfo.ip = GetLocalIP();
-	// GeneralsX @bugfix BenderAI 13/02/2026 Use CopyWcharToWindowsWideChar (fighter19 pattern)
 	CopyWcharToWindowsWideChar(msg.PlayerInfo.playerName, m_name.str(), ARRAY_SIZE(msg.PlayerInfo.playerName) - 1);
-
-	sendMessage(&msg, ipaddress);
-
-	m_pendingAction = ACT_JOINDIRECTCONNECT;
-	m_expiration = timeGetTime() + m_actionTimeout;
+	sendMessage(&msg, m_directConnectRemoteIP);
+	m_lastDirectLobbyProbe = now;
 }
 
 void LANAPI::RequestGameLeave()

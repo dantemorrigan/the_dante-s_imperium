@@ -29,6 +29,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include <cstdlib>
 
 #include "Common/crc.h"
 #include "Common/GameState.h"
@@ -644,6 +645,9 @@ void LANAPI::handleJoinAccept( LANMessage *msg, UnsignedInt senderIP )
 					entry.format("%d.%d.%d.%d:%s", PRINTF_IP_AS_4_INTS(senderIP), UnicodeStringToQuotedPrintable(m_currentGame->getSlot(0)->getName()).str());
 				prefs["RemoteIP0"] = entry;
 				prefs.write();
+
+				if (directReply && std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
+					std::fprintf(stderr, "[ImperiumDirect] lobby joined on UDP 8086\n");
 
 				OnGameJoin(RET_OK, m_currentGame);
 				//DEBUG_CRASH(("setting host to %ls@%ls", m_currentGame->getLANSlot(0)->getUser()->getLogin().str(),

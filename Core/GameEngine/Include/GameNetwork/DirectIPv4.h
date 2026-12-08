@@ -7,6 +7,12 @@
 
 namespace rts::network {
 
+constexpr bool shouldRetryDirectDiscovery(std::uint32_t now, std::uint32_t lastProbe, std::uint32_t expires)
+{
+    const auto remaining = expires - now;
+    return remaining != 0 && remaining < 0x80000000u && now - lastProbe >= 500;
+}
+
 constexpr bool matchesDirectHost(std::uint32_t expectedAddress, std::uint16_t expectedPort,
     std::uint32_t senderAddress, std::uint16_t senderPort)
 {

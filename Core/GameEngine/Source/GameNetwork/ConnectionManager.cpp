@@ -24,6 +24,7 @@
 
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include <cstdlib>
 
 #include "Compression.h"
 #include "WWLib/strtok_r.h"
@@ -468,6 +469,8 @@ void ConnectionManager::setDirectMatchPeer(Int slot, rts::network::DirectMatchTo
 	m_directMatchPeer = slot;
 	m_directMatchHost = host;
 	m_lastDirectMatchProbe = timeGetTime() - 250;
+	if (std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
+		std::fprintf(stderr, "[ImperiumDirect] waiting for match handshake on UDP 8088 (%s)\n", host ? "host" : "guest");
 }
 
 void ConnectionManager::doRelay() {
@@ -479,8 +482,11 @@ void ConnectionManager::doRelay() {
 			{
 				using rts::network::DirectMatchPacket;
 				auto& entry = m_transport->m_inBuffer[i];
+				const bool readyBeforePacket = m_directMatch.ready();
 				const auto result = m_directMatch.receive(entry.addr, entry.port,
 					reinterpret_cast<const std::uint8_t*>(entry.data), static_cast<std::size_t>(entry.length));
+				if (!readyBeforePacket && m_directMatch.ready() && std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
+					std::fprintf(stderr, "[ImperiumDirect] match handshake confirmed (%s)\n", m_directMatchHost ? "host" : "guest");
 				if (result == DirectMatchPacket::SendAck)
 				{
 					const auto reply = m_directMatch.ack();
