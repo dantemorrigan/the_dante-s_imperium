@@ -725,7 +725,13 @@ void SDL3GameEngine::pollSDL3Events(void)
 			case SDL_EVENT_FINGER_UP:
 			case SDL_EVENT_FINGER_MOTION:
 			case SDL_EVENT_FINGER_CANCELED:
+#if defined(SDL_PLATFORM_ANDROID)
+				SDL3TouchControls::handle(m_SDLWindow, event.tfinger, [] {
+					return TheGameClient && TheGameClient->skipCurrentIntroStage();
+				});
+#else
 				SDL3TouchControls::handle(m_SDLWindow, event.tfinger);
+#endif
 				break;
 #endif
 			case SDL_EVENT_MOUSE_MOTION:

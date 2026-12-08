@@ -146,7 +146,7 @@ inline IRegion2D selectionRegion(SDL_WindowID id, TouchGestures::Point from, Tou
 	return {{std::min(x0, x1), std::min(y0, y1)}, {std::max(x0, x1), std::max(y0, y1)}};
 }
 
-inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event)
+inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (*interceptTap)() = nullptr)
 {
 	using namespace TouchGestures;
 	if (!window || event.touchID == SDL_MOUSE_TOUCHID)
@@ -212,7 +212,9 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event)
 			TheTacticalView->userZoom(-std::clamp(std::log2(r.scale), -.15f, .15f) * heightRange);
 		return;
 	}
-	if (r.action == Action::None)
+	if (r.action == Action::None || !insidePicture(r.start, width, height))
+		return;
+	if (r.action == Action::Tap && interceptTap && interceptTap())
 		return;
 	auto *mouse = dynamic_cast<SDL3Mouse *>(TheMouse);
 	if (!mouse)
@@ -220,7 +222,7 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event)
 	const bool selection = r.action == Action::SelectBox;
 	const bool startedOnMap = insideTactical(id, r.start);
 	const bool endedOnMap = insideTactical(id, r.position);
-	if (!insidePicture(r.start, width, height) || startedOnMap != endedOnMap
+	if (startedOnMap != endedOnMap
 		|| ((selection || r.action == Action::Context) && !endedOnMap))
 		return;
 	if (selection) {
