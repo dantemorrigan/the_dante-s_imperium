@@ -5855,30 +5855,60 @@ struct LinePassableStruct
 	Bool centerInCell;
 	Bool blocked;
 	Bool allowPinched;
+	Bool isCrusher;
+	ObjectID objectId;
+	ObjectID ignoredObstacle;
 };
+
+// GeneralsX @performance Codex 08/12/2026 Stop a line query at its first blocking occupant.
+static bool hasBlockingLineFootprint(Pathfinder& pathfinder, const LinePassableStruct& line,
+	PathfindLayerEnum layer, Int x, Int y)
+{
+	if (!line.obj)
+		return false;
+
+	const Int upperOffset = line.radius + (line.centerInCell ? 1 : 0);
+	for (Int i = x - line.radius; i < x + upperOffset; ++i)
+	{
+		for (Int j = y - line.radius; j < y + upperOffset; ++j)
+		{
+			const PathfindCell* cell = pathfinder.getCell(layer, i, j);
+			if (!cell)
+				return true;
+
+			const auto flags = cell->getFlags();
+			const bool moving = flags == PathfindCell::UNIT_PRESENT_MOVING
+				|| flags == PathfindCell::UNIT_GOAL_OTHER_MOVING;
+			if (flags != PathfindCell::UNIT_PRESENT_FIXED && !(line.blocked && moving))
+				continue;
+
+			const ObjectID occupantId = cell->getPosUnit();
+			if (occupantId == line.objectId || occupantId == line.ignoredObstacle)
+				continue;
+
+			Object* occupant = TheGameLogic->findObjectByID(occupantId);
+			if (!occupant)
+				continue;
+
+#ifdef INFANTRY_MOVES_THROUGH_INFANTRY
+			if (line.obj->isKindOf(KINDOF_INFANTRY) && occupant->isKindOf(KINDOF_INFANTRY))
+				continue;
+#endif
+			// The line caller only needs to know whether the footprint is blocked.
+			// canCrushOrSquish also rejects allies using the mover's relationship.
+			if (!line.isCrusher || !line.obj->canCrushOrSquish(occupant, TEST_CRUSH_OR_SQUISH))
+				return true;
+		}
+	}
+	return false;
+}
 
 /*static*/ Int Pathfinder::linePassableCallback(Pathfinder* pathfinder, PathfindCell* from, PathfindCell* to, Int to_x, Int to_y, void* userData)
 {
 	const LinePassableStruct* d = (const LinePassableStruct*)userData;
 
-	Bool isCrusher = d->obj ? d->obj->getCrusherLevel() > 0 : false;
-	TCheckMovementInfo info;
-	info.cell.x = to_x;
-	info.cell.y = to_y;
-	info.layer = to->getLayer();
-	info.centerInCell = d->centerInCell;
-	info.radius = d->radius;
-	info.considerTransient = d->blocked;
-	info.acceptableSurfaces = d->acceptableSurfaces;
-	if (!pathfinder->checkForMovement(d->obj, info))
-	{
-		return 1;	// bail out
-	}
-
-	if (info.allyFixedCount || info.enemyFixed)
-	{
-		return 1;	// bail out
-	}
+	if (hasBlockingLineFootprint(*pathfinder, *d, to->getLayer(), to_x, to_y))
+		return 1;
 
 	if (!d->allowPinched && to->getPinched()) {
 		return 1; // bail out.
@@ -5890,7 +5920,7 @@ struct LinePassableStruct
 		}
 	}
 
-	if (pathfinder->validMovementPosition( isCrusher, d->acceptableSurfaces, to, from ) == false)
+	if (pathfinder->validMovementPosition( d->isCrusher, d->acceptableSurfaces, to, from ) == false)
 	{
 		return 1;	// bail out
 	}
@@ -5938,6 +5968,10 @@ Bool Pathfinder::isLinePassable( const Object *obj, LocomotorSurfaceTypeMask acc
 	getRadiusAndCenter(obj, info.radius, info.centerInCell);
 	info.blocked = blocked;
 	info.allowPinched = allowPinched;
+	info.isCrusher = obj && obj->getCrusherLevel() > 0;
+	info.objectId = obj ? obj->getID() : INVALID_ID;
+	const auto* ai = obj ? obj->getAIUpdateInterface() : nullptr;
+	info.ignoredObstacle = ai ? ai->getIgnoredObstacleID() : INVALID_ID;
 
 	Int ret = iterateCellsAlongLine(startWorld, endWorld, layer, linePassableCallback, (void*)&info);
 	return ret == 0;
