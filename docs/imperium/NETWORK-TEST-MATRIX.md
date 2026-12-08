@@ -65,4 +65,5 @@ host firewall. Confirm matching CRC during the game as described in the
 
 ### Android Direct Connect renderer follow-up
 
-- [ ] Re-run Android LAN → Direct Connect on OnePlus 15R and verify the address field and live join after fixing the DXVK allocator crash. The frontend build completed a 2800×1272 → 1980×900 → 2800×1272 switch, then reproduced a native SIGSEGV in `DxvkMemoryAllocator::createAllocation` while drawing the Direct Connect screen. This crash occurs before an address is submitted.
+- [x] OnePlus 15R opened Direct Connect from the LAN lobby, showed and dismissed the keyboard in Remote IP, and reopened the panel three times in the same process. The Android DXVK patch serializes allocation imports with other operations on the shared allocation pool.
+- [ ] Verify a live Direct Connect join. See the mobile network check above for the public IPv4 test.
