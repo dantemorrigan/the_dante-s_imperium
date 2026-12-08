@@ -6,6 +6,7 @@
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x00401000" android:required="true"/>
     <application android:appCategory="game" android:allowBackup="false" android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false" android:hardwareAccelerated="true"
+        android:icon="@mipmap/imperium_zh" android:roundIcon="@mipmap/imperium_zh"
         android:label="Imperium Zero Hour LAN" android:theme="@android:style/Theme.Material.NoActionBar">
         <activity android:name=".SetupActivity" android:exported="true">
             <intent-filter>

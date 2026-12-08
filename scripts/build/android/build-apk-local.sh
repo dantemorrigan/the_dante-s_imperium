@@ -20,8 +20,9 @@ while IFS= read -r -d '' file; do sources+=("$file"); done < <(find "$apk_src/ja
 javac --release 8 -classpath "$platform" -d "$work/classes" "${sources[@]}"
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 29 --lib "$platform" --output "$work/dex" "$work/classes.jar"
+"$tools/aapt2" compile --dir "$apk_src/res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$apk_src/AndroidManifest.xml" \
-    --min-sdk-version 29 --target-sdk-version 36 -o "$work/base.apk"
+    --min-sdk-version 29 --target-sdk-version 36 -o "$work/base.apk" "$work/resources.zip"
 if [[ "${1:-}" == "--java-smoke" ]]; then
     echo "Java/D8/manifest smoke passed. No APK assembled."
     exit 0
