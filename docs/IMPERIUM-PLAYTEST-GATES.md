@@ -70,3 +70,7 @@ renderer’s Present cadence through the normal menu flow.
 `imperium_qa.py compare-network-crc MAC.log WINDOWS.log --min-minutes 60`
 requires an hour of overlapping matching checkpoints. Use the shared
 frame-number range to extract aged combat Present blocks on each machine.
+
+## 4. Direct IP over mobile data
+
+Complete the required [Android over mobile data gate](imperium/NETWORK-TEST-MATRIX.md#required-pending-gate--android-over-mobile-data) before marking public Direct IP as verified.

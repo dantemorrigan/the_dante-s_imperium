@@ -27,6 +27,20 @@ match confirms its own UDP path rather than assuming it shares the lobby port.
 An internet match needs a reachable host endpoint; direct IP alone cannot
 guarantee access behind CGNAT, restrictive firewalls, or a VPN kill switch.
 
+## Required pending gate — Android over mobile data
+
+- [ ] At a maintenance window, add two UDP forwards on the Huawei BE3 Pro:
+  8086 to the Mac's lobby socket and 8088 to its match socket. Keep the existing
+  Wi-Fi and WAN settings. Defer router changes while someone relies on the link
+  for work.
+- [ ] With the Mac hosting on Wi-Fi and Android using mobile data with Wi-Fi off,
+  join the router's public IPv4. Verify lobby entry, match start, and commands
+  from both clients. Record the two revisions and the observed result.
+- [ ] Keep this gate open until the match passes. The Wi-Fi Direct Connect test
+  passed. The mobile attempt timed out at UDP 8086 and the Mac socket received
+  no bytes during that attempt. The router's WAN IPv4 matched the external
+  address and no forwarding rules were present at inspection.
+
 ## Verify both Internet directions
 
 1. Run the same clean engine revision and use the same stock two-player map.
