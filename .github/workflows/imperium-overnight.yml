@@ -75,4 +75,3 @@ jobs:
           $header = [BitConverter]::ToInt32($pe, 0x3c)
           if ([BitConverter]::ToUInt16($pe, $header + 4) -ne 0x8664) { throw 'Expected an x64 PE binary' }
           Get-FileHash -LiteralPath $exe -Algorithm SHA256
-

@@ -2,6 +2,7 @@
 
 #include "Common/BuildAssistant.h"
 #include "Common/CommandLine.h"
+#include "Common/FramePacer.h"
 #include "Common/GameEngine.h"
 #include "Common/GameUtility.h"
 #include "Common/NameKeyGenerator.h"
@@ -19,6 +20,7 @@
 #include "GameLogic/Object.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/TerrainLogic.h"
+#include "GameLogic/VictoryConditions.h"
 #include "GameLogic/Weapon.h"
 #include "GameNetwork/GameInfo.h"
 
@@ -54,6 +56,30 @@ std::array<Army, MAX_SLOTS> armies;
 bool active = false;
 UnsignedInt startedOn = 0;
 Region3D mapExtent;
+unsigned soakAge = 0;
+unsigned agingRate = 1;
+unsigned currentRate = 1;
+unsigned waveCount = 0;
+constexpr unsigned WavePeriod = 70;
+constexpr unsigned CheckpointInterval = 15 * 60;
+constexpr unsigned CheckpointWarmup = 8;
+constexpr unsigned CheckpointDuration = 67;
+
+unsigned readSetting(const char* name, unsigned fallback, unsigned maxValue)
+{
+	const char* value = std::getenv(name);
+	if (!value || !*value)
+		return fallback;
+	char* end = nullptr;
+	const auto parsed = std::strtoul(value, &end, 10);
+	return *end == '\0' && parsed <= maxValue ? static_cast<unsigned>(parsed) : fallback;
+}
+
+bool isAlive(ObjectID id)
+{
+	const Object* object = TheGameLogic->findObjectByID(id);
+	return object && !object->isEffectivelyDead();
+}
 
 const ThingTemplate* findTemplate(const char* name)
 {
@@ -143,8 +169,9 @@ constexpr Roster rosters[] = {
 	{"GLA", "GLATankScorpion", "GLAInfantryRebel", "GLAVehicleRocketBuggy"}
 };
 
-bool completeBase(Army& army, int slot)
+bool completeBase(Army& army, int slot, bool initial = true)
 {
+	army.buildings.clear();
 	const PlayerTemplate& faction = *army.player->getPlayerTemplate();
 	auto buildings = constructionMenu(faction);
 	const ThingTemplate* commandCenter = findTemplate(faction.getStartingBuilding().str());
@@ -158,22 +185,28 @@ bool completeBase(Army& army, int slot)
 
 	for (const ThingTemplate* type : buildings)
 	{
-		if (Object* existing = army.player->findAnyExistingObjectWithThingTemplate(type))
+		Object* existing = army.player->findAnyExistingObjectWithThingTemplate(type);
+		if (existing && !existing->isEffectivelyDead())
 			army.buildings.push_back(existing->getID());
 		else
 		{
 			const auto added = place(*type, *army.player, army.base, 1);
 			army.buildings.insert(army.buildings.end(), added.begin(), added.end());
 			if (added.empty())
-				std::fprintf(stderr, "[ImperiumLate] ERROR slot=%d building=%s placement_failed\n", slot, type->getName().str());
+				std::fprintf(stderr, "[ImperiumLate] %s slot=%d building=%s placement_failed\n",
+					initial ? "ERROR" : "RESTOCK", slot, type->getName().str());
 		}
-		std::fprintf(stderr, "[ImperiumLateBuilding] slot=%d template=%s\n", slot, type->getName().str());
+		if (initial)
+			std::fprintf(stderr, "[ImperiumLateBuilding] slot=%d template=%s\n", slot, type->getName().str());
 	}
 	return army.buildings.size() == buildings.size();
 }
 
-bool deploy(Army& army, const Coord3D& assaultPosition, int slot)
+bool deploy(Army& army, const Coord3D& assaultPosition, int slot, bool initial = true)
 {
+	for (auto* roster : {&army.troops, &army.assault})
+		roster->erase(std::remove_if(roster->begin(), roster->end(),
+			[](ObjectID id) { return !isAlive(id); }), roster->end());
 	const AsciiString side = army.player->getSide();
 	const auto roster = std::find_if(std::begin(rosters), std::end(rosters), [&](const Roster& choice)
 	{
@@ -193,24 +226,87 @@ bool deploy(Army& army, const Coord3D& assaultPosition, int slot)
 			std::fprintf(stderr, "[ImperiumLate] ERROR slot=%d unit=%s missing_template\n", slot, types[i]);
 			return false;
 		}
-		const auto reserve = place(*type, *army.player, army.base, home[i]);
-		const auto assault = place(*type, *army.player, assaultPosition, attack[i]);
+		auto count = [&](const std::vector<ObjectID>& roster)
+		{
+			return static_cast<int>(std::count_if(roster.begin(), roster.end(), [type](ObjectID id)
+			{
+				const Object* unit = TheGameLogic->findObjectByID(id);
+				return unit && unit->getTemplate() == type;
+			}));
+		};
+		const int attackers = count(army.assault);
+		const int reserves = count(army.troops) - attackers;
+		const auto reserve = place(*type, *army.player, army.base, std::max(0, home[i] - reserves));
+		const auto assault = place(*type, *army.player, assaultPosition, std::max(0, attack[i] - attackers));
 		army.troops.insert(army.troops.end(), reserve.begin(), reserve.end());
 		army.troops.insert(army.troops.end(), assault.begin(), assault.end());
 		army.assault.insert(army.assault.end(), assault.begin(), assault.end());
-		std::fprintf(stderr, "[ImperiumLateTroops] slot=%d template=%s home=%zu/%d assault=%zu/%d\n",
-			slot, types[i], reserve.size(), home[i], assault.size(), attack[i]);
+		if (initial)
+			std::fprintf(stderr, "[ImperiumLateTroops] slot=%d template=%s home=%zu/%d assault=%zu/%d\n",
+				slot, types[i], reserve.size(), home[i], assault.size(), attack[i]);
 	}
 	return army.troops.size() == TroopsPerArmy;
 }
 
 unsigned countAlive(const std::vector<ObjectID>& objects)
 {
-	return static_cast<unsigned>(std::count_if(objects.begin(), objects.end(), [](ObjectID id)
+	return static_cast<unsigned>(std::count_if(objects.begin(), objects.end(), isAlive));
+}
+
+Coord3D stagingPoint(const Army& army)
+{
+	Coord3D staging = armies[army.enemy].base;
+	staging.x += (army.base.x - staging.x) * 0.27f;
+	staging.y += (army.base.y - staging.y) * 0.27f;
+	return staging;
+}
+
+unsigned issueAssault(const Army& army)
+{
+	unsigned orders = 0;
+	for (ObjectID id : army.assault)
 	{
-		const Object* object = TheGameLogic->findObjectByID(id);
-		return object && !object->isEffectivelyDead();
-	}));
+		Object* object = TheGameLogic->findObjectByID(id);
+		auto* ai = object ? object->getAIUpdateInterface() : nullptr;
+		if (!ai)
+			continue;
+		Coord3D target = armies[army.enemy].base;
+		target.x += (static_cast<int>(orders % 9) - 4) * 18.0f;
+		target.y += (static_cast<int>((orders / 9) % 9) - 4) * 18.0f;
+		target.z = TheTerrainLogic->getGroundHeight(target.x, target.y);
+		ai->aiAttackMoveToPosition(&target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+		++orders;
+	}
+	return orders;
+}
+
+void restock(unsigned elapsed)
+{
+	unsigned complete = 0, structures = 0, units = 0;
+	for (int slot = 0; slot < MAX_SLOTS; ++slot)
+	{
+		Army& army = armies[slot];
+		const bool baseReady = completeBase(army, slot, false);
+		const bool troopsReady = deploy(army, stagingPoint(army), slot, false);
+		complete += baseReady && troopsReady;
+		structures += static_cast<unsigned>(army.buildings.size());
+		units += static_cast<unsigned>(army.troops.size());
+	}
+	ThePartitionManager->update();
+	for (const Army& army : armies)
+		issueAssault(army);
+	std::fprintf(stderr, "[ImperiumSoakWave] elapsed=%u wave=%u complete=%u buildings=%u troops=%u\n",
+		elapsed, ++waveCount, complete, structures, units);
+}
+
+void setQaRate(unsigned rate, unsigned elapsed)
+{
+	if (rate != currentRate)
+	{
+		TheFramePacer->configureGameLogicRate(static_cast<Int>(rate * TickRate));
+		currentRate = rate;
+		std::fprintf(stderr, "[ImperiumSoakRate] elapsed=%u speed=%u\n", elapsed, rate);
+	}
 }
 
 void chooseCamera(unsigned view)
@@ -239,11 +335,16 @@ void resetImperiumQaLateGame()
 {
 	active = false;
 	armies = {};
+	soakAge = 0;
+	agingRate = currentRate = 1;
+	waveCount = 0;
 }
 
 bool startImperiumQaLateGame()
 {
 	resetImperiumQaLateGame();
+	soakAge = readSetting("IMPERIUM_QA_SOAK_MINUTES", 0, 120) * 60;
+	agingRate = std::max(1u, readSetting("IMPERIUM_QA_AGING_RATE", 1, 4));
 	TheTerrainLogic->getMaximumPathfindExtent(&mapExtent);
 	for (int slot = 0; slot < MAX_SLOTS; ++slot)
 	{
@@ -294,12 +395,7 @@ bool startImperiumQaLateGame()
 			return false;
 	for (int slot = 0; slot < MAX_SLOTS; ++slot)
 	{
-		Army& army = armies[slot];
-		const Coord3D& enemy = armies[army.enemy].base;
-		Coord3D staging = enemy;
-		staging.x += (army.base.x - enemy.x) * 0.27f;
-		staging.y += (army.base.y - enemy.y) * 0.27f;
-		if (!deploy(army, staging, slot))
+		if (!deploy(armies[slot], stagingPoint(armies[slot]), slot))
 			return false;
 	}
 	ThePartitionManager->update();
@@ -307,28 +403,21 @@ bool startImperiumQaLateGame()
 	for (int slot = 0; slot < MAX_SLOTS; ++slot)
 	{
 		const Army& army = armies[slot];
-		const Army& enemy = armies[army.enemy];
-		unsigned orders = 0;
-		for (ObjectID id : army.assault)
-		{
-			Object* object = TheGameLogic->findObjectByID(id);
-			auto* ai = object ? object->getAIUpdateInterface() : nullptr;
-			if (!ai)
-				continue;
-			Coord3D target = enemy.base;
-			target.x += (static_cast<int>(orders % 9) - 4) * 18.0f;
-			target.y += (static_cast<int>((orders / 9) % 9) - 4) * 18.0f;
-			target.z = TheTerrainLogic->getGroundHeight(target.x, target.y);
-			ai->aiAttackMoveToPosition(&target, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
-			++orders;
-		}
+		const unsigned orders = issueAssault(army);
 		std::fprintf(stderr, "[ImperiumLateArmy] slot=%d difficulty=brutal side=%s buildings=%zu troops=%zu orders=%u opponent=%d\n",
 			slot, army.player->getSide().str(), army.buildings.size(), army.troops.size(), orders, army.enemy);
 	}
 	if (Player* observer = ThePlayerList->findPlayerWithNameKey(TheNameKeyGenerator->nameToKey("ReplayObserver")))
 		rts::changeLocalPlayer(observer);
 	startedOn = TheGameLogic->getFrame();
-	TheTacticalView->lockUserControlUntilFrame(startedOn + Duration * TickRate + 1);
+	if (soakAge)
+	{
+		// Soak QA rebuilds damaged bases for successive waves in one session.
+		TheVictoryConditions->setVictoryConditions(0);
+		std::fprintf(stderr, "[ImperiumSoak] target_seconds=%u aging_rate=%u\n", soakAge, agingRate);
+	}
+	const unsigned stopAt = soakAge ? soakAge + CheckpointDuration : Duration;
+	TheTacticalView->lockUserControlUntilFrame(startedOn + stopAt * TickRate + 1);
 	chooseCamera(0);
 	active = true;
 	return true;
@@ -340,11 +429,47 @@ void updateImperiumQaLateGame(UnsignedInt tick)
 		return;
 
 	const unsigned elapsed = (tick - startedOn) / TickRate;
-	if (elapsed > 0 && elapsed < Duration && elapsed % SecondsPerView == 0)
+	unsigned viewAge = elapsed;
+	if (soakAge)
+	{
+		const unsigned finalStage = soakAge - CheckpointWarmup;
+		unsigned intermediate = ((elapsed + CheckpointWarmup) / CheckpointInterval) * CheckpointInterval;
+		if (intermediate && intermediate + CheckpointDuration >= finalStage)
+			intermediate -= CheckpointInterval;
+		const unsigned checkpoint = elapsed >= finalStage ? soakAge : intermediate;
+		const unsigned measurementStart = checkpoint;
+		const unsigned measurementEnd = checkpoint ? checkpoint + CheckpointDuration : Duration;
+		const unsigned stageAt = checkpoint ? checkpoint - CheckpointWarmup : 0;
+		const bool scoredStage = elapsed >= stageAt && elapsed <= measurementEnd;
+
+		if (elapsed == stageAt && checkpoint)
+		{
+			setQaRate(1, elapsed);
+			restock(elapsed);
+		}
+		else if (!scoredStage)
+		{
+			setQaRate(agingRate, elapsed);
+			if (elapsed % WavePeriod == 0)
+				restock(elapsed);
+		}
+		if ((checkpoint == 0 && elapsed == CheckpointWarmup) || (checkpoint && elapsed == measurementStart))
+			std::fprintf(stderr, "[ImperiumSoakCheckpoint] age=%u tick=%u crc=%08x speed=%u\n",
+				checkpoint, tick, TheGameLogic->getCRC(CRC_RECALC), currentRate);
+
+		viewAge = elapsed - stageAt;
+		if (elapsed == stageAt)
+			chooseCamera(0);
+		else if (viewAge % SecondsPerView == 0)
+			chooseCamera((viewAge / SecondsPerView) % 3);
+	}
+	else if (elapsed > 0 && elapsed < Duration && elapsed % SecondsPerView == 0)
+	{
 		chooseCamera(elapsed / SecondsPerView);
+	}
 	const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 	const Coord3D& camera = TheTacticalView->getPosition();
-	const unsigned view = std::min(2u, elapsed / SecondsPerView);
+	const unsigned view = soakAge ? (viewAge / SecondsPerView) % 3 : std::min(2u, elapsed / SecondsPerView);
 	std::fprintf(stderr, "[ImperiumLateCombat] elapsed=%u tick=%u wall=%.6f view=%u x=%.2f y=%.2f",
 		elapsed, tick, wall, view, camera.x, camera.y);
 	for (Army& army : armies)
@@ -355,7 +480,7 @@ void updateImperiumQaLateGame(UnsignedInt tick)
 		army.baseHits = 0;
 	}
 	std::fputc('\n', stderr);
-	if (elapsed >= Duration)
+	if (elapsed >= (soakAge ? soakAge + CheckpointDuration : Duration))
 		TheGameEngine->setQuitting(TRUE);
 }
 

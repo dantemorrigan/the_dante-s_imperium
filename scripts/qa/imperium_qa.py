@@ -129,6 +129,38 @@ def comparison(left, right):
             "left_crc_error": left["crc_error"], "right_crc_error": right["crc_error"]}
 
 
+NETWORK_CRC = re.compile(r"\[ImperiumNetworkCRC\] frame=(\d+) checksum=([0-9a-f]{8})", re.I)
+
+
+def read_live_checkpoints(log):
+    checkpoints, conflicts = {}, set()
+    with log.open(errors="replace") as stream:
+        for line in stream:
+            if match := NETWORK_CRC.search(line):
+                frame, checksum = int(match[1]), int(match[2], 16)
+                if frame in checkpoints and checkpoints[frame] != checksum:
+                    conflicts.add(frame)
+                checkpoints[frame] = checksum
+    return checkpoints, conflicts
+
+
+def compare_live_checkpoints(left, right, min_minutes=0):
+    before, before_conflicts = left
+    after, after_conflicts = right
+    if not before or not after:
+        return {"pass": False, "error": "both logs must contain live lockstep checkpoints"}
+    lower, upper = max(min(before), min(after)), min(max(before), max(after))
+    frames = sorted(frame for frame in before.keys() | after.keys() if lower <= frame <= upper)
+    errors = [frame for frame in frames if before.get(frame) != after.get(frame)
+              or frame in before_conflicts or frame in after_conflicts]
+    seconds = (frames[-1] - frames[0]) / 30 if frames else 0
+    return {"pass": len(frames) >= 2 and not errors and seconds >= 60 * min_minutes,
+            "first_different_or_missing_frame": errors[0] if errors else None,
+            "first_frame": frames[0] if frames else None, "last_frame": frames[-1] if frames else None,
+            "checkpoints_in_scope": len(frames), "simulation_seconds_covered": seconds,
+            "required_minutes": min_minutes}
+
+
 def stock_assets(source, dest, names, required):
     present = {p.name.casefold(): p for p in source.iterdir() if p.is_file()}
     for name in required:
@@ -170,8 +202,16 @@ def qa_options(args):
 def run_game(args):
     late_game = getattr(args, "qa_late_game", False)
     qa_fullscreen = getattr(args, "qa_fullscreen", None)
-    if qa_fullscreen and (not late_game or min(qa_fullscreen) <= 0):
-        raise ValueError("--qa-fullscreen WIDTH HEIGHT needs the late-game fixture and positive dimensions")
+    network_trace = getattr(args, "qa_network_trace", False)
+    if network_trace and (late_game or scenario_requests(args) or args.qa_at is not None or args.qa_speed is not None):
+        raise ValueError("--qa-network-trace uses the normal online, LAN or Direct IP menus")
+    soak_minutes = getattr(args, "qa_soak_minutes", None)
+    aging_rate = getattr(args, "qa_aging_rate", 1)
+    if (soak_minutes is not None and (not late_game or not 2 <= soak_minutes <= 120)) or (aging_rate != 1 and not soak_minutes):
+        raise ValueError("soak QA needs --qa-late-game and 2 to 120 simulated minutes")
+    if qa_fullscreen and (not (late_game or network_trace) or min(qa_fullscreen) <= 0):
+        raise ValueError("--qa-fullscreen requires a QA mode and positive dimensions")
+    width, height = qa_fullscreen or (800, 600)
     if late_game and (scenario_requests(args) or args.qa_at is not None or args.qa_speed not in (None, 1)):
         raise ValueError("--qa-late-game uses its own immediate 1x fixture")
     options = ["-imperiumQaSpeed", "1"] if late_game else qa_options(args)
@@ -206,9 +246,10 @@ def run_game(args):
     if late_game:
         settings.update(IMPERIUM_QA_MASS_FIGHT="1", IMPERIUM_QA_LATE_GAME="1",
                         IMPERIUM_FRAME_TRACE="1", IMPERIUM_FRAME_TRACE_SAMPLES="1")
+        if soak_minutes:
+            settings.update(IMPERIUM_QA_SOAK_MINUTES=str(soak_minutes), IMPERIUM_QA_AGING_RATE=str(aging_rate))
         preferences = home / "Library/Application Support/GeneralsX/GeneralsZH"
         preferences.mkdir(parents=True, exist_ok=True)
-        width, height = qa_fullscreen or (800, 600)
         (preferences / "Options.ini").write_text(
             f"IdealStaticGameLOD = High\nStaticGameLOD = High\nResolution = {width} {height}\n",
             encoding="utf-8")
@@ -216,6 +257,8 @@ def run_game(args):
             "Map = maps/twilight flame/twilight flame.map\n"
             "PlayerTemplate = 3\nStartingCash = 10000\n"
             "SuperweaponRestrict = No\nTickRate = 30\nUserName = Q_00A_00\n", encoding="utf-8")
+    if network_trace:
+        settings.update(IMPERIUM_NETWORK_CRC_TRACE="1", IMPERIUM_FRAME_TRACE="1", IMPERIUM_FRAME_TRACE_SAMPLES="1")
     cmd = [str(engine)]
     if args.mode == "replay":
         cmd += ["-headless", "-replay", str(args.replay.resolve())]
@@ -301,7 +344,13 @@ def main():
                 p.add_argument("--qa-late-game", action="store_true",
                                help="eight Brutal AI armies with complete bases and 128 troops each")
                 p.add_argument("--qa-fullscreen", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
-                               help="run late-game QA in native fullscreen at this render resolution")
+                               help="run QA in native fullscreen at this render resolution")
+                p.add_argument("--qa-network-trace", action="store_true",
+                               help="log existing CRC and Present data for live network matches")
+                p.add_argument("--qa-soak-minutes", type=int, metavar="MINUTES",
+                               help="repeated combat waves in one offline match for this simulated age")
+                p.add_argument("--qa-aging-rate", type=int, default=1, choices=range(1, 5),
+                               help="speed between soak checkpoints, which are always measured at 1x")
             p.add_argument("--qa-spawn", action="append", nargs=2, metavar=("TEMPLATE", "COUNT"),
                            help="offline QA build only: spawn this template per occupied slot")
             p.add_argument("--qa-speed", type=int, choices=range(1, 5),
@@ -311,6 +360,10 @@ def main():
     p = sub.add_parser("compare", help="compare two completed headless replay logs")
     p.add_argument("left", type=Path)
     p.add_argument("right", type=Path)
+    p = sub.add_parser("compare-network-crc", help="compare existing CRC checkpoints from two live clients")
+    p.add_argument("left", type=Path)
+    p.add_argument("right", type=Path)
+    p.add_argument("--min-minutes", type=int, default=0)
     p = sub.add_parser("inspect-stress", help="verify actual fixture counts, timing and clean shutdown")
     p.add_argument("log", type=Path)
     p.add_argument("--scenario", required=True, choices=SCENARIOS)
@@ -321,6 +374,11 @@ def main():
     try:
         if args.mode == "compare":
             result = comparison(read_result(args.left), read_result(args.right))
+        elif args.mode == "compare-network-crc":
+            if args.min_minutes < 0:
+                parser.error("--min-minutes cannot be negative")
+            result = compare_live_checkpoints(read_live_checkpoints(args.left),
+                                              read_live_checkpoints(args.right), args.min_minutes)
         elif args.mode == "inspect-stress":
             if not 0 <= args.at <= 1800:
                 parser.error("--at must be between 0 and 1800")
