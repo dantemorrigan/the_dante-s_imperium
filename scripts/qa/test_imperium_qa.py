@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from imperium_qa import SCENARIOS, compare_live_checkpoints, inspect_stress, qa_options, read_live_checkpoints
+from imperium_qa import SCENARIOS, compare_live_checkpoints, inspect_stress, qa_options, read_live_checkpoints, run_game
 
 
 class StressScenarioTest(unittest.TestCase):
@@ -50,6 +50,36 @@ class StressScenarioTest(unittest.TestCase):
                            ready + tick + row + "Segmentation fault\n" + exit_ok):
                 with self.subTest(sample=sample):
                     self.assertFalse(inspect(sample)["pass"])
+
+
+class FrontendLaunchTest(unittest.TestCase):
+    def test_prepared_frontend_uses_original_movies_and_normal_startup(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            app, base, zh = root / "Game.app", root / "Generals", root / "Zero Hour"
+            resources = app / "Contents" / "Resources"
+            engine = resources / "bin" / "GeneralsXZH"
+            movies = zh / "Data" / "English" / "Movies"
+            for directory in (engine.parent, base, movies):
+                directory.mkdir(parents=True)
+            movie = movies / "EA_LOGO.BIK.bak"
+            for asset in (engine, resources / "generalsx.big", base / "INI.big", zh / "INIZH.big",
+                          zh / "MapsZH.big", zh / "MusicZH.big", zh / "PatchZH.big", movie):
+                asset.touch()
+
+            for frontend in (False, True):
+                result = run_game(Namespace(mode="prepare-window", app=app, base=base, zh=zh,
+                                            out=root / "results", maps=None, qa_frontend=frontend))
+                prepared = Path(result["app"])
+                launcher = (prepared / "Contents" / "MacOS" / "play").read_text()
+                staged = prepared.parent / "GeneralsZH"
+                self.assertEqual("-quickstart" in launcher, not frontend)
+                self.assertEqual("-noshellmap" in launcher, not frontend)
+                staged_movie = staged / movie.relative_to(zh)
+                self.assertEqual(staged_movie.is_symlink(), frontend)
+                if frontend:
+                    self.assertEqual(staged_movie.resolve(), movie.resolve())
+                self.assertTrue((staged / "MusicZH.big").is_symlink())
 
 
 class LiveCheckpointTest(unittest.TestCase):

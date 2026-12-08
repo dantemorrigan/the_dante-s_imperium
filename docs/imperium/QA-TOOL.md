@@ -43,6 +43,18 @@ python3 scripts/qa/imperium_qa.py compare mac-engine.log windows-engine.log
 Windows gameplay and actual two-host synchronization still require a Windows
 run. The tool does not measure renderer frame times or simulate live gestures.
 
+## Play the latest local macOS build in Finder
+
+Update the Finder entry whenever a new packaged candidate is ready.
+
+```bash
+./scripts/build/release/install-macos-latest.sh "/path/to/Imperium Zero Hour.app"
+```
+
+Open **Imperium Zero Hour Latest.app** in your **Applications** folder.
+The installer keeps the signed app by revision and updates the same Finder
+entry. The normal launcher uses your existing game-data settings.
+
 ## Offline stress controls (development build only)
 
 These flags require a native executable built from the Imperium source with

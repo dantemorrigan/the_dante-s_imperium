@@ -14,14 +14,19 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
 public final class SetupActivity extends Activity {
     private static final int GENERALS = 101;
     private static final int ZERO_HOUR = 102;
+    private static final int ZERO_HOUR_MOVIES = 103;
+    private static final String[] DOCUMENT_COLUMNS = {Document.COLUMN_DOCUMENT_ID,
+            Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
     private static final String COMPLETE = ".import-complete";
     private TextView status;
-    private Button selectGenerals, selectZeroHour, play;
+    private Button selectGenerals, selectZeroHour, selectMovies, play;
     private boolean importing;
 
     @Override public void onCreate(Bundle state) {
@@ -35,6 +40,10 @@ public final class SetupActivity extends Activity {
         panel.addView(status);
         selectGenerals = button(panel, "Import Generals folder", () -> choose(GENERALS));
         selectZeroHour = button(panel, "Import Zero Hour 1.04 folder", () -> choose(ZERO_HOUR));
+        selectMovies = button(panel, "Import Zero Hour movies", () -> {
+            refresh("Choose the Zero Hour folder containing Data/English/Movies or Data/Movies.");
+            choose(ZERO_HOUR_MOVIES);
+        });
         play = button(panel, "Play LAN test build", () -> {
             try {
                 stageFonts();
@@ -84,6 +93,7 @@ public final class SetupActivity extends Activity {
                 + "\nZero Hour: " + (ready(ZERO_HOUR) ? "ready" : "not imported"));
         selectGenerals.setEnabled(!importing);
         selectZeroHour.setEnabled(!importing);
+        selectMovies.setEnabled(!importing && ready(ZERO_HOUR));
         play.setEnabled(!importing && ready(GENERALS) && ready(ZERO_HOUR));
     }
 
@@ -94,16 +104,23 @@ public final class SetupActivity extends Activity {
 
     @Override public void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if ((request != GENERALS && request != ZERO_HOUR) || result != RESULT_OK
+        if ((request != GENERALS && request != ZERO_HOUR && request != ZERO_HOUR_MOVIES) || result != RESULT_OK
                 || data == null || data.getData() == null || importing) return;
         Uri tree = data.getData();
         importing = true;
-        refresh("Copying the game archives into app storage…");
+        refresh(request == ZERO_HOUR_MOVIES ? "Copying Zero Hour movies into app storage…"
+                : "Copying the game archives into app storage…");
         new Thread(() -> {
             String resultText;
             try {
-                importArchives(tree, request);
-                resultText = "Import complete.";
+                if (request == ZERO_HOUR_MOVIES) {
+                    int count = importMovies(tree, dir(ZERO_HOUR));
+                    if (count == 0) throw new IOException("No movie files found in Data/<language>/Movies or Data/Movies.");
+                    resultText = "Imported " + count + " Zero Hour movie files.";
+                } else {
+                    importArchives(tree, request);
+                    resultText = "Import complete.";
+                }
             } catch (Exception e) {
                 resultText = "Import failed: " + e.getMessage();
             }
@@ -119,9 +136,8 @@ public final class SetupActivity extends Activity {
         File temp = new File(dir(ZERO_HOUR), "generalsx.update.tmp");
         try (InputStream in = getAssets().open("generalsx.big")) {
             copy(in, temp);
-            java.nio.file.Files.move(temp.toPath(), overlay.toPath(),
-                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            Files.move(temp.toPath(), overlay.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } finally {
             if (temp.isFile()) temp.delete();
         }
@@ -146,13 +162,10 @@ public final class SetupActivity extends Activity {
         if (!tmp.mkdir()) throw new IOException("Could not create the staging folder");
         try {
             String id = DocumentsContract.getTreeDocumentId(tree);
-            Uri list = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
             String needed = request == GENERALS ? "ini.big" : "inizh.big";
             boolean found = false;
             java.util.Set<String> names = new java.util.HashSet<>();
-            try (Cursor c = getContentResolver().query(list, new String[]{Document.COLUMN_DOCUMENT_ID,
-                     Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE}, null, null, null)) {
-                if (c == null) throw new IOException("Folder couldn't be read");
+            try (Cursor c = children(tree, id)) {
                 while (c.moveToNext()) {
                     String name = c.getString(1);
                     if (name == null || !name.matches("[A-Za-z0-9_ .()!-]+")
@@ -169,6 +182,7 @@ public final class SetupActivity extends Activity {
             }
             if (!found) throw new IOException("Missing " + needed + "; pick the original installation folder");
             if (request == ZERO_HOUR) {
+                importMovies(tree, tmp);
                 try (InputStream in = getAssets().open("generalsx.big")) {
                     copy(in, new File(tmp, "generalsx.big"));
                 }
@@ -187,6 +201,72 @@ public final class SetupActivity extends Activity {
         }
     }
 
+    private Cursor children(Uri tree, String id) throws IOException {
+        Uri list = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
+        Cursor cursor = getContentResolver().query(list, DOCUMENT_COLUMNS, null, null, null);
+        if (cursor == null) throw new IOException("Folder couldn't be read");
+        return cursor;
+    }
+
+    private int importMovies(Uri tree, File target) throws IOException {
+        String dataId = childDirectory(tree, DocumentsContract.getTreeDocumentId(tree), "Data");
+        if (dataId == null) return 0;
+
+        File data = new File(target, "Data");
+        int count = copyMovieDirectory(tree, childDirectory(tree, dataId, "Movies"), new File(data, "Movies"));
+        try (Cursor c = children(tree, dataId)) {
+            while (c.moveToNext()) {
+                String name = c.getString(1);
+                if (!Document.MIME_TYPE_DIR.equals(c.getString(2)) || name == null
+                        || !name.matches("[A-Za-z][A-Za-z _-]*") || name.equalsIgnoreCase("Movies")) continue;
+                String moviesId = childDirectory(tree, c.getString(0), "Movies");
+                File destination = new File(new File(data, name.toLowerCase(Locale.ROOT)), "Movies");
+                count += copyMovieDirectory(tree, moviesId, destination);
+            }
+        }
+        return count;
+    }
+
+    private String childDirectory(Uri tree, String parent, String name) throws IOException {
+        try (Cursor c = children(tree, parent)) {
+            while (c.moveToNext()) {
+                if (Document.MIME_TYPE_DIR.equals(c.getString(2)) && name.equalsIgnoreCase(c.getString(1)))
+                    return c.getString(0);
+            }
+        }
+        return null;
+    }
+
+    private int copyMovieDirectory(Uri tree, String moviesId, File target) throws IOException {
+        if (moviesId == null) return 0;
+
+        int count = 0;
+        try (Cursor c = children(tree, moviesId)) {
+            while (c.moveToNext()) {
+                String name = c.getString(1);
+                if (Document.MIME_TYPE_DIR.equals(c.getString(2)) || name == null
+                        || !name.matches("[A-Za-z0-9_ .()!-]+")) continue;
+                name = name.toLowerCase(Locale.ROOT);
+                if (!name.endsWith(".bik") && !name.endsWith(".bik.bak")) continue;
+
+                Files.createDirectories(target.toPath());
+                File temp = File.createTempFile("movie-", ".tmp", target);
+                Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0));
+                try {
+                    try (InputStream in = getContentResolver().openInputStream(file)) {
+                        copy(in, temp);
+                    }
+                    Files.move(temp.toPath(), new File(target, name).toPath(),
+                            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } finally {
+                    Files.deleteIfExists(temp.toPath());
+                }
+                count++;
+            }
+        }
+        return count;
+    }
+
     private static void copy(InputStream in, File dest) throws IOException {
         if (in == null) throw new IOException("Could not read " + dest.getName());
         try (FileOutputStream out = new FileOutputStream(dest)) {
@@ -197,11 +277,11 @@ public final class SetupActivity extends Activity {
     }
 
     private static void clearDirectory(File directory) throws IOException {
-        if (!directory.exists()) return;
-        File[] children = directory.listFiles();
-        if (children == null) throw new IOException("Could not list staging files");
-        for (File child : children)
-            if (!child.isFile() || !child.delete()) throw new IOException("Could not clear staging files");
-        if (!directory.delete()) throw new IOException("Could not remove staging folder");
+        if (directory.isDirectory() && !Files.isSymbolicLink(directory.toPath())) {
+            File[] children = directory.listFiles();
+            if (children == null) throw new IOException("Could not list staging files");
+            for (File child : children) clearDirectory(child);
+        }
+        Files.deleteIfExists(directory.toPath());
     }
 }

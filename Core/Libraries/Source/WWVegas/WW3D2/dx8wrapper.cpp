@@ -269,10 +269,30 @@ IDirect3DSurface8* DX8Wrapper::s_depthSurf = nullptr;
 IDirect3DSurface8* DX8Wrapper::s_savedBackbuffer = nullptr;
 IDirect3DSurface8* DX8Wrapper::s_savedDepth = nullptr;
 
-void DX8Wrapper::Set_Display_Size_Provider(DisplaySizeFunc nativeSize, DisplaySizeFunc windowSize)
+namespace {
+struct PresentationArea {
+	int x, y, width, height;
+	bool operator==(const PresentationArea&) const = default;
+};
+
+DX8Wrapper::DisplaySafeAreaFunc s_getSafeArea = nullptr;
+PresentationArea s_lastSafeArea{};
+
+PresentationArea GetPresentationArea(int bufferWidth, int bufferHeight)
+{
+	PresentationArea area{};
+	if (s_getSafeArea && s_getSafeArea(bufferWidth, bufferHeight, area.x, area.y, area.width, area.height))
+		return area;
+	return {0, 0, bufferWidth, bufferHeight};
+}
+}
+
+void DX8Wrapper::Set_Display_Size_Provider(DisplaySizeFunc nativeSize, DisplaySizeFunc windowSize,
+	DisplaySafeAreaFunc safeArea)
 {
 	s_getNativeDisplaySize = nativeSize;
 	s_getWindowSize = windowSize;
+	s_getSafeArea = safeArea;
 }
 
 bool DX8Wrapper::GetNativeDisplaySize(int& outW, int& outH, float& outDensity)
@@ -298,7 +318,8 @@ void DX8Wrapper::Pillarbox_Cleanup()
 
 bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 {
-	Pillarbox_Cleanup();
+	if (gameW <= 0 || gameH <= 0)
+		return false;
 
 	// Determine backbuffer dimensions from the active present parameters first.
 	// GeneralsX @bugfix GitHub Copilot 27/04/2026 Using native display size here can diverge from
@@ -328,36 +349,51 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 		}
 	}
 
-	// No pillarbox needed if backbuffer matches game resolution
-	if (bbW == gameW && bbH == gameH) return false;
-
-	// Create offscreen render target at game resolution
-	HRESULT hr = D3DDevice->CreateTexture(gameW, gameH, 1, D3DUSAGE_RENDERTARGET,
-		D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &s_offscreenTex);
-	if (FAILED(hr)) return false;
-	s_offscreenTex->GetSurfaceLevel(0, &s_offscreenSurf);
-
-	// Create dedicated depth stencil at game resolution
-	hr = D3DDevice->CreateDepthStencilSurface(gameW, gameH,
-		_PresentParameters.AutoDepthStencilFormat, D3DMULTISAMPLE_NONE, &s_depthSurf);
-	if (FAILED(hr)) {
-		s_offscreenSurf->Release(); s_offscreenSurf = nullptr;
-		s_offscreenTex->Release(); s_offscreenTex = nullptr;
-		return false;
+	const PresentationArea area = GetPresentationArea(bbW, bbH);
+	if (area == PresentationArea{0, 0, gameW, gameH} && bbW == gameW && bbH == gameH) {
+		Pillarbox_Cleanup();
+		s_lastSafeArea = area;
+		return true;
 	}
 
-	// Cache backbuffer size and compute aspect-correct fit rect once
+	// Keep the current targets until replacements are ready, so a failed
+	// Android resolution change can continue to render the previous mode.
+	if (!s_pillarboxEnabled || ResolutionWidth != gameW || ResolutionHeight != gameH) {
+		IDirect3DTexture8* texture = nullptr;
+		if (FAILED(D3DDevice->CreateTexture(gameW, gameH, 1, D3DUSAGE_RENDERTARGET,
+			D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &texture)))
+			return false;
+		IDirect3DSurface8* surface = nullptr;
+		if (FAILED(texture->GetSurfaceLevel(0, &surface))) {
+			texture->Release();
+			return false;
+		}
+		IDirect3DSurface8* depth = nullptr;
+		if (FAILED(D3DDevice->CreateDepthStencilSurface(gameW, gameH,
+			_PresentParameters.AutoDepthStencilFormat, D3DMULTISAMPLE_NONE, &depth))) {
+			surface->Release();
+			texture->Release();
+			return false;
+		}
+		Pillarbox_Cleanup();
+		s_offscreenTex = texture;
+		s_offscreenSurf = surface;
+		s_depthSurf = depth;
+	}
+
+	// Preserve the render aspect ratio inside the usable screen.
+	s_lastSafeArea = area;
 	s_bbW = bbW; s_bbH = bbH;
 	s_pixelDensity = density;
-	float gameAspect = (float)gameW / (float)gameH;
-	float bbAspect = (float)bbW / (float)bbH;
-	if (bbAspect > gameAspect) {
-		s_dstW = (int)(bbH * gameAspect); s_dstH = bbH;
-		s_dstX = (bbW - s_dstW) / 2; s_dstY = 0;
+	if (static_cast<long long>(area.width) * gameH > static_cast<long long>(area.height) * gameW) {
+		s_dstW = (std::max)(1, static_cast<int>(static_cast<long long>(area.height) * gameW / gameH));
+		s_dstH = area.height;
 	} else {
-		s_dstW = bbW; s_dstH = (int)(bbW / gameAspect);
-		s_dstX = 0; s_dstY = (bbH - s_dstH) / 2;
+		s_dstW = area.width;
+		s_dstH = (std::max)(1, static_cast<int>(static_cast<long long>(area.width) * gameH / gameW));
 	}
+	s_dstX = area.x + (area.width - s_dstW) / 2;
+	s_dstY = area.y + (area.height - s_dstH) / 2;
 	s_pillarboxEnabled = true;
 	fprintf(stderr, "INFO: Pillarbox: game=%dx%d, backbuffer=%dx%d, present=%ux%u, windowed=%d\n",
 		gameW,
@@ -616,6 +652,11 @@ void DX8Wrapper::Pillarbox_Process_Resize()
 	int physW = 0, physH = 0;
 	float density = 1.0f;
 	if (!GetWindowSize(physW, physH, density)) {
+	#if defined(__ANDROID__)
+		// During an activity or SurfaceView transition the desktop mode can
+		// describe a different drawable. Wait for the real surface dimensions.
+		return;
+	#else
 		if (!IsWindowed) {
 			// GeneralsX @bugfix GitHub Copilot 27/04/2026 SDL fullscreen transitions can change window pixel size
 			// after device creation. Fall back to native display size so we can re-sync the backbuffer.
@@ -626,14 +667,18 @@ void DX8Wrapper::Pillarbox_Process_Resize()
 		else {
 			return;
 		}
+	#endif
 	}
 
-	// Nothing to do if backbuffer already matches window
 	if ((int)_PresentParameters.BackBufferWidth == physW &&
-		(int)_PresentParameters.BackBufferHeight == physH) return;
+		(int)_PresentParameters.BackBufferHeight == physH) {
+		if (s_getSafeArea && !(s_lastSafeArea == GetPresentationArea(physW, physH)))
+			Pillarbox_Setup(ResolutionWidth, ResolutionHeight);
+		return;
+	}
 
-#if defined(__APPLE__)
-	// Resizing a Space/monitor drawable can transiently fail. Don't recreate
+#if defined(__APPLE__) || defined(__ANDROID__)
+	// Resizing a drawable can transiently fail. Don't recreate
 	// the same swapchain twice per frame while it is still rejecting that size.
 	static int failedW = 0;
 	static int failedH = 0;
@@ -654,7 +699,7 @@ void DX8Wrapper::Pillarbox_Process_Resize()
 	if (!Reset_Device()) {
 		if (trace)
 			++trace->resizeFailures;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 		failedW = physW;
 		failedH = physH;
 		retryAt = PresentClock::now() + std::chrono::milliseconds(250);
@@ -670,7 +715,7 @@ void DX8Wrapper::Pillarbox_Process_Resize()
 		return;
 	}
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__ANDROID__)
 	failedW = failedH = 0;
 #endif
 	Pillarbox_Setup(ResolutionWidth, ResolutionHeight);
@@ -1909,6 +1954,17 @@ const char * DX8Wrapper::Get_Render_Device_Name(int device_index)
 bool DX8Wrapper::Set_Device_Resolution(int width,int height,int bits,int windowed, bool resize_window)
 {
 	if (D3DDevice != nullptr) {
+#if defined(__ANDROID__)
+		// Settings change the render target only. The Android surface and its
+		// swapchain are sized independently by Pillarbox_Process_Resize.
+		const int gameW = width == -1 ? ResolutionWidth : width;
+		const int gameH = height == -1 ? ResolutionHeight : height;
+		if (!Pillarbox_Setup(gameW, gameH))
+			return false;
+		ResolutionWidth = gameW;
+		ResolutionHeight = gameH;
+		return true;
+#else
 
 		if (width != -1) ResolutionWidth = width;
 		if (height != -1) ResolutionHeight = height;
@@ -1932,6 +1988,7 @@ bool DX8Wrapper::Set_Device_Resolution(int width,int height,int bits,int windowe
 		bool ok = Reset_Device();
 		if (ok) Pillarbox_Setup(ResolutionWidth, ResolutionHeight);
 		return ok;
+#endif
 	} else {
 		return false;
 	}

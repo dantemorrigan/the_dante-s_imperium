@@ -81,25 +81,29 @@ inline bool insideTactical(SDL_WindowID id, TouchGestures::Point pos)
 		gameX < x + TheTacticalView->getWidth() && gameY < y + TheTacticalView->getHeight();
 }
 
-inline TouchGestures::Point pictureSize(int w, int h)
+inline SDL_FRect pictureRect(int w, int h)
 {
 	int x, y, viewportW, viewportH;
 	if (!TheDisplay || !TheDisplay->getViewportRect(x, y, viewportW, viewportH) ||
-		TheDisplay->getWidth() <= 0 || TheDisplay->getHeight() <= 0)
-		return {float(w), float(h)};
+		viewportW <= 0 || viewportH <= 0 || TheDisplay->getWidth() <= 0 || TheDisplay->getHeight() <= 0)
+		return {0.f, 0.f, float(w), float(h)};
+#if defined(SDL_PLATFORM_ANDROID)
+	return {float(x), float(y), float(viewportW), float(viewportH)};
+#else
 	// Same aspect-fit in logical points as SDL3Mouse::scaleMouseCoordinates.
 	const float aspect = float(TheDisplay->getWidth()) / float(TheDisplay->getHeight());
-	return {std::min(float(w), h * aspect), std::min(float(h), w / aspect)};
+	const float fittedWidth = std::min(float(w), h * aspect);
+	const float fittedHeight = std::min(float(h), w / aspect);
+	return {(w - fittedWidth) * .5f, (h - fittedHeight) * .5f, fittedWidth, fittedHeight};
+#endif
 }
 
 inline bool insidePicture(TouchGestures::Point p, int w, int h)
 {
 	if (!std::isfinite(p.x) || !std::isfinite(p.y) || p.x < 0 || p.y < 0 || p.x >= w || p.y >= h)
 		return false;
-	const auto fit = pictureSize(w, h);
-	const float left = (w - fit.x) * .5f;
-	const float top = (h - fit.y) * .5f;
-	return p.x >= left && p.x < left + fit.x && p.y >= top && p.y < top + fit.y;
+	const auto fit = pictureRect(w, h);
+	return p.x >= fit.x && p.x < fit.x + fit.w && p.y >= fit.y && p.y < fit.y + fit.h;
 }
 
 inline void emitMotion(SDL3Mouse &mouse, SDL_WindowID id, Uint64 timestamp,
@@ -195,12 +199,12 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event)
 	if (r.action == Action::Camera) {
 		if (!cameraAllowed() || !TheDisplay || TheInGameUI->isSelecting())
 			return;
-		const auto fit = pictureSize(width, height);
+		const auto fit = pictureRect(width, height);
 		// W3DView::scrollBy consumes game-pixel offsets in 250-pixel units.
 		// Convert logical touch points on each axis before passing the delta.
 		const Coord2D pan{
-			-r.pan.x * TheDisplay->getWidth() / (fit.x * 250.f),
-			-r.pan.y * TheDisplay->getHeight() / (fit.y * 250.f)};
+			-r.pan.x * TheDisplay->getWidth() / (fit.w * 250.f),
+			-r.pan.y * TheDisplay->getHeight() / (fit.h * 250.f)};
 		const float heightRange = TheTacticalView->getMaxHeightAboveGround() - TheTacticalView->getMinHeightAboveGround();
 		if (pan.x || pan.y)
 			TheTacticalView->userScrollBy(&pan);

@@ -321,6 +321,11 @@ if(RTS_BUILD_OPTION_FFMPEG)
         # GeneralsX @build Copilot 25/11/2026 Resolve vcpkg FFmpeg on MSVC via cmake/FindFFmpeg.cmake (no pkg-config needed)
         find_package(FFmpeg REQUIRED COMPONENTS AVCODEC AVFORMAT AVUTIL SWSCALE SWRESAMPLE)
         set(_FFMPEG_TARGET_OR_LIBS ${FFMPEG_LIBRARIES})
+    elseif(ANDROID)
+        # GeneralsX @build Codex 08/12/2026 Resolve video libraries in the Android toolchain, not the build host.
+        find_package(FFmpeg REQUIRED COMPONENTS AVFORMAT AVCODEC SWSCALE SWRESAMPLE AVUTIL)
+        # Static vcpkg FFmpeg enables MediaCodec on Android.
+        set(_FFMPEG_TARGET_OR_LIBS ${FFMPEG_LIBRARIES} android mediandk atomic)
     else()
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavformat libavutil libswscale)

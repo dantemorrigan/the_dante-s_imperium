@@ -1,17 +1,23 @@
 package io.github.dantemorrigan.imperium;
 
+import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsAnimation;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.system.ErrnoException;
 import android.system.Os;
 import java.io.File;
+import java.util.List;
 import org.libsdl.app.SDLActivity;
 
 public final class GameActivity extends SDLActivity {
+    private final int[] layoutPosition = new int[2];
+    private int textInputBottom = -1;
+
     @Override public void onCreate(Bundle state) {
         try {
             Os.setenv("HOME", getFilesDir().getAbsolutePath(), true);
@@ -39,6 +45,57 @@ public final class GameActivity extends SDLActivity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         enterImmersiveMode();
+        configureKeyboardInsets();
+    }
+
+    private void configureKeyboardInsets() {
+        if (mLayout == null || mSurface == null) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
+            return;
+        }
+
+        // Panning the SurfaceView keeps its native render and touch dimensions stable.
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        mLayout.setOnApplyWindowInsetsListener((view, insets) -> {
+            updateKeyboardPan(insets);
+            return insets;
+        });
+        mLayout.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(
+            WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+            @Override public WindowInsets onProgress(WindowInsets insets,
+                List<WindowInsetsAnimation> runningAnimations) {
+                updateKeyboardPan(insets);
+                return insets;
+            }
+        });
+        mLayout.requestApplyInsets();
+    }
+
+    // Called by the engine before showing the keyboard and when the focused field moves.
+    public void setGameTextInputBottom(int bottom) {
+        runOnUiThread(() -> {
+            textInputBottom = bottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && mLayout != null) {
+                updateKeyboardPan(mLayout.getRootWindowInsets());
+            }
+        });
+    }
+
+    private void updateKeyboardPan(WindowInsets insets) {
+        if (mSurface == null) return;
+        int pan = 0;
+        if (insets != null && textInputBottom >= 0) {
+            Insets ime = insets.getInsets(WindowInsets.Type.ime());
+            if (ime.bottom > 0) {
+                mLayout.getLocationInWindow(layoutPosition);
+                int gap = Math.round(12 * getResources().getDisplayMetrics().density);
+                int fieldBottom = layoutPosition[1] + mSurface.getTop() + textInputBottom;
+                int keyboardTop = getWindow().getDecorView().getHeight() - ime.bottom;
+                pan = Math.max(0, fieldBottom + gap - keyboardTop);
+            }
+        }
+        mSurface.setTranslationY(-pan);
     }
 
     private void enterImmersiveMode() {
@@ -82,7 +139,7 @@ public final class GameActivity extends SDLActivity {
 
     @Override protected String[] getArguments() {
         File root = getFilesDir();
-        return new String[] {"-quickstart", "-nologo", "-setCwd", root.getAbsolutePath(),
+        return new String[] {"-setCwd", root.getAbsolutePath(),
             "-generalsAssetPath", new File(root, "Generals").getAbsolutePath(),
             "-assetPath", new File(root, "GeneralsZH").getAbsolutePath()};
     }

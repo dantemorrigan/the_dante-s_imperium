@@ -60,6 +60,9 @@ static void drawFramerateBar();
 #include "Common/FramePacer.h"
 #include "Common/ThingFactory.h"
 #include "Common/GlobalData.h"
+#if defined(__ANDROID__)
+#include "Common/OptionPreferences.h"
+#endif
 #include "Common/PerfTimer.h"
 #include "Common/FileSystem.h"
 #include "Common/LocalFileSystem.h"
@@ -562,6 +565,39 @@ static bool SDL3_GetWindowSizeInPixels(int& outW, int& outH, float& outDensity)
 	return true;
 }
 
+#if defined(__ANDROID__)
+static bool SDL3_GetAndroidNativeRenderSize(int& width, int& height)
+{
+	float density = 1.0f;
+	if (!SDL3_GetNativeDisplaySize(width, height, density) &&
+		!SDL3_GetWindowSizeInPixels(width, height, density))
+		return false;
+	return width >= height && width >= DEFAULT_DISPLAY_WIDTH && height >= DEFAULT_DISPLAY_HEIGHT;
+}
+
+static bool SDL3_GetAndroidSafeArea(int bufferWidth, int bufferHeight, int& x, int& y, int& w, int& h)
+{
+	extern SDL_Window* TheSDL3Window;
+	SDL_Rect area{};
+	int windowWidth = 0, windowHeight = 0;
+	if (!TheSDL3Window || !SDL_GetWindowSize(TheSDL3Window, &windowWidth, &windowHeight) ||
+		windowWidth <= 0 || windowHeight <= 0 || !SDL_GetWindowSafeArea(TheSDL3Window, &area))
+		return false;
+
+	// SDL insets use window coordinates. Round inward in physical pixels so
+	// every point of the fitted viewport stays inside the usable screen.
+	const int left = std::clamp(area.x, 0, windowWidth);
+	const int top = std::clamp(area.y, 0, windowHeight);
+	const int right = std::clamp(area.x + area.w, left, windowWidth);
+	const int bottom = std::clamp(area.y + area.h, top, windowHeight);
+	x = static_cast<int>((static_cast<long long>(left) * bufferWidth + windowWidth - 1) / windowWidth);
+	y = static_cast<int>((static_cast<long long>(top) * bufferHeight + windowHeight - 1) / windowHeight);
+	w = static_cast<int>(static_cast<long long>(right) * bufferWidth / windowWidth) - x;
+	h = static_cast<int>(static_cast<long long>(bottom) * bufferHeight / windowHeight) - y;
+	return w > 0 && h > 0;
+}
+#endif
+
 // GeneralsX @bugfix GitHub Copilot 28/04/2026 Ensure SDL3 fullscreen transition actually lands in native fullscreen and foreground.
 static void SDL3_EnsureNativeFullscreen(SDL_Window* window)
 {
@@ -619,7 +655,15 @@ static void SDL3_ApplyWindowModeForRenderConfig(Bool windowed, Int renderWidth, 
 	extern SDL_Window* TheSDL3Window;
 	if (!TheSDL3Window) return;
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__ANDROID__)
+	// Keep the game on the same fullscreen surface across render resolution
+	// changes. Toggling immersive mode can replace the Android SurfaceView.
+	if (!(SDL_GetWindowFlags(TheSDL3Window) & SDL_WINDOW_FULLSCREEN) &&
+		!SDL_SetWindowFullscreen(TheSDL3Window, true)) {
+		fprintf(stderr, "WARNING: could not enter Android fullscreen: %s\n", SDL_GetError());
+	}
+	return;
+#elif defined(__EMSCRIPTEN__)
 	if (!SDL_SetWindowSize(TheSDL3Window, renderWidth, renderHeight)) {
 		fprintf(stderr, "WARNING: SDL_SetWindowSize(%d,%d) failed: %s\n", renderWidth, renderHeight, SDL_GetError());
 	}
@@ -742,8 +786,13 @@ static void addFilteredResolution(Int w, Int h, Int bits)
 static void refreshFilteredResolutions()
 {
 	int nativeW = 0, nativeH = 0;
+#if defined(SAGE_USE_SDL3) && defined(__ANDROID__)
+	if (!SDL3_GetAndroidNativeRenderSize(nativeW, nativeH))
+		nativeW = nativeH = 0;
+#else
 	float density = 1.0f;
 	DX8Wrapper::GetNativeDisplaySize(nativeW, nativeH, density);
+#endif
 	if (!s_filteredDirty && s_modeDesktopWidth == nativeW && s_modeDesktopHeight == nativeH)
 		return;
 
@@ -761,7 +810,7 @@ static void refreshFilteredResolutions()
 		}
 	}
 
-#if defined(SAGE_USE_SDL3) && !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+#if defined(SAGE_USE_SDL3) && !defined(__EMSCRIPTEN__)
 	// Modern SDL backends present into a desktop window and can render at
 	// independent sizes. Add native and a few cheaper same-aspect choices
 	// even when the OS does not expose a matching exclusive display mode.
@@ -1092,7 +1141,11 @@ void W3DDisplay::init()
 		}
 
 		// Register SDL3 display size providers for pillarbox before device init
-#ifdef SAGE_USE_SDL3
+#if defined(SAGE_USE_SDL3) && defined(__ANDROID__)
+		SDL3_ApplyWindowModeForRenderConfig(false, 0, 0);
+		DX8Wrapper::Set_Display_Size_Provider(SDL3_GetNativeDisplaySize, SDL3_GetWindowSizeInPixels,
+			SDL3_GetAndroidSafeArea);
+#elif defined(SAGE_USE_SDL3)
 		DX8Wrapper::Set_Display_Size_Provider(SDL3_GetNativeDisplaySize, SDL3_GetWindowSizeInPixels);
 #endif
 
@@ -1156,6 +1209,18 @@ void W3DDisplay::init()
 			case 0:
 			{
 				// set our default width and height and bit depth
+#if defined(SAGE_USE_SDL3) && defined(__ANDROID__)
+				if (TheGlobalData->m_xResolution == DEFAULT_DISPLAY_WIDTH &&
+					TheGlobalData->m_yResolution == DEFAULT_DISPLAY_HEIGHT) {
+					const OptionPreferences preferences;
+					int nativeW = 0, nativeH = 0;
+					if (preferences.find("Resolution") == preferences.end() &&
+						SDL3_GetAndroidNativeRenderSize(nativeW, nativeH)) {
+						TheWritableGlobalData->m_xResolution = nativeW;
+						TheWritableGlobalData->m_yResolution = nativeH;
+					}
+				}
+#endif
 				setWidth( TheGlobalData->m_xResolution );
 				setHeight( TheGlobalData->m_yResolution );
 				setBitDepth( DEFAULT_DISPLAY_BIT_DEPTH );

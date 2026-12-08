@@ -173,6 +173,23 @@ def stock_assets(source, dest, names, required):
             (dest / local.name).symlink_to(local.resolve())
 
 
+def stage_movies(source, dest):
+    for data in source.iterdir():
+        if not data.is_dir() or data.name.casefold() != "data":
+            continue
+        directories = [data] + [path for path in data.iterdir() if path.is_dir()
+                                and path.name.casefold() != "movies"]
+        for directory in directories:
+            for movies in directory.iterdir():
+                if not movies.is_dir() or movies.name.casefold() != "movies":
+                    continue
+                target = dest / movies.relative_to(source)
+                for movie in movies.iterdir():
+                    if movie.is_file() and movie.name.casefold().endswith((".bik", ".bik.bak")):
+                        target.mkdir(exist_ok=True, parents=True)
+                        (target / movie.name).symlink_to(movie.resolve())
+
+
 def qa_options(args):
     opts = []
     requests = scenario_requests(args)
@@ -203,13 +220,16 @@ def run_game(args):
     late_game = getattr(args, "qa_late_game", False)
     qa_fullscreen = getattr(args, "qa_fullscreen", None)
     network_trace = getattr(args, "qa_network_trace", False)
+    frontend = getattr(args, "qa_frontend", False)
+    if frontend and late_game:
+        raise ValueError("--qa-frontend cannot be combined with --qa-late-game")
     if network_trace and (late_game or scenario_requests(args) or args.qa_at is not None or args.qa_speed is not None):
         raise ValueError("--qa-network-trace uses the normal online, LAN or Direct IP menus")
     soak_minutes = getattr(args, "qa_soak_minutes", None)
     aging_rate = getattr(args, "qa_aging_rate", 1)
     if (soak_minutes is not None and (not late_game or not 2 <= soak_minutes <= 120)) or (aging_rate != 1 and not soak_minutes):
         raise ValueError("soak QA needs --qa-late-game and 2 to 120 simulated minutes")
-    if qa_fullscreen and (not (late_game or network_trace) or min(qa_fullscreen) <= 0):
+    if qa_fullscreen and (not (late_game or network_trace or frontend) or min(qa_fullscreen) <= 0):
         raise ValueError("--qa-fullscreen requires a QA mode and positive dimensions")
     width, height = qa_fullscreen or (800, 600)
     if late_game and (scenario_requests(args) or args.qa_at is not None or args.qa_speed not in (None, 1)):
@@ -228,6 +248,8 @@ def run_game(args):
     home.mkdir()
     stock_assets(args.base, base, STOCK_BASE, ["INI.big"])
     stock_assets(args.zh, zh, STOCK_ZH, ["INIZH.big", "MapsZH.big", "PatchZH.big"])
+    if frontend:
+        stage_movies(args.zh, zh)
     shutil.copyfile(resource / "generalsx.big", zh / "generalsx.big")
     if args.maps:
         dest = home / "Library/Application Support/GeneralsX/GeneralsZH/Maps"
@@ -264,7 +286,8 @@ def run_game(args):
         cmd += ["-headless", "-replay", str(args.replay.resolve())]
     else:
         display = ["-fullscreen", "-xres", str(width), "-yres", str(height)] if qa_fullscreen else ["-win"]
-        cmd += [*display, "-quickstart", "-noshellmap", *options]
+        startup = [] if frontend else ["-quickstart", "-noshellmap"]
+        cmd += [*display, *startup, *options]
     logfile = job / "engine.log"
     if args.mode == "prepare-window":
         # Register a distinct LS application. exec keeps SDL in the registered PID;
@@ -339,6 +362,8 @@ def main():
         if name != "prepare-window":
             p.add_argument("--seconds", type=int, default={"smoke": 15, "window": 900, "replay": 180}[name])
         if name in ("window", "prepare-window"):
+            p.add_argument("--qa-frontend", action="store_true",
+                           help="stage original Bink movies and run the normal intro and live menu")
             p.add_argument("--qa-scenario", choices=SCENARIOS, help="named offline fixture")
             if name == "prepare-window":
                 p.add_argument("--qa-late-game", action="store_true",

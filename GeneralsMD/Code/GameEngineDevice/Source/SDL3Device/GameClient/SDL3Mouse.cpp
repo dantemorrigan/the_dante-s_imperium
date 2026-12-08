@@ -874,6 +874,15 @@ void SDL3Mouse::scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, i
 	float viewportHeight = static_cast<float>(windowHeight);
 	int pbX, pbY, pbW, pbH;
 	if (TheDisplay->getViewportRect(pbX, pbY, pbW, pbH)) {
+#if defined(SDL_PLATFORM_ANDROID)
+		// The rendered view can be asymmetric because of cutouts and gestures.
+		if (pbW > 0 && pbH > 0) {
+			viewportX = static_cast<float>(pbX);
+			viewportY = static_cast<float>(pbY);
+			viewportWidth = static_cast<float>(pbW);
+			viewportHeight = static_cast<float>(pbH);
+		}
+#else
 		// GeneralsX @bugfix Copilot 06/09/2026 Recreate the renderer's aspect-fit rectangle directly
 		// in SDL logical window coordinates. The cached viewport is derived from physical pixels and
 		// rounded to integers; converting it back before mapping Retina input can shift edge hit tests.
@@ -886,6 +895,7 @@ void SDL3Mouse::scaleMouseCoordinates(float rawX, float rawY, Uint32 windowID, i
 			viewportHeight = viewportWidth / gameAspect;
 			viewportY = (static_cast<float>(windowHeight) - viewportHeight) * 0.5f;
 		}
+#endif
 	}
 
 	float localX = rawX - viewportX;

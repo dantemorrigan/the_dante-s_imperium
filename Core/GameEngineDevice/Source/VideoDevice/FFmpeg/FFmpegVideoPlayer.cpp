@@ -203,23 +203,16 @@ VideoStreamInterface* FFmpegVideoPlayer::createStream( File* file )
 		return nullptr;
 	}
 
-	FFmpegVideoStream *stream = NEW FFmpegVideoStream(ffmpegHandle);
-
-	if ( stream )
+	FFmpegVideoStream* stream = NEW FFmpegVideoStream(ffmpegHandle);
+	if (!stream->m_frame)
 	{
-
-		stream->m_next = m_firstStream;
-		stream->m_player = this;
-		m_firstStream = stream;
-
-		// never let volume go to 0, as Bink will interpret that as "play at full volume".
-		Int mod = (Int) ((TheAudio->getVolume(AudioAffect_Speech) * 0.8f) * 100) + 1;
-		[[maybe_unused]]  Int volume = (32768 * mod) / 100;
-		DEBUG_LOG(("FFmpegVideoPlayer::createStream() - About to set volume (%g -> %d -> %d",
-			TheAudio->getVolume(AudioAffect_Speech), mod, volume));
-		//BinkSetVolume( stream->m_handle,0, volume);
-		DEBUG_LOG(("FFmpegVideoPlayer::createStream() - set volume"));
+		delete stream;
+		return nullptr;
 	}
+
+	stream->m_next = m_firstStream;
+	stream->m_player = this;
+	m_firstStream = stream;
 
 	return stream;
 }
@@ -230,40 +223,48 @@ VideoStreamInterface* FFmpegVideoPlayer::createStream( File* file )
 
 VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 {
-	VideoStreamInterface*	stream = nullptr;
+	const Video* video = getVideo(movieTitle);
+	if (!video)
+		return nullptr;
 
-	const Video* pVideo = getVideo(movieTitle);
-	if (pVideo) {
-		DEBUG_LOG(("FFmpegVideoPlayer::createStream() - About to open bink file"));
-
-		if (TheGlobalData->m_modDir.isNotEmpty())
-		{
-			char filePath[ _MAX_PATH ];
-			snprintf( filePath, ARRAY_SIZE(filePath), "%s%s\\%s.%s", TheGlobalData->m_modDir.str(), VIDEO_PATH, pVideo->m_filename.str(), VIDEO_EXT );
-			File* file =  TheFileSystem->openFile(filePath);
-			DEBUG_ASSERTLOG(!file, ("opened bink file %s", filePath));
-			if (file)
-			{
-				return createStream( file );
-			}
-		}
-
-		char localizedFilePath[ _MAX_PATH ];
-		snprintf( localizedFilePath, ARRAY_SIZE(localizedFilePath), VIDEO_LANG_PATH_FORMAT, GetRegistryLanguage().str(), pVideo->m_filename.str(), VIDEO_EXT );
-		File* file =  TheFileSystem->openFile(localizedFilePath);
-		DEBUG_ASSERTLOG(!file, ("opened localized bink file %s", localizedFilePath));
-		if (!file)
-		{
-			char filePath[ _MAX_PATH ];
-			snprintf( filePath, ARRAY_SIZE(filePath), "%s\\%s.%s", VIDEO_PATH, pVideo->m_filename.str(), VIDEO_EXT );
-			file = TheFileSystem->openFile(filePath);
-			DEBUG_ASSERTLOG(!file, ("opened bink file %s", filePath));
-		}
-
-		DEBUG_LOG(("FFmpegVideoPlayer::createStream() - About to create stream"));
-		stream = createStream( file );
+	if (TheGlobalData->m_modDir.isNotEmpty())
+	{
+		char path[_MAX_PATH];
+		snprintf(path, ARRAY_SIZE(path), "%s%s\\%s.%s", TheGlobalData->m_modDir.str(), VIDEO_PATH, video->m_filename.str(), VIDEO_EXT);
+		if (File* file = TheFileSystem->openFile(path))
+			return createStream(file);
 	}
 
+	const AsciiString language = GetRegistryLanguage();
+	char localizedPath[_MAX_PATH];
+	char defaultPath[_MAX_PATH];
+	snprintf(localizedPath, ARRAY_SIZE(localizedPath), VIDEO_LANG_PATH_FORMAT, language.str(), video->m_filename.str(), VIDEO_EXT);
+	snprintf(defaultPath, ARRAY_SIZE(defaultPath), "%s\\%s.%s", VIDEO_PATH, video->m_filename.str(), VIDEO_EXT);
+	File* file = TheFileSystem->openFile(localizedPath);
+	if (!file)
+		file = TheFileSystem->openFile(defaultPath);
+
+	// Some original installations have the startup movies renamed with a .bak suffix.
+	// Keep them readable without editing the installation or changing campaign lookups.
+	const bool startupMovie = movieTitle.compareNoCase("EALogoMovie") == 0
+		|| movieTitle.compareNoCase("EALogoMovie640") == 0
+		|| movieTitle.compareNoCase("Sizzle") == 0
+		|| movieTitle.compareNoCase("Sizzle640") == 0;
+	if (!file && startupMovie)
+	{
+		char backupPath[_MAX_PATH + sizeof(".bak")];
+		snprintf(backupPath, ARRAY_SIZE(backupPath), "%s.bak", localizedPath);
+		file = TheFileSystem->openFile(backupPath);
+		if (!file)
+		{
+			snprintf(backupPath, ARRAY_SIZE(backupPath), "%s.bak", defaultPath);
+			file = TheFileSystem->openFile(backupPath);
+		}
+	}
+
+	VideoStreamInterface* stream = createStream(file);
+	if (startupMovie)
+		fprintf(stderr, "[ImperiumStartup] %s: %s\n", movieTitle.str(), stream ? "first frame decoded" : "unavailable");
 	return stream;
 }
 
@@ -318,26 +319,25 @@ FFmpegVideoStream::FFmpegVideoStream(FFmpegFile* file)
 	// GeneralsX @build Mr. Meeseeks 17/06/2026 Prioritize MiniAudio backend over OpenAL to prevent redefinition conflicts
 #ifdef SAGE_USE_MINIAUDIO
 	MiniAudioStream* audioStream = (MiniAudioStream*)TheAudio->getHandleForBink();
-	audioStream->reset();
+	if (audioStream)
+		audioStream->reset();
 #elif defined(SAGE_USE_OPENAL)
 	// Release the audio handle if it's already in use
 	OpenALAudioStream* audioStream = (OpenALAudioStream*)TheAudio->getHandleForBink();
-	audioStream->reset();
+	if (audioStream)
+		audioStream->reset();
 #endif
 
 	// Decode until we have our first video frame
 	while (m_good && m_gotFrame == false)
 		m_good = m_ffmpegFile->decodePacket();
 
-#ifdef SAGE_USE_MINIAUDIO
-	audioStream->setVolume(1.0f);
-	audioStream->play();
-#elif defined(SAGE_USE_OPENAL)
-	// Start audio playback
-	// GeneralsX @bugfix fbraz3 23/04/2026 Ensure video stream starts with audible gain even after prior source reuse.
-	// Issue: https://github.com/fbraz3/GeneralsX/issues/38
-	audioStream->setVolume(1.0f);
-	audioStream->play();
+#if defined(SAGE_USE_MINIAUDIO) || defined(SAGE_USE_OPENAL)
+	if (audioStream)
+	{
+		audioStream->setVolume(1.0f);
+		audioStream->play();
+	}
 #endif
 
 	m_startTime = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -388,6 +388,9 @@ void FFmpegVideoStream::onFrame(AVFrame *frame, int stream_idx, int stream_type,
 #elif defined(SAGE_USE_OPENAL)
 		OpenALAudioStream* audioStream = (OpenALAudioStream*)TheAudio->getHandleForBink();
 #endif
+		if (!audioStream)
+			return;
+
 		AVSampleFormat sampleFmt = static_cast<AVSampleFormat>(frame->format);
 		const int bytesPerSample = av_get_bytes_per_sample(sampleFmt);
 		const int frameSize = av_samples_get_buffer_size(nullptr, frame->ch_layout.nb_channels, frame->nb_samples, sampleFmt, 1);
@@ -483,17 +486,18 @@ void FFmpegVideoStream::update()
 {
 #ifdef SAGE_USE_MINIAUDIO
 	MiniAudioStream* audioStream = (MiniAudioStream*)TheAudio->getHandleForBink();
-	if (!audioStream->isPlaying()) {
-		audioStream->play();
+	if (audioStream) {
+		if (!audioStream->isPlaying())
+			audioStream->play();
+		audioStream->update();
 	}
-	audioStream->update();
 #elif defined(SAGE_USE_OPENAL)
 	// Resume audio playback only if not already playing.
 	// Calling alSourcePlay() on an AL_PLAYING source restarts it from the
 	// first unprocessed buffer (OpenAL 1.1 spec §4.3.9), which causes
 	// effective silence when invoked every game frame.
 	OpenALAudioStream* audioStream = (OpenALAudioStream*)TheAudio->getHandleForBink();
-	if (!audioStream->isPlaying()) {
+	if (audioStream && !audioStream->isPlaying()) {
 		audioStream->play();
 	}
 #endif

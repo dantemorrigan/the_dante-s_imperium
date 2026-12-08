@@ -519,7 +519,9 @@ public:
 
 	// Platform display size provider — set by SDL3 layer at init
 	typedef bool (*DisplaySizeFunc)(int& outW, int& outH, float& outDensity);
-	static void					Set_Display_Size_Provider(DisplaySizeFunc nativeSize, DisplaySizeFunc windowSize);
+	typedef bool (*DisplaySafeAreaFunc)(int bufferWidth, int bufferHeight, int& x, int& y, int& w, int& h);
+	static void					Set_Display_Size_Provider(DisplaySizeFunc nativeSize, DisplaySizeFunc windowSize,
+		DisplaySafeAreaFunc safeArea = nullptr);
 	static bool					GetNativeDisplaySize(int& outW, int& outH, float& outDensity);
 	static bool					GetWindowSize(int& outW, int& outH, float& outDensity);
 

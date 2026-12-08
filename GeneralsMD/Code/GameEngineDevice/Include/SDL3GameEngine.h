@@ -107,6 +107,11 @@ protected:
 	Bool			m_IsActive;
 	Bool			m_IsTextInputActive;
 	GameWindow*	m_TextInputFocusWindow;
+#if defined(__ANDROID__)
+	int m_AndroidTextInputBottom = -1;
+	SDL_TextInputType m_AndroidTextInputType = SDL_TEXTINPUT_TYPE_TEXT;
+	void updateAndroidTextInputArea(GameWindow* focusedWindow);
+#endif
 
 	// Event processing
 	void pollSDL3Events(void);

@@ -70,6 +70,12 @@
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkInterface.h"
 #include <SDL3/SDL.h>
+#if defined(__ANDROID__)
+#include "Common/NameKeyGenerator.h"
+#include "GameClient/Display.h"
+#include <algorithm>
+#include <jni.h>
+#endif
 #if defined(SDL_PLATFORM_ANDROID) || defined(GENERALSX_TEST_ANDROID_TOUCH)
 #include "SDL3Device/SDL3TouchControls.h"
 #endif
@@ -762,6 +768,96 @@ void SDL3GameEngine::pollSDL3Events(void)
 	}
 }
 
+#if defined(__ANDROID__)
+namespace
+{
+
+SDL_TextInputType getAndroidTextInputType(GameWindow* window)
+{
+	GameWindow* parent = window->winGetParent();
+	if (parent && TheNameKeyGenerator && parent->winGetWindowId() ==
+		TheNameKeyGenerator->nameToKey("NetworkDirectConnect.wnd:ComboboxRemoteIP")) {
+		// The email layout exposes a period and accepts multiple dots for IPv4.
+		return SDL_TEXTINPUT_TYPE_TEXT_EMAIL;
+	}
+
+	const auto* entry = static_cast<const EntryData*>(window->winGetUserData());
+	if (entry && entry->secretText) {
+		return entry->numericalOnly ? SDL_TEXTINPUT_TYPE_NUMBER_PASSWORD_HIDDEN
+			: SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN;
+	}
+	return entry && entry->numericalOnly ? SDL_TEXTINPUT_TYPE_NUMBER : SDL_TEXTINPUT_TYPE_TEXT;
+}
+
+bool startAndroidTextInput(SDL_Window* window, SDL_TextInputType type)
+{
+	const SDL_PropertiesID properties = SDL_CreateProperties();
+	if (!properties) {
+		return SDL_StartTextInput(window);
+	}
+	SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_TYPE_NUMBER, type);
+	SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, SDL_CAPITALIZE_NONE);
+	SDL_SetBooleanProperty(properties, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+	const bool started = SDL_StartTextInputWithProperties(window, properties);
+	SDL_DestroyProperties(properties);
+	return started;
+}
+
+}
+
+void SDL3GameEngine::updateAndroidTextInputArea(GameWindow* focusedWindow)
+{
+	int bottom = -1;
+	if (focusedWindow && TheDisplay && TheDisplay->getWidth() > 0 && TheDisplay->getHeight() > 0) {
+		Int x = 0, y = 0, width = 0, height = 0;
+		focusedWindow->winGetScreenPosition(&x, &y);
+		focusedWindow->winGetSize(&width, &height);
+
+		Int viewportX = 0, viewportY = 0, viewportWidth = 0, viewportHeight = 0;
+		if (!TheDisplay->getViewportRect(viewportX, viewportY, viewportWidth, viewportHeight)) {
+			viewportX = viewportY = 0;
+			SDL_GetWindowSize(m_SDLWindow, &viewportWidth, &viewportHeight);
+		}
+		const int displayWidth = TheDisplay->getWidth();
+		const int displayHeight = TheDisplay->getHeight();
+		const SDL_Rect area{
+			viewportX + x * viewportWidth / displayWidth,
+			viewportY + y * viewportHeight / displayHeight,
+			std::max(1, width * viewportWidth / displayWidth),
+			std::max(1, height * viewportHeight / displayHeight)
+		};
+		SDL_Rect previousArea{};
+		if (!SDL_GetTextInputArea(m_SDLWindow, &previousArea, nullptr) || !SDL_RectsEqual(&area, &previousArea)) {
+			SDL_SetTextInputArea(m_SDLWindow, &area, 0);
+		}
+		bottom = area.y + area.h;
+	}
+	if (bottom == m_AndroidTextInputBottom) {
+		return;
+	}
+	m_AndroidTextInputBottom = bottom;
+	auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+	if (!env) {
+		return;
+	}
+	const auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+	if (!activity) {
+		return;
+	}
+	const jclass activityClass = env->GetObjectClass(activity);
+	if (activityClass) {
+		const jmethodID setBottom = env->GetMethodID(activityClass, "setGameTextInputBottom", "(I)V");
+		if (setBottom) {
+			env->CallVoidMethod(activity, setBottom, static_cast<jint>(bottom));
+		} else {
+			env->ExceptionClear();
+		}
+		env->DeleteLocalRef(activityClass);
+	}
+	env->DeleteLocalRef(activity);
+}
+#endif
+
 // GeneralsX @bugfix felipebraz 01/04/2026 Enable SDL text input only while an entry gadget owns focus.
 void SDL3GameEngine::updateTextInputState(void)
 {
@@ -770,15 +866,42 @@ void SDL3GameEngine::updateTextInputState(void)
 	}
 
 	GameWindow* focusedWindow = TheWindowManager->winGetFocus();
+#if defined(__ANDROID__)
+	// Android Back can dismiss the keyboard directly through SDL.
+	if (m_IsTextInputActive && !SDL_TextInputActive(m_SDLWindow)) {
+		m_IsTextInputActive = false;
+		if (focusedWindow && focusedWindow == m_TextInputFocusWindow) {
+			TheWindowManager->winSetFocus(nullptr);
+			focusedWindow = TheWindowManager->winGetFocus();
+		}
+	}
+#endif
 	const Bool wantsTextInput =
 		focusedWindow != nullptr && BitIsSet(focusedWindow->winGetStyle(), GWS_ENTRY_FIELD);
 
+#if defined(__ANDROID__)
+	updateAndroidTextInputArea(wantsTextInput ? focusedWindow : nullptr);
+#endif
 	if (wantsTextInput) {
+#if defined(__ANDROID__)
+		if (focusedWindow != m_TextInputFocusWindow || !m_IsTextInputActive) {
+			const SDL_TextInputType type = getAndroidTextInputType(focusedWindow);
+			if (m_IsTextInputActive && type != m_AndroidTextInputType) {
+				SDL_StopTextInput(m_SDLWindow);
+				m_IsTextInputActive = false;
+			}
+			if (!m_IsTextInputActive) {
+				m_IsTextInputActive = startAndroidTextInput(m_SDLWindow, type);
+				m_AndroidTextInputType = type;
+			}
+		}
+#else
 		if (!m_IsTextInputActive) {
 			if (SDL_StartTextInput(m_SDLWindow)) {
 				m_IsTextInputActive = true;
 			}
 		}
+#endif
 		m_TextInputFocusWindow = focusedWindow;
 	} else {
 		if (m_IsTextInputActive) {
