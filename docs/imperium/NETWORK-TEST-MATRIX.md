@@ -62,3 +62,7 @@ stage markers and the existing live CRC. UDP 8086 is the lobby stage. If
 that succeeds and the match handshake never finishes, check UDP 8088 and the
 host firewall. Confirm matching CRC during the game as described in the
 [playtest gates](../IMPERIUM-PLAYTEST-GATES.md).
+
+### Android Direct Connect renderer follow-up
+
+- [ ] Re-run Android LAN → Direct Connect on OnePlus 15R and verify the address field and live join after fixing the DXVK allocator crash. The frontend build completed a 2800×1272 → 1980×900 → 2800×1272 switch, then reproduced a native SIGSEGV in `DxvkMemoryAllocator::createAllocation` while drawing the Direct Connect screen. This crash occurs before an address is submitted.
