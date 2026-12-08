@@ -948,6 +948,13 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	comboBoxLANIP					 = TheWindowManager->winGetWindowFromId( nullptr,  comboBoxLANIPID);
 	comboBoxOnlineIPID		 = TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:ComboBoxOnlineIP" );
 	comboBoxOnlineIP			 = TheWindowManager->winGetWindowFromId( nullptr,  comboBoxOnlineIPID);
+
+	// GeneralsX @bugfix Codex 08/12/2026 Keep network adapter selection available in Options with custom HUDs.
+	if (comboBoxLANIP)
+		comboBoxLANIP->winHide(FALSE);
+	if (comboBoxOnlineIP)
+		comboBoxOnlineIP->winHide(FALSE);
+
 	checkAlternateMouseID  = TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:CheckAlternateMouse" );
 	checkAlternateMouse	   = TheWindowManager->winGetWindowFromId( nullptr, checkAlternateMouseID);
 	sliderScrollSpeedID	   = TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:SliderScrollSpeed" );
