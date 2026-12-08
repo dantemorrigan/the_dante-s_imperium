@@ -4463,6 +4463,15 @@ void GameLogic::update()
 	{
 		m_CRC = getCRC( CRC_RECALC );
 
+		// GeneralsX @feature Codex 08/12/2026 Expose the existing live lockstep CRC for two-client QA.
+		static const bool traceNetworkCRC = std::getenv("IMPERIUM_NETWORK_CRC_TRACE") != nullptr;
+		if (traceNetworkCRC && TheNetwork && generateForMP && !isPlayback)
+		{
+			const auto clock = std::chrono::steady_clock::now().time_since_epoch();
+			const double wall = std::chrono::duration<double>(clock).count();
+			std::fprintf(stderr, "[ImperiumNetworkCRC] frame=%u checksum=%08x wall=%.6f\n", m_frame, m_CRC, wall);
+		}
+
 		// TheSuperHackers @tweak Caball009 30/09/2026 Playback CRC is now separate from regular CRC,
 		// removing the need for the second parameter used to distinguish them. Older clients can still
 		// parse newer replays because GameMessage::getArgument returns false for the missing playback argument.

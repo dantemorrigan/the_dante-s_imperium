@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from imperium_qa import SCENARIOS, inspect_stress, qa_options
+from imperium_qa import SCENARIOS, compare_live_checkpoints, inspect_stress, qa_options, read_live_checkpoints
 
 
 class StressScenarioTest(unittest.TestCase):
@@ -50,6 +50,24 @@ class StressScenarioTest(unittest.TestCase):
                            ready + tick + row + "Segmentation fault\n" + exit_ok):
                 with self.subTest(sample=sample):
                     self.assertFalse(inspect(sample)["pass"])
+
+
+class LiveCheckpointTest(unittest.TestCase):
+    def test_overlap_missing_mismatch_and_duration(self):
+        original = ({100: 1, 200: 2, 1000: 3, 1900: 4}, set())
+        self.assertTrue(compare_live_checkpoints(original, original, 1)["pass"])
+        self.assertFalse(compare_live_checkpoints(original, original, 2)["pass"])
+        self.assertEqual(compare_live_checkpoints(original, ({100: 1, 1000: 3}, set()))
+                         ["first_different_or_missing_frame"], 200)
+        self.assertEqual(compare_live_checkpoints(original, ({100: 1, 200: 7, 1000: 3}, set()))
+                         ["first_different_or_missing_frame"], 200)
+
+    def test_conflicting_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "game.log"
+            log.write_text("[ImperiumNetworkCRC] frame=100 checksum=0000000a\n"
+                           "[ImperiumNetworkCRC] frame=100 checksum=0000000b\n")
+            self.assertEqual(read_live_checkpoints(log), ({100: 11}, {100}))
 
 
 if __name__ == "__main__":
