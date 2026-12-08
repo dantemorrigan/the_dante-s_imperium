@@ -104,6 +104,7 @@
 
 #include "GameLogic/Object.h"
 #include "GameLogic/ImperiumQaBattle.h"
+#include "GameLogic/ImperiumQaLateGame.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/ScriptEngine.h"
@@ -4728,6 +4729,7 @@ void Object::onCapture( Player *oldOwner, Player *newOwner )
 /// Object level events that need to happen upon game death
 void Object::onDie( DamageInfo *damageInfo )
 {
+	reportImperiumQaLateGameDestruction(*this, damageInfo->in.m_sourceID);
 
 	checkAndDetonateBoobyTrap(nullptr);// Already dying, so no need to handle death case of explosion
 

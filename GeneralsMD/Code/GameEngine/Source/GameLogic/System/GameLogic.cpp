@@ -56,6 +56,7 @@ int GeneralsXBrowserShouldHoldMatch(void);
 #include <chrono>
 #include <vector>
 #include "GameLogic/ImperiumQaBattle.h"
+#include "GameLogic/ImperiumQaLateGame.h"
 #include "Common/CRCDebug.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
@@ -487,6 +488,7 @@ void GameLogic::init()
 //-------------------------------------------------------------------------------------------------
 void GameLogic::reset()
 {
+	resetImperiumQaLateGame();
 	imperiumQaSpawnFrame = -1;
 	m_thingTemplateBuildableOverrides.clear();
 	m_controlBarOverrides.clear();
@@ -1544,7 +1546,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			AsciiString playerName;
 			playerName.format("player%d", i);
 			d.setAsciiString(TheKey_playerName, playerName);
-			d.setBool(TheKey_playerIsHuman, slot->isHuman());
+			// GeneralsX @feature Codex 08/12/2026 Use the host slot as the eighth bot in offline late-game QA.
+			const bool lateQa = isSkirmishOrSkirmishReplay && !TheNetwork && TheRecorder
+				&& !TheRecorder->isPlaybackMode() && imperiumQaLateGameRequested();
+			d.setBool(TheKey_playerIsHuman, slot->isHuman() && !lateQa);
 			d.setUnicodeString(TheKey_playerDisplayName, slot->getName());
 			const PlayerTemplate* pt;
 			if (slot->getPlayerTemplate() >= 0)
@@ -1638,6 +1643,10 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 					case SLOT_EASY_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_EASY); break;
 					case SLOT_MED_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_NORMAL); break;
 					case SLOT_BRUTAL_AI : d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD); break;
+					case SLOT_PLAYER:
+						if (lateQa)
+							d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
+						break;
 					case SLOT_MAVERICK_AI :
 						d.setInt(TheKey_skirmishDifficulty, DIFFICULTY_HARD);
 						d.setBool(TheKey_skirmishMaverickAI, true);
@@ -2736,6 +2745,12 @@ namespace
 
 	void runImperiumQaSpawns()
 	{
+		if (imperiumQaLateGameRequested())
+		{
+			if (!startImperiumQaLateGame())
+				TheGameEngine->setQuitting(TRUE);
+			return;
+		}
 		if (!TheGameInfo)
 		{
 			std::fprintf(stderr, "[ImperiumQA] Skirmish slot roster unavailable.\n");
@@ -2949,6 +2964,7 @@ namespace
 
 void reportImperiumQaDamage(const Object& victim, ObjectID sourceId)
 {
+	reportImperiumQaLateGameDamage(victim, sourceId);
 	if (!qaBattle.active)
 		return;
 	const Object* source = TheGameLogic->findObjectByID(sourceId);
@@ -4409,6 +4425,9 @@ void GameLogic::update()
 			runImperiumQaSpawns();
 		}
 	}
+
+	if (m_gameMode == GAME_SKIRMISH)
+		updateImperiumQaLateGame(now);
 
 	if (qaBattle.active && m_gameMode == GAME_SKIRMISH && now % LOGICFRAMES_PER_SECOND == 0)
 	{

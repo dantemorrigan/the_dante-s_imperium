@@ -44,6 +44,7 @@
 #include "Common/SkirmishPreferences.h"
 #include "Common/OptionPreferences.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/ImperiumQaLateGame.h"
 #include "GameClient/AnimateWindowManager.h"
 #include "GameClient/ClientInstance.h"
 #include "GameClient/WindowLayout.h"
@@ -1323,6 +1324,19 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	// GeneralsX @feature Codex 08/12/2026 Reuse an identical skirmish roster and seed in both builds.
 	const bool qaBattle = CommandLine::isImperiumQaRequested() && std::getenv("IMPERIUM_QA_MASS_FIGHT");
 	TheSkirmishGameInfo->setSeed(qaBattle ? 6230264 : GetTickCount());
+
+	if (qaBattle && imperiumQaLateGameRequested())
+	{
+		const char* factions[] = {"FactionChina", "FactionAmerica", "FactionGLA"};
+		for (Int slotIndex = 0; slotIndex < MAX_SLOTS; ++slotIndex)
+		{
+			GameSlot* slot = TheSkirmishGameInfo->getSlot(slotIndex);
+			if (slotIndex > 0)
+				slot->setState(SLOT_BRUTAL_AI);
+			const Int faction = ThePlayerTemplateStore->getTemplateNumByName(factions[slotIndex % 3]);
+			slot->setPlayerTemplate(faction);
+		}
+	}
 
 	UnsignedInt isPreorder = 0;
 	GetUnsignedIntFromRegistry("", "Preorder", isPreorder);
