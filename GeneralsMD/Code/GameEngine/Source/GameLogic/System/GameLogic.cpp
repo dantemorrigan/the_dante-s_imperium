@@ -52,6 +52,10 @@ int GeneralsXBrowserShouldHoldMatch(void);
 #include "Common/CommandLine.h"
 
 #include <cstdio>
+#include <cstdlib>
+#include <chrono>
+#include <vector>
+#include "GameLogic/ImperiumQaBattle.h"
 #include "Common/CRCDebug.h"
 #include "Common/FramePacer.h"
 #include "Common/GameAudio.h"
@@ -2658,15 +2662,44 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 
 namespace
 {
-	void findImperiumQaAnchor(Object* object, void* userData)
+	// GeneralsX @feature Codex 08/12/2026 Mark active combat at the fixed camera independently of Present.
+	struct QaBattle
 	{
-		auto& anchor = *static_cast<Object**>(userData);
-		if (!anchor && object->isKindOf(KINDOF_COMMANDCENTER))
-			anchor = object;
-	}
+		std::vector<ObjectID> units;
+		Coord3D center{};
+		unsigned hits = 0;
+		bool active = false;
+
+		bool isNearCamera(const Coord3D& pos) const
+		{
+			const Real dx = pos.x - center.x;
+			const Real dy = pos.y - center.y;
+			return dx * dx + dy * dy < 450.0f * 450.0f;
+		}
+
+		void report(UnsignedInt frame)
+		{
+			unsigned alive = 0, near = 0;
+			for (const auto id : units)
+			{
+				const Object* unit = TheGameLogic->findObjectByID(id);
+				if (!unit || unit->isEffectivelyDead())
+					continue;
+				++alive;
+				near += isNearCamera(*unit->getPosition());
+			}
+			using Seconds = std::chrono::duration<double>;
+			const double wall = Seconds(std::chrono::steady_clock::now().time_since_epoch()).count();
+			const Coord3D& camera = TheTacticalView->getPosition();
+			std::fprintf(stderr, "[ImperiumBattle] tick=%u wall=%.6f enemy_hits=%u alive=%u near_camera=%u x=%.2f y=%.2f zoom=%.3f\n",
+				frame, wall, hits, alive, near, camera.x, camera.y, TheTacticalView->getZoom());
+			hits = 0;
+		}
+	} qaBattle;
 
 	void runImperiumQaStart()
 	{
+		qaBattle = {};
 		const int speed = CommandLine::getImperiumQaSpeed();
 		if (speed)
 		{
@@ -2688,8 +2721,107 @@ namespace
 
 	void runImperiumQaSpawns()
 	{
+		if (!TheGameInfo)
+		{
+			std::fprintf(stderr, "[ImperiumQA] Skirmish slot roster unavailable.\n");
+			return;
+		}
+
+		// GeneralsX @bugfix Codex 07/12/2026 Use actual skirmish slots; player indices include neutral and observers.
+		struct Target
+		{
+			Player* player;
+			Int slot;
+			Coord3D center;
+		};
+		Target targets[MAX_SLOTS];
+		int eligible = 0;
+		int occupied = 0;
+		int missingPlayer = 0;
+		int inactive = 0;
+		int unsupported = 0;
+		int missingTeam = 0;
+		int missingCenter = 0;
+		int missingStart = 0;
+		int usedWaypoint = 0;
+		for (Int i = 0; i < MAX_SLOTS; ++i)
+		{
+			const GameSlot* slot = TheGameInfo->getConstSlot(i);
+			if (!slot || !slot->isOccupied())
+				continue;
+			++occupied;
+			Player* player = ThePlayerList->getPlayerFromSlotIndex(i);
+			const int start = slot->getStartPos();
+			const char* reason = nullptr;
+			if (!player)
+			{
+				++missingPlayer;
+				reason = "missing-player";
+			}
+			else if (!player->isPlayerActive())
+			{
+				++inactive;
+				reason = "inactive";
+			}
+			else if (player == ThePlayerList->getNeutralPlayer() || !player->isPlayableSide()
+				|| (player->getPlayerType() != PLAYER_HUMAN && player->getPlayerType() != PLAYER_COMPUTER))
+			{
+				++unsupported;
+				reason = "unsupported-player";
+			}
+			else if (!player->getDefaultTeam())
+			{
+				++missingTeam;
+				reason = "missing-team";
+			}
+
+			if (reason)
+			{
+				std::fprintf(stderr, "[ImperiumQA] Slot %d player=%d start=%d skipped: %s.\n",
+					i, player ? player->getPlayerIndex() : -1, start, reason);
+				continue;
+			}
+
+			Object* commandCenter = player->findNaturalCommandCenter();
+			const Coord3D* center = commandCenter ? commandCenter->getPosition() : nullptr;
+			if (!center)
+			{
+				++missingCenter;
+				Waypoint* waypoint = nullptr;
+				if (start >= 0 && start < MAX_SLOTS)
+				{
+					AsciiString waypointName;
+					waypointName.format("Player_%d_Start", start + 1);
+					waypoint = findNamedWaypoint(waypointName);
+				}
+				if (!waypoint)
+				{
+					++missingStart;
+					std::fprintf(stderr, "[ImperiumQA] Slot %d player=%d start=%d skipped: no command center or start waypoint.\n",
+						i, player->getPlayerIndex(), start);
+					continue;
+				}
+				center = waypoint->getLocation();
+				++usedWaypoint;
+			}
+			targets[eligible++] = {player, i, *center};
+			std::fprintf(stderr, "[ImperiumQA] Slot %d player=%d start=%d anchor=%s.\n",
+				i, player->getPlayerIndex(), start, commandCenter ? "command-center" : "waypoint");
+		}
+		std::fprintf(stderr, "[ImperiumQA] Roster: occupied=%d empty=%d eligible=%d missingPlayer=%d "
+			"inactive=%d unsupported=%d missingTeam=%d missingCenter=%d missingStart=%d waypointFallback=%d.\n",
+			occupied, MAX_SLOTS - occupied, eligible, missingPlayer, inactive, unsupported, missingTeam,
+			missingCenter, missingStart, usedWaypoint);
+
 		Region3D mapExtent;
 		TheTerrainLogic->getMaximumPathfindExtent(&mapExtent);
+		const bool massFight = std::getenv("IMPERIUM_QA_MASS_FIGHT") != nullptr;
+		Coord3D battleCenter;
+		battleCenter.x = (mapExtent.lo.x + mapExtent.hi.x) * 0.5f;
+		battleCenter.y = (mapExtent.lo.y + mapExtent.hi.y) * 0.5f;
+		battleCenter.z = TheTerrainLogic->getGroundHeight(battleCenter.x, battleCenter.y);
+		std::vector<Object*> ordered;
+
 
 		int requestCount = 0;
 		const auto* requests = CommandLine::getImperiumQaSpawns(requestCount);
@@ -2705,25 +2837,20 @@ namespace
 			}
 
 			int spawnedTotal = 0;
-			for (Int i = 0; i < ThePlayerList->getPlayerCount(); ++i)
+			for (int i = 0; i < eligible; ++i)
 			{
-				Player* player = ThePlayerList->getNthPlayer(i);
-				if (!player || !player->isPlayerActive()
-					|| (player->getPlayerType() != PLAYER_HUMAN && player->getPlayerType() != PLAYER_COMPUTER))
-					continue;
-
-				Object* anchor = nullptr;
-				player->iterateObjects(findImperiumQaAnchor, &anchor);
-				if (!anchor)
-					continue;
-
+				const auto& target = targets[i];
+				Player* player = target.player;
 				// Resolve dirty positions from earlier groups before testing this group's placements.
 				ThePartitionManager->update();
-				const Coord3D center = *anchor->getPosition();
+				const Coord3D& center = target.center;
 				const Real step = 2.0f * type->getTemplateGeometryInfo().getBoundingCircleRadius() + 8.0f;
 				const Real spacing = step > 28.0f ? step : 28.0f;
 				const auto options = BuildAssistant::TERRAIN_RESTRICTIONS | BuildAssistant::NO_OBJECT_OVERLAP;
 				int spawned = 0;
+				int outside = 0;
+				int rejected = 0;
+				int buildFailed = 0;
 				// Search a finite grid in expanding square rings, using the normal construction placement checks.
 				for (int ring = 1; ring <= 16 && spawned < spec.perPlayer; ++ring)
 				{
@@ -2738,10 +2865,16 @@ namespace
 							pos.x += spacing * x;
 							pos.y += spacing * y;
 							if (!mapExtent.containsWithin(pos.asCoord2D()))
+							{
+								++outside;
 								continue;
+							}
 							pos.z = TheTerrainLogic->getGroundHeight(pos.x, pos.y);
 							if (TheBuildAssistant->isLocationLegalToBuild(&pos, type, 0.0f, options, nullptr, player) != LBC_OK)
+							{
+								++rejected;
 								continue;
+							}
 
 							if (Object* object = TheBuildAssistant->buildObjectNow(nullptr, type, &pos, 0.0f, player))
 							{
@@ -2755,17 +2888,56 @@ namespace
 									object->setConstructionPercent(CONSTRUCTION_COMPLETE);
 									object->updateUpgradeModules();
 								}
+								if (massFight && object->getAIUpdateInterface() && !object->isKindOf(KINDOF_STRUCTURE)) ordered.push_back(object);
 								++spawned;
+							}
+							else
+							{
+								++buildFailed;
 							}
 						}
 					}
 				}
 				spawnedTotal += spawned;
-				std::fprintf(stderr, "[ImperiumQA] %s player %d: spawned %d/%d.\n", spec.templateName, i, spawned, spec.perPlayer);
+				// Keep the existing inspect-stress wire format, now keyed by actual skirmish slot.
+				std::fprintf(stderr, "[ImperiumQA] %s player %d: spawned %d/%d.\n",
+					spec.templateName, target.slot, spawned, spec.perPlayer);
+				if (spawned != spec.perPlayer)
+					std::fprintf(stderr, "[ImperiumQA] %s slot %d placement: outside=%d rejected=%d buildFailed=%d.\n",
+						spec.templateName, target.slot, outside, rejected, buildFailed);
 			}
 			std::fprintf(stderr, "[ImperiumQA] %s spawned total: %d.\n", spec.templateName, spawnedTotal);
 		}
+
+		if (massFight)
+		{
+			ThePartitionManager->update();
+			for (std::size_t j = 0; j < ordered.size(); ++j)
+			{
+				Coord3D destination = battleCenter;
+				destination.x += (static_cast<int>(j % 13) - 6) * 15.0f;
+				destination.y += (static_cast<int>((j / 13) % 13) - 6) * 15.0f;
+				destination.z = TheTerrainLogic->getGroundHeight(destination.x, destination.y);
+				ordered[j]->getAIUpdateInterface()->aiAttackMoveToPosition(&destination, NO_MAX_SHOTS_LIMIT, CMD_FROM_SCRIPT);
+			}
+			if (TheTacticalView)
+				TheTacticalView->lookAt(&battleCenter);
+			qaBattle.center = battleCenter;
+			for (const Object* object : ordered)
+				qaBattle.units.push_back(object->getID());
+			qaBattle.active = true;
+			std::fprintf(stderr, "[ImperiumQA] Mass battle: issued %zu attack-move orders.\n", ordered.size());
+		}
 	}
+}
+
+void reportImperiumQaDamage(const Object& victim, ObjectID sourceId)
+{
+	if (!qaBattle.active || !qaBattle.isNearCamera(*victim.getPosition()))
+		return;
+	const Object* source = TheGameLogic->findObjectByID(sourceId);
+	if (source && victim.getRelationship(source) == ENEMIES)
+		++qaBattle.hits;
 }
 
 //-----------------------------------------------------------------------------------------
@@ -4210,6 +4382,13 @@ void GameLogic::update()
 			std::fprintf(stderr, "[ImperiumQA] Applying spawn fixture on simulation tick %u.\n", now);
 			runImperiumQaSpawns();
 		}
+	}
+
+	if (qaBattle.active && m_gameMode == GAME_SKIRMISH && now % LOGICFRAMES_PER_SECOND == 0)
+	{
+		qaBattle.report(now);
+		if (now == 110 * LOGICFRAMES_PER_SECOND)
+			TheGameEngine->setQuitting(TRUE);
 	}
 
 	// force CRC calculation, so we can keep a cache of the last N CRCs.  We do this right where the recorder

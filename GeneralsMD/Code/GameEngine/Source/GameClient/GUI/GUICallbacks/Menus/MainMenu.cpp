@@ -35,6 +35,8 @@
 #endif
 
 #include "Common/GameEngine.h"
+#include "Common/CommandLine.h"
+#include <cstdlib>
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
 #include "Common/NameKeyGenerator.h"
@@ -1004,6 +1006,14 @@ void ResolutionDialogUpdate()
 void DownloadMenuUpdate( WindowLayout *layout, void *userData );
 void MainMenuUpdate( WindowLayout *layout, void *userData )
 {
+	// GeneralsX @feature Codex 08/12/2026 Start the offline combat fixture without desktop input.
+	static bool startQaBattle = CommandLine::isImperiumQaRequested() && std::getenv("IMPERIUM_QA_MASS_FIGHT");
+	if (startQaBattle)
+	{
+		startQaBattle = false;
+		TheShell->push("Menus/SkirmishGameOptionsMenu.wnd");
+		return;
+	}
 	if( TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
 	{
 		return;

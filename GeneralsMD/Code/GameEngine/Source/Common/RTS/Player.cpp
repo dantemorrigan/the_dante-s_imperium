@@ -43,6 +43,8 @@
 //-----------------------------------------------------------------------------
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "Common/CommandLine.h"
+#include <cstdlib>
 
 #define DEFINE_SCIENCE_AVAILABILITY_NAMES
 
@@ -972,6 +974,21 @@ void Player::initFromDict(const Dict* d)
 
 					// Done. Now add the team.
 					TheSidesList->addTeam(&teamDict);
+				}
+			}
+
+			// GeneralsX @bugfix Codex 08/12/2026 Give fixture bots a default team for their startup structures.
+			if (CommandLine::isImperiumQaRequested() && std::getenv("IMPERIUM_QA_MASS_FIGHT"))
+			{
+				AsciiString defaultName("team");
+				defaultName.concat(m_playerName);
+				if (!TheSidesList->findTeamInfo(defaultName))
+				{
+					Dict defaultTeam;
+					defaultTeam.setAsciiString(TheKey_teamName, defaultName);
+					defaultTeam.setAsciiString(TheKey_teamOwner, pname);
+					defaultTeam.setBool(TheKey_teamIsSingleton, TRUE);
+					TheSidesList->addTeam(&defaultTeam);
 				}
 			}
 		}

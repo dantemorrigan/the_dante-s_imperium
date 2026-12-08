@@ -103,6 +103,7 @@
 #include "GameLogic/Module/UpgradeModule.h"
 
 #include "GameLogic/Object.h"
+#include "GameLogic/ImperiumQaBattle.h"
 #include "GameLogic/PartitionManager.h"
 #include "GameLogic/PolygonTrigger.h"
 #include "GameLogic/ScriptEngine.h"
@@ -1916,6 +1917,8 @@ void Object::attemptDamage( DamageInfo *damageInfo )
 	BodyModuleInterface* body = getBodyModule();
 	if (body)
 		body->attemptDamage( damageInfo );
+	if (damageInfo->out.m_actualDamageClipped > 0.0f)
+		reportImperiumQaDamage(*this, damageInfo->in.m_sourceID);
 
 	// Process any shockwave forces that might affect this object due to the incurred damage
 	if (damageInfo->in.m_shockWaveAmount > 0.0f && damageInfo->in.m_shockWaveRadius > 0.0f)

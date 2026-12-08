@@ -32,6 +32,9 @@
 
 
 #include "Common/BattleHonors.h"
+#include "Common/CommandLine.h"
+#include <cstdio>
+#include <cstdlib>
 #include "Common/FileSystem.h"
 #include "Common/GameEngine.h"
 #include "Common/PlayerTemplate.h"
@@ -1317,7 +1320,9 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	TheSkirmishGameInfo->setSlot(1, gSlot);
 
 	ParseAsciiStringToGameInfo(TheSkirmishGameInfo, prefs.getSlotList());
-	TheSkirmishGameInfo->setSeed(GetTickCount());
+	// GeneralsX @feature Codex 08/12/2026 Reuse an identical skirmish roster and seed in both builds.
+	const bool qaBattle = CommandLine::isImperiumQaRequested() && std::getenv("IMPERIUM_QA_MASS_FIGHT");
+	TheSkirmishGameInfo->setSeed(qaBattle ? 6230264 : GetTickCount());
 
 	UnsignedInt isPreorder = 0;
 	GetUnsignedIntFromRegistry("", "Preorder", isPreorder);
@@ -1391,6 +1396,13 @@ void SkirmishGameOptionsMenuInit( WindowLayout *layout, void *userData )
 	if(win)
 		win->winHide(TRUE);
 	buttonPushed = FALSE;
+	if (qaBattle && md && md->m_isMultiplayer && TheSkirmishGameInfo->getNumPlayers() == MAX_SLOTS)
+	{
+		std::fprintf(stderr, "[ImperiumQA] Combat map=%s players=%d seed=%d setup_hz=%d.\n",
+			TheSkirmishGameInfo->getMap().str(), MAX_SLOTS, TheSkirmishGameInfo->getSeed(), sliderPos);
+		buttonPushed = TRUE;
+		startPressed();
+	}
 }
 
 //-------------------------------------------------------------------------------------------------

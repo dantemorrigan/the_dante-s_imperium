@@ -152,6 +152,25 @@ struct FrameTrace
 			present[119], present[227], present[237], static_cast<unsigned>(missed),
 			resizeAttempts, resizeFailures, presentFailures, elapsedMs,
 			countOver(1000.0 / 60.0), countOver(1000.0 / 45.0));
+		// GeneralsX @feature Codex 08/12/2026 Save full interval samples for a pooled combat percentile.
+		static const bool saveSamples = std::getenv("IMPERIUM_FRAME_TRACE_SAMPLES") != nullptr;
+		if (saveSamples)
+		{
+			using Seconds = std::chrono::duration<double>;
+			std::array<char, 4096> line;
+			std::size_t size = std::snprintf(line.data(), line.size(), "[ImperiumSamples] end_wall=%.6f",
+				Seconds(end.time_since_epoch()).count());
+			for (const double interval : intervals)
+			{
+				const auto remaining = line.size() - size;
+				const int written = std::snprintf(line.data() + size, remaining, " %.6f", interval);
+				if (written < 0 || static_cast<std::size_t>(written) >= remaining)
+					break;
+				size += written;
+			}
+			line[size++] = '\n';
+			std::fwrite(line.data(), 1, size, stderr);
+		}
 		used = 0;
 		resizeAttempts = resizeFailures = presentFailures = 0;
 	}
