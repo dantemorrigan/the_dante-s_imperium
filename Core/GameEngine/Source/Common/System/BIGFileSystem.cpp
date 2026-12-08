@@ -1123,8 +1123,13 @@ void BIGFileSystem::loadMods()
 		ArchiveFile* overlay = NEW ArchiveFile(archiveKey, AsciiString::TheEmptyString);
 		for (const auto& pair : pack.files)
 		{
-			const std::string virtualPath = pair.first == ImperiumLanguagePack::textPath
-				? ImperiumLanguagePack::textLookupPath : pair.first;
+			std::string virtualPath = pair.first;
+			if (pair.first == ImperiumLanguagePack::textPath)
+				virtualPath = ImperiumLanguagePack::textLookupPath;
+			else if (pair.first.size() > ImperiumLanguagePack::moviePrefix.size() &&
+				std::string_view(pair.first).substr(0, ImperiumLanguagePack::moviePrefix.size()) == ImperiumLanguagePack::moviePrefix)
+				virtualPath = std::string(ImperiumLanguagePack::movieLookupPrefix).append(
+					pair.first.c_str() + ImperiumLanguagePack::moviePrefix.size());
 			const auto split = virtualPath.rfind('/');
 			ArchivedFileInfo info;
 			info.m_archiveFilename = archiveKey;

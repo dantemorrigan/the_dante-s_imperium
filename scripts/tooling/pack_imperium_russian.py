@@ -24,6 +24,9 @@ TEXT_PATHS = (CSF, b"data\\russian\\generals.csf")
 VOICE_PATH = re.compile(
     rb"data\\audio\\(sounds|speech)\\(?:english|russian)\\([a-z0-9_ -]+\.wav)"
 )
+MOVIE_PATH = re.compile(
+    rb"data\\(?:english|russian)\\movies\\([a-z0-9_ -]+\.bik)"
+)
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,11 @@ def localized_path(raw: bytes) -> bytes | None:
         kind, filename = match.groups()
         if b".." not in filename:
             return b"data\\audio\\" + kind + b"\\english\\" + filename
+    movie = MOVIE_PATH.fullmatch(name)
+    if movie:
+        filename = movie.group(1)
+        if b".." not in filename:
+            return b"data\\english\\movies\\" + filename
     return None
 
 
@@ -137,6 +145,10 @@ def read_entries(stream: BinaryIO, label: Path) -> list[tuple[bytes, Entry]]:
                 if not 24 <= length <= MAX_CSF:
                     raise ValueError(f"{label}: CSF must be at least 24 bytes and at most 16 MiB")
                 check_csf(stream.read(length), label)
+            elif target.endswith(b".bik"):
+                bik = stream.read(min(4, length))
+                if length < 44 or bik[:3] not in (b"BIK", b"KB2"):
+                    raise ValueError(f"{label}: invalid BIK: {name!r}")
             else:
                 wave = stream.read(min(12, length))
                 if (len(wave) != 12 or wave[:4] != b"RIFF" or wave[8:] != b"WAVE"

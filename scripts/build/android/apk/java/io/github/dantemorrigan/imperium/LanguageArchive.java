@@ -26,6 +26,8 @@ final class LanguageArchive {
     private static final int MAX_CSF_FIELD = 10 * 1024 - 1;
     private static final Pattern ALLOWED_AUDIO = Pattern.compile(
             "data/audio/(sounds|speech)/(english|russian)/[a-z0-9_ -]+\\.wav");
+    private static final Pattern ALLOWED_MOVIE = Pattern.compile(
+            "data/(english|russian)/movies/[a-z0-9_ -]+\\.bik");
 
     private LanguageArchive() { }
 
@@ -96,7 +98,8 @@ final class LanguageArchive {
                         .replace('\\', '/').toLowerCase(Locale.ROOT);
                 final boolean text = name.equals("data/english/generals.csf") || name.equals("data/russian/generals.csf");
                 final boolean audio = ALLOWED_AUDIO.matcher(name).matches();
-                if (!(text || audio)) continue; // same restricted presentation overlay as the native loader
+                final boolean movie = ALLOWED_MOVIE.matcher(name).matches();
+                if (!(text || audio || movie)) continue; // same restricted presentation overlay as the native loader
                 if (offset < indexEnd || size == 0 || offset > length || size > length - offset)
                     throw new Problem(PACK_INVALID);
                 String alias = name.replace("/russian/", "/english/");

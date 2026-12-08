@@ -38,6 +38,9 @@
 #include "Common/GlobalData.h"
 #include "Common/Registry.h"
 #include "Common/FileSystem.h"
+#if RTS_ZEROHOUR
+#include "Common/ImperiumLanguagePack.h"
+#endif
 
 #include "VideoDevice/FFmpeg/FFmpegFile.h"
 
@@ -264,7 +267,19 @@ VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 	char defaultPath[_MAX_PATH];
 	snprintf(localizedPath, ARRAY_SIZE(localizedPath), VIDEO_LANG_PATH_FORMAT, language.str(), video->m_filename.str(), VIDEO_EXT);
 	snprintf(defaultPath, ARRAY_SIZE(defaultPath), "%s\\%s.%s", VIDEO_PATH, video->m_filename.str(), VIDEO_EXT);
-	File* file = TheFileSystem->openFile(localizedPath);
+	File* file = nullptr;
+#if RTS_ZEROHOUR
+	// GeneralsX @feature Gemini 09/12/2026 Prefer localized Bink movies from the mounted Imperium language pack before loose English files.
+	if (ImperiumLanguagePack::isMounted())
+	{
+		char overlayPath[_MAX_PATH];
+		snprintf(overlayPath, ARRAY_SIZE(overlayPath), "%s%s.%s",
+			ImperiumLanguagePack::movieLookupPrefix, video->m_filename.str(), VIDEO_EXT);
+		file = TheFileSystem->openFile(overlayPath);
+	}
+#endif
+	if (!file)
+		file = TheFileSystem->openFile(localizedPath);
 	if (!file)
 		file = TheFileSystem->openFile(defaultPath);
 

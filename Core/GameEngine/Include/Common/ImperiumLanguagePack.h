@@ -17,8 +17,10 @@ inline constexpr std::uint32_t maxDirectoryBytes = 8u * 1024u * 1024u;
 inline constexpr std::uint32_t maxEntries = 20000;
 inline constexpr std::uint32_t textBufferLength = 10u * 1024u;
 inline constexpr std::string_view textPath = "data/english/generals.csf";
+inline constexpr std::string_view moviePrefix = "data/english/movies/";
 inline constexpr char archiveKey[] = ":imperium-language-overlay:";
 inline constexpr char textLookupPath[] = "imperium-localization/russian.csf";
+inline constexpr char movieLookupPrefix[] = "imperium-localization/movies/";
 
 void setFilePath(const char* path);
 bool isMounted();
@@ -56,6 +58,17 @@ inline std::string approvedPath(std::string_view raw) {
         path.push_back(static_cast<char>(c));
     }
     if (path == textPath || path == "data/russian/generals.csf") return std::string(textPath);
+    // GeneralsX @feature Gemini 09/12/2026 Allow optional localized Bink movies in the read-only language overlay.
+    for (std::string_view prefix : {"data/english/movies/", "data/russian/movies/"}) {
+        if (path.size() > prefix.size() && std::string_view(path).substr(0, prefix.size()) == prefix) {
+            const std::string_view file = std::string_view(path).substr(prefix.size());
+            const auto dot = file.find('.');
+            if (file.find('/') == std::string_view::npos && dot != std::string_view::npos &&
+                dot > 0 && file.substr(dot) == ".bik")
+                return std::string(moviePrefix).append(file);
+            return {};
+        }
+    }
     constexpr std::string_view audio = "data/audio/";
     std::string_view tail(path);
     if (tail.substr(0, audio.size()) != audio) return {};
@@ -152,8 +165,18 @@ Pack readPack(std::uint32_t size, Read read) {
         return bad("invalid generals.csf");
     for (auto it = result.files.begin(); it != result.files.end();) {
         if (it == textIt) { ++it; continue; }
-        unsigned char wav[12];
         const Entry entry = it->second;
+        const bool isMovie = it->first.size() > moviePrefix.size() &&
+            std::string_view(it->first).substr(0, moviePrefix.size()) == moviePrefix;
+        if (isMovie) {
+            unsigned char bik[4];
+            const bool ok = entry.size >= 44 && read(entry.offset, bik, sizeof(bik)) &&
+                ((bik[0] == 'B' && bik[1] == 'I' && bik[2] == 'K') ||
+                 (bik[0] == 'K' && bik[1] == 'B' && bik[2] == '2'));
+            it = ok ? std::next(it) : result.files.erase(it);
+            continue;
+        }
+        unsigned char wav[12];
         if (entry.size < sizeof(wav) || !read(entry.offset, wav, sizeof(wav)) ||
             std::string_view(reinterpret_cast<char*>(wav), 4) != "RIFF" ||
             std::string_view(reinterpret_cast<char*>(wav + 8), 4) != "WAVE" ||
