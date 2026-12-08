@@ -58,6 +58,7 @@ class FFmpegVideoStream : public VideoStream
 		Bool 			m_good = true;			///< Is the stream valid
 		Bool 			m_gotFrame = false;		///< Is the frame ready to be displayed
 		AVFrame 		*m_frame = nullptr;		///< Current frame
+		AVFrame			*m_scaledFrame = nullptr; ///< Packed frame with FFmpeg-managed alignment and padding
 		SwsContext 		*m_swsContext = nullptr;///< SWSContext for scaling
 		FFmpegFile		*m_ffmpegFile;			///< The AVUI abstraction											///< Bink streaming handle;
 		Char			*m_memFile;				///< Pointer to memory resident file

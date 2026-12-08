@@ -277,6 +277,8 @@ struct PresentationArea {
 
 DX8Wrapper::DisplaySafeAreaFunc s_getSafeArea = nullptr;
 PresentationArea s_lastSafeArea{};
+int s_pillarboxTargetW = 0;
+int s_pillarboxTargetH = 0;
 
 PresentationArea GetPresentationArea(int bufferWidth, int bufferHeight)
 {
@@ -314,6 +316,8 @@ void DX8Wrapper::Pillarbox_Cleanup()
 	if (s_offscreenTex) { s_offscreenTex->Release(); s_offscreenTex = nullptr; }
 	s_pillarboxEnabled = false;
 	s_pillarboxActive = false;
+	s_pillarboxTargetW = s_pillarboxTargetH = 0;
+	s_lastSafeArea = {};
 }
 
 bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
@@ -350,17 +354,32 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 	}
 
 	const PresentationArea area = GetPresentationArea(bbW, bbH);
+	int targetW = gameW;
+	int targetH = gameH;
+#if defined(__ANDROID__)
+	// Keep the GPU attachments for the lifetime of the drawable. Changing the
+	// in-game mode only changes the viewport and the source region of the blit.
+	// DXVK on Android can fault in its allocator after replacing live targets.
+	if (s_offscreenTex && (gameW > s_pillarboxTargetW || gameH > s_pillarboxTargetH))
+		return false;
+	int nativeW = bbW, nativeH = bbH;
+	float nativeDensity = 1.0f;
+	GetNativeDisplaySize(nativeW, nativeH, nativeDensity);
+	targetW = (std::max)({gameW, bbW, nativeW});
+	targetH = (std::max)({gameH, bbH, nativeH});
+	const bool createTargets = !s_offscreenTex;
+#else
 	if (area == PresentationArea{0, 0, gameW, gameH} && bbW == gameW && bbH == gameH) {
 		Pillarbox_Cleanup();
 		s_lastSafeArea = area;
 		return true;
 	}
+	const bool createTargets = !s_offscreenTex || targetW != s_pillarboxTargetW || targetH != s_pillarboxTargetH;
+#endif
 
-	// Keep the current targets until replacements are ready, so a failed
-	// Android resolution change can continue to render the previous mode.
-	if (!s_pillarboxEnabled || ResolutionWidth != gameW || ResolutionHeight != gameH) {
+	if (createTargets) {
 		IDirect3DTexture8* texture = nullptr;
-		if (FAILED(D3DDevice->CreateTexture(gameW, gameH, 1, D3DUSAGE_RENDERTARGET,
+		if (FAILED(D3DDevice->CreateTexture(targetW, targetH, 1, D3DUSAGE_RENDERTARGET,
 			D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &texture)))
 			return false;
 		IDirect3DSurface8* surface = nullptr;
@@ -369,7 +388,7 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 			return false;
 		}
 		IDirect3DSurface8* depth = nullptr;
-		if (FAILED(D3DDevice->CreateDepthStencilSurface(gameW, gameH,
+		if (FAILED(D3DDevice->CreateDepthStencilSurface(targetW, targetH,
 			_PresentParameters.AutoDepthStencilFormat, D3DMULTISAMPLE_NONE, &depth))) {
 			surface->Release();
 			texture->Release();
@@ -379,6 +398,8 @@ bool DX8Wrapper::Pillarbox_Setup(int gameW, int gameH)
 		s_offscreenTex = texture;
 		s_offscreenSurf = surface;
 		s_depthSurf = depth;
+		s_pillarboxTargetW = targetW;
+		s_pillarboxTargetH = targetH;
 	}
 
 	// Preserve the render aspect ratio inside the usable screen.
@@ -473,10 +494,12 @@ void DX8Wrapper::Pillarbox_End()
 	// D3D8 half-pixel offset: XYZRHW vertices need -0.5 for exact texel-to-pixel alignment
 	float x0 = (float)s_dstX - 0.5f, y0 = (float)s_dstY - 0.5f;
 	float x1 = (float)(s_dstX + s_dstW) - 0.5f, y1 = (float)(s_dstY + s_dstH) - 0.5f;
+	const float u1 = static_cast<float>(ResolutionWidth) / s_pillarboxTargetW;
+	const float v1 = static_cast<float>(ResolutionHeight) / s_pillarboxTargetH;
 	struct BV { float x, y, z, rhw; float u, v; };
 	BV quad[4] = {
-		{x0, y0, 0, 1, 0, 0}, {x1, y0, 0, 1, 1, 0},
-		{x0, y1, 0, 1, 0, 1}, {x1, y1, 0, 1, 1, 1},
+		{x0, y0, 0, 1, 0, 0}, {x1, y0, 0, 1, u1, 0},
+		{x0, y1, 0, 1, 0, v1}, {x1, y1, 0, 1, u1, v1},
 	};
 	D3DDevice->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_TEX1);
 	D3DDevice->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(BV));
@@ -2008,7 +2031,7 @@ void DX8Wrapper::Get_Render_Target_Resolution(int & set_w,int & set_h,int & set_
 {
 	WWASSERT(IsInitted);
 
-	if (CurrentRenderTarget != nullptr) {
+	if (CurrentRenderTarget != nullptr && !(s_pillarboxActive && CurrentRenderTarget == s_offscreenSurf)) {
 		D3DSURFACE_DESC info;
 		CurrentRenderTarget->GetDesc (&info);
 

@@ -43,6 +43,7 @@
 
 extern "C" {
 	#include <libavcodec/avcodec.h>
+	#include <libavutil/imgutils.h>
 	#include <libswscale/swscale.h>
 }
 
@@ -56,6 +57,8 @@ extern "C" {
 #endif
 
 #include <chrono>
+#include <cstring>
+#include <limits>
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -394,6 +397,7 @@ FFmpegVideoStream::~FFmpegVideoStream()
 #endif
 	av_freep(&m_audioBuffer);
 	av_frame_free(&m_frame);
+	av_frame_free(&m_scaledFrame);
 	sws_freeContext(m_swsContext);
 	delete m_ffmpegFile;
 }
@@ -555,19 +559,11 @@ void FFmpegVideoStream::frameDecompress()
 // FFmpegVideoStream::frameRender
 //============================================================================
 
-void FFmpegVideoStream::frameRender( VideoBuffer *buffer )
+void FFmpegVideoStream::frameRender(VideoBuffer* buffer)
 {
-	if (buffer == nullptr) {
+	if (!buffer || !m_frame || !m_frame->data[0] || !buffer->width() || !buffer->height()
+		|| buffer->width() > buffer->textureWidth() || buffer->height() > buffer->textureHeight())
 		return;
-	}
-
-	if (m_frame == nullptr) {
-		return;
-	}
-
-	if (m_frame->data == nullptr) {
-		return;
-	}
 
 	AVPixelFormat dst_pix_fmt;
 
@@ -591,29 +587,51 @@ void FFmpegVideoStream::frameRender( VideoBuffer *buffer )
 			return;
 	}
 
-	m_swsContext = sws_getCachedContext(m_swsContext,
-		width(),
-		height(),
-		static_cast<AVPixelFormat>(m_frame->format),
-		buffer->width(),
-		buffer->height(),
-		dst_pix_fmt,
-		SWS_BICUBIC,
-		nullptr,
-		nullptr,
-		nullptr);
-
-	uint8_t *buffer_data = static_cast<uint8_t *>(buffer->lock());
-	if (buffer_data == nullptr) {
-		DEBUG_LOG(("Failed to lock videobuffer"));
+	const int targetWidth = static_cast<int>(buffer->width());
+	const int targetHeight = static_cast<int>(buffer->height());
+	const int rowBytes = av_image_get_linesize(dst_pix_fmt, targetWidth, 0);
+	if (rowBytes <= 0 || targetHeight <= 0)
 		return;
+
+	if (!m_scaledFrame)
+	{
+		m_scaledFrame = av_frame_alloc();
+		if (!m_scaledFrame)
+			return;
+	}
+	if (!m_scaledFrame->data[0] || m_scaledFrame->width != targetWidth
+		|| m_scaledFrame->height != targetHeight || m_scaledFrame->format != dst_pix_fmt)
+	{
+		av_frame_unref(m_scaledFrame);
+		m_scaledFrame->width = targetWidth;
+		m_scaledFrame->height = targetHeight;
+		m_scaledFrame->format = dst_pix_fmt;
+		if (av_frame_get_buffer(m_scaledFrame, 0) < 0)
+			return;
 	}
 
-	int dst_strides[] = { (int)buffer->pitch() };
-	uint8_t *dst_data[] = { buffer_data };
-	[[maybe_unused]] int result =
-		sws_scale(m_swsContext, m_frame->data, m_frame->linesize, 0, height(), dst_data, dst_strides);
-	DEBUG_ASSERTLOG(result >= 0, ("Failed to scale frame"));
+	// Let FFmpeg manage its plane arrays and SIMD padding. The graphics lock
+	// only guarantees the visible pixels at the pitch returned by the driver.
+	m_swsContext = sws_getCachedContext(m_swsContext,
+		m_frame->width, m_frame->height, static_cast<AVPixelFormat>(m_frame->format),
+		targetWidth, targetHeight, dst_pix_fmt, SWS_BICUBIC,
+		nullptr, nullptr, nullptr);
+	if (!m_swsContext || sws_scale(m_swsContext, m_frame->data, m_frame->linesize, 0, m_frame->height,
+		m_scaledFrame->data, m_scaledFrame->linesize) != targetHeight)
+		return;
+
+	uint8_t* pixels = static_cast<uint8_t*>(buffer->lock());
+	if (!pixels)
+		return;
+
+	const size_t pitch = buffer->pitch();
+	if (pitch >= static_cast<size_t>(rowBytes) && pitch <= std::numeric_limits<Int>::max())
+	{
+		for (int y = 0; y < targetHeight; ++y)
+		{
+			std::memcpy(pixels + y * pitch, m_scaledFrame->data[0] + y * m_scaledFrame->linesize[0], rowBytes);
+		}
+	}
 	buffer->unlock();
 }
 
