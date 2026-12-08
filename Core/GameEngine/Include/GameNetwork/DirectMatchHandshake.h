@@ -42,31 +42,34 @@ public:
 		: m_peer(peer), m_port(initialPort), m_token(token), m_host(host) {}
 
 	bool ready() const { return m_ready; }
+	std::uint32_t peer() const { return m_peer; }
 	std::uint16_t port() const { return m_port; }
 	DirectMatchWire probe() const { return directMatchFrame(DirectMatchFrame::Probe, m_token); }
 	DirectMatchWire ack() const { return directMatchFrame(DirectMatchFrame::Ack, m_token); }
 
 	DirectMatchPacket receive(std::uint32_t ip, std::uint16_t port, const std::uint8_t* data, std::size_t size)
 	{
-		if (!data || !m_peer || ip != m_peer || !port || !validDirectMatchToken(m_token))
+		if (!data || !m_peer || !ip || !port || !validDirectMatchToken(m_token))
 			return DirectMatchPacket::Drop;
 
 		const bool control = size >= directMatchMagic.size()
 			&& std::equal(directMatchMagic.begin(), directMatchMagic.end(), data);
 		if (!control)
-			return m_ready && port == m_port ? DirectMatchPacket::Game : DirectMatchPacket::Drop;
+			return m_ready && ip == m_peer && port == m_port ? DirectMatchPacket::Game : DirectMatchPacket::Drop;
 		if (size != DirectMatchWire{}.size()
 			|| !std::equal(m_token.begin(), m_token.end(), data + directMatchTokenOffset))
 			return DirectMatchPacket::Drop;
 
 		const auto frame = static_cast<DirectMatchFrame>(data[directMatchMagic.size()]);
-		if (m_host && frame == DirectMatchFrame::Probe && (!m_ready || port == m_port))
+		// GeneralsX @bugfix Gemini 09/12/2026 Allow pooled CGNAT IP migration on the host's initial authenticated Probe.
+		if (m_host && frame == DirectMatchFrame::Probe && (!m_ready || (ip == m_peer && port == m_port)))
 		{
+			m_peer = ip;
 			m_port = port;
 			m_ready = true;
 			return DirectMatchPacket::SendAck;
 		}
-		if (!m_host && frame == DirectMatchFrame::Ack && !m_ready && port == m_port)
+		if (!m_host && frame == DirectMatchFrame::Ack && !m_ready && ip == m_peer && port == m_port)
 		{
 			m_ready = true;
 			return DirectMatchPacket::Ready;

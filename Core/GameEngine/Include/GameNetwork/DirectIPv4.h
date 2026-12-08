@@ -13,6 +13,12 @@ constexpr bool shouldRetryDirectDiscovery(std::uint32_t now, std::uint32_t lastP
     return remaining != 0 && remaining < 0x80000000u && now - lastProbe >= 500;
 }
 
+// GeneralsX @bugfix Gemini 09/12/2026 Bounded retry helper for unacknowledged Direct Connect lobby Accept packets.
+constexpr bool shouldRetryDirectAccept(std::uint32_t now, std::uint32_t lastSent, std::uint8_t retriesLeft)
+{
+    return retriesLeft > 0 && now - lastSent >= 500;
+}
+
 constexpr bool matchesDirectHost(std::uint32_t expectedAddress, std::uint16_t expectedPort,
     std::uint32_t senderAddress, std::uint16_t senderPort)
 {

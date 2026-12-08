@@ -128,6 +128,9 @@ void LANAPI::OnAccept( UnsignedInt playerIP, Bool status )
 		{
 			if (m_currentGame->getIP(i) == playerIP)
 			{
+				// GeneralsX @bugfix Gemini 09/12/2026 Refresh host last-heard timestamp on guest Accept packets.
+				if (i > 0)
+					m_currentGame->setPlayerLastHeard(i, timeGetTime());
 				if(status)
 					m_currentGame->getLANSlot(i)->setAccept();
 				else
@@ -162,6 +165,9 @@ void LANAPI::OnHasMap( UnsignedInt playerIP, Bool status )
 		{
 			if (m_currentGame->getIP(i) == playerIP)
 			{
+				// GeneralsX @bugfix Gemini 09/12/2026 Refresh host last-heard timestamp on guest map status packets.
+				if (i > 0)
+					m_currentGame->setPlayerLastHeard(i, timeGetTime());
 				m_currentGame->getLANSlot(i)->setMapAvailability( status );
 				break;
 			}
@@ -208,6 +214,7 @@ void LANAPI::OnGameStartTimer( Int seconds )
 
 void LANAPI::OnGameStart()
 {
+	m_directAcceptRetries = 0;
 	//DEBUG_LOG(("Map is '%s', preview is '%s'", m_currentGame->getMap().str(), GetPreviewFromMap(m_currentGame->getMap()).str()));
 	//DEBUG_LOG(("Map is '%s', INI is '%s'", m_currentGame->getMap().str(), GetINIFromMap(m_currentGame->getMap()).str()));
 
@@ -323,7 +330,11 @@ void LANAPI::OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString op
 					auto* slot = m_currentGame->getLANSlot(i);
 					if (slot->isHuman() && slot->getIP() == m_directGuestWireIP
 						&& slot->getName() == m_name)
+					{
 						slot->setIP(m_localIP);
+						if (slot->isAccepted())
+							m_directAcceptRetries = 0;
+					}
 				}
 			}
 			lanUpdateSlotList();
@@ -361,11 +372,16 @@ void LANAPI::OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString op
 
 			if (key == "User")
 			{
+				// GeneralsX @bugfix Gemini 09/12/2026 Refresh host last-heard timestamp on User/Host metadata packets.
+				if (AmIHost() && m_localIP != playerIP)
+					m_currentGame->setPlayerLastHeard(playerSlot, timeGetTime());
 				slot->setLogin(munkee.str()+1);
 				return;
 			}
 			else if (key == "Host")
 			{
+				if (AmIHost() && m_localIP != playerIP)
+					m_currentGame->setPlayerLastHeard(playerSlot, timeGetTime());
 				slot->setHost(munkee.str()+1);
 				return;
 			}
@@ -580,6 +596,7 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
 
 void LANAPI::OnHostLeave()
 {
+	m_directAcceptRetries = 0;
 	DEBUG_ASSERTCRASH(!m_inLobby && m_currentGame, ("Game info is gone!"));
 	if (m_inLobby || !m_currentGame)
 		return;
@@ -596,6 +613,7 @@ void LANAPI::OnPlayerLeave( UnicodeString player )
 
 	if (m_name.compare(player) == 0)
 	{
+		m_directAcceptRetries = 0;
 		// We're leaving.  Save options and Pop the shell up a screen.
 		//DEBUG_CRASH(("Slot is %d", m_currentGame->getLocalSlotNum()));
 		if (m_currentGame && m_currentGame->isInGame() && m_currentGame->getLocalSlotNum() >= 0)

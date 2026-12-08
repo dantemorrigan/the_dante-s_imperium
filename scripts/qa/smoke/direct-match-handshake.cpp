@@ -109,17 +109,19 @@ int main()
 	const auto stale = directMatchFrame(DirectMatchFrame::Probe, otherMatch);
 
 	assert(host.receive(guestIp, guestGamePort, game, sizeof game) == DirectMatchPacket::Drop);
-	assert(host.receive(hostIp, guestGamePort, probe.data(), probe.size()) == DirectMatchPacket::Drop);
+	assert(host.receive(hostIp, guestGamePort, stale.data(), stale.size()) == DirectMatchPacket::Drop);
 	assert(host.receive(guestIp, guestGamePort, probe.data(), probe.size() - 1) == DirectMatchPacket::Drop);
 	assert(host.receive(guestIp, guestGamePort, stale.data(), stale.size()) == DirectMatchPacket::Drop);
 	assert(host.receive(guestIp, guestGamePort, ack.data(), ack.size()) == DirectMatchPacket::Drop);
 	assert(!host.ready() && !guest.ready());
 
 	assert(host.receive(guestIp, guestGamePort, probe.data(), probe.size()) == DirectMatchPacket::SendAck);
-	assert(host.ready() && host.port() == guestGamePort);
+	assert(host.ready() && host.peer() == guestIp && host.port() == guestGamePort);
 	assert(host.receive(guestIp, guestLobbyPort, probe.data(), probe.size()) == DirectMatchPacket::Drop);
+	assert(host.receive(hostIp, guestGamePort, probe.data(), probe.size()) == DirectMatchPacket::Drop);
 	assert(host.receive(guestIp, guestGamePort, probe.data(), probe.size()) == DirectMatchPacket::SendAck);
 	assert(guest.receive(hostIp, guestGamePort, ack.data(), ack.size()) == DirectMatchPacket::Drop);
+	assert(guest.receive(guestIp, hostPort, ack.data(), ack.size()) == DirectMatchPacket::Drop);
 	assert(guest.receive(hostIp, hostPort, ack.data(), ack.size()) == DirectMatchPacket::Ready);
 	assert(guest.ready() && guest.port() == hostPort);
 	assert(guest.receive(hostIp, hostPort, ack.data(), ack.size()) == DirectMatchPacket::Drop);
@@ -127,6 +129,16 @@ int main()
 	assert(host.receive(guestIp, guestGamePort, game, sizeof game) == DirectMatchPacket::Game);
 	assert(host.receive(guestIp, guestLobbyPort, game, sizeof game) == DirectMatchPacket::Drop);
 	assert(host.receive(hostIp, guestGamePort, game, sizeof game) == DirectMatchPacket::Drop);
+
+	// Pooled CGNAT: host accepts initial authenticated Probe from a different carrier IP, then locks onto it.
+	constexpr std::uint32_t pooledGuestIp = 0xc6336409;
+	DirectMatchHandshake pooledHost(guestIp, 0, match, true);
+	assert(pooledHost.receive(pooledGuestIp, guestGamePort, stale.data(), stale.size()) == DirectMatchPacket::Drop);
+	assert(pooledHost.receive(pooledGuestIp, guestGamePort, probe.data(), probe.size()) == DirectMatchPacket::SendAck);
+	assert(pooledHost.ready() && pooledHost.peer() == pooledGuestIp && pooledHost.port() == guestGamePort);
+	assert(pooledHost.receive(guestIp, guestGamePort, probe.data(), probe.size()) == DirectMatchPacket::Drop);
+	assert(pooledHost.receive(pooledGuestIp, guestGamePort, game, sizeof game) == DirectMatchPacket::Game);
+	assert(pooledHost.receive(guestIp, guestGamePort, game, sizeof game) == DirectMatchPacket::Drop);
 #if !defined(_WIN32)
 	localUdpExercise(match);
 #endif

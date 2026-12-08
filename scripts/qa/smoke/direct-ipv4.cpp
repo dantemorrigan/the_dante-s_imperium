@@ -8,12 +8,17 @@ int main()
     using rts::network::matchesDirectHost;
     using rts::network::matchesDirectRoom;
     using rts::network::parseDirectIPv4;
+    using rts::network::shouldRetryDirectAccept;
     using rts::network::shouldRetryDirectDiscovery;
     static_assert(!shouldRetryDirectDiscovery(1499, 1000, 2000));
     static_assert(shouldRetryDirectDiscovery(1500, 1000, 2000));
     static_assert(!shouldRetryDirectDiscovery(2000, 1500, 2000));
     static_assert(!shouldRetryDirectDiscovery(2001, 1500, 2000));
     static_assert(shouldRetryDirectDiscovery(100, 0xfffffe70u, 400));
+    static_assert(!shouldRetryDirectAccept(1499, 1000, 2));
+    static_assert(shouldRetryDirectAccept(1500, 1000, 2));
+    static_assert(!shouldRetryDirectAccept(1500, 1000, 0));
+    static_assert(shouldRetryDirectAccept(100, 0xfffffe70u, 1));
     constexpr std::uint32_t publicHost = 0xcb007135; // 203.0.113.53
     constexpr std::uint32_t advertisedHost = 0xc0a80303; // 192.168.3.3
     static_assert(matchesDirectHost(publicHost, 8086, publicHost, 8086));

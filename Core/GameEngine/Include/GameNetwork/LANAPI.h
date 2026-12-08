@@ -420,7 +420,10 @@ protected:
 
 	// The room's advertised private IP is its identity, not where the guest sends UDP.
 	UnsignedInt m_lastDirectLobbyProbe = 0;
+	UnsignedInt m_lastDirectAcceptSend = 0;
+	std::uint8_t m_directAcceptRetries = 0;
 	void sendDirectLobbyProbe(UnsignedInt now);
+	void sendDirectJoinRequest(UnsignedInt now);
 	UnsignedInt m_directAdvertisedHostIP = 0;
 	UnsignedInt m_directGuestWireIP = 0;
 	UnicodeString m_directPendingRoom;

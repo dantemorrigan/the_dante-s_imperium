@@ -186,6 +186,8 @@ void LANAPI::reset()
 	m_lobbyPlayers = nullptr;
 	m_directLobbyPeers = {};
 	m_directConnectRemoteIP = 0;
+	m_lastDirectAcceptSend = 0;
+	m_directAcceptRetries = 0;
 	m_pendingAction = ACT_NONE;
 	m_expiration = 0;
 	m_inLobby = true;
@@ -510,11 +512,14 @@ void LANAPI::update()
 			if (m_directLobbyOnly && m_directConnectRemoteIP == 0)
 			{
 				const auto knownPort = directLobbyPeerPort(senderIP);
-				const bool handshake = msg->messageType == LANMessage::MSG_REQUEST_GAME_INFO
-					|| msg->messageType == LANMessage::MSG_REQUEST_JOIN
+				const bool joinRequest = msg->messageType == LANMessage::MSG_REQUEST_JOIN
 					|| msg->messageType == LANMessage::MSG_REQUEST_JOIN_60HZ;
+				const bool handshake = joinRequest
+					|| msg->messageType == LANMessage::MSG_REQUEST_GAME_INFO;
+				// GeneralsX @bugfix Gemini 09/12/2026 Permit join retries from a rotated CGNAT port to reach handleRequestJoin validation.
 				if (!m_currentGame || !AmIHost()
-					|| !rts::network::acceptsDirectGuestPort(knownPort, packet.port, handshake))
+					|| (!rts::network::acceptsDirectGuestPort(knownPort, packet.port, handshake)
+						&& !(knownPort != 0 && packet.port != 0 && joinRequest)))
 				{
 					m_transport->m_inBuffer[i].length = 0;
 					continue;
@@ -741,10 +746,26 @@ void LANAPI::update()
 		OnGameList(m_games);
 	}
 
-	// Retry discovery after a dropped datagram without extending the join deadline.
+	// Retry discovery and join requests after a dropped datagram without extending the deadline.
 	if (m_directLobbyOnly && m_pendingAction == ACT_JOINDIRECTCONNECT
 		&& rts::network::shouldRetryDirectDiscovery(now, m_lastDirectLobbyProbe, m_expiration))
 		sendDirectLobbyProbe(now);
+	// GeneralsX @bugfix Gemini 09/12/2026 Retry Direct Connect join requests and unacknowledged Accept packets.
+	if (m_directLobbyOnly && m_pendingAction == ACT_JOIN && m_directConnectRemoteIP != 0
+		&& rts::network::shouldRetryDirectDiscovery(now, m_lastDirectLobbyProbe, m_expiration))
+		sendDirectJoinRequest(now);
+	if (m_directLobbyOnly && !m_inLobby && m_currentGame && !m_currentGame->isGameInProgress()
+		&& !AmIHost() && rts::network::shouldRetryDirectAccept(now, m_lastDirectAcceptSend, m_directAcceptRetries))
+	{
+		LANMessage acceptMsg;
+		fillInLANMessage(&acceptMsg);
+		acceptMsg.messageType = LANMessage::MSG_SET_ACCEPT;
+		acceptMsg.Accept.isAccepted = true;
+		CopyWcharToWindowsWideChar(acceptMsg.Accept.gameName, m_currentGame->getName().str(), ARRAY_SIZE(acceptMsg.Accept.gameName) - 1);
+		sendMessage(&acceptMsg);
+		m_lastDirectAcceptSend = now;
+		--m_directAcceptRetries;
+	}
 
 	// Time out old actions
 	if (m_pendingAction != ACT_NONE && now > m_expiration)
@@ -872,8 +893,29 @@ void LANAPI::RequestGameJoin( LANGameInfo *game, UnsignedInt ip /* = 0 */ )
 
 	sendMessage(&msg, ip);
 
+	const auto now = timeGetTime();
 	m_pendingAction = ACT_JOIN;
-	m_expiration = timeGetTime() + m_actionTimeout;
+	m_expiration = now + m_actionTimeout;
+	if (m_directLobbyOnly && ip != 0)
+		m_lastDirectLobbyProbe = now;
+}
+
+// GeneralsX @bugfix Gemini 09/12/2026 Resend Direct Connect join request while waiting for join confirmation.
+void LANAPI::sendDirectJoinRequest(UnsignedInt now)
+{
+	if (!m_directLobbyOnly || m_directConnectRemoteIP == 0 || m_directAdvertisedHostIP == 0)
+		return;
+	LANMessage msg;
+	msg.messageType = LANMessage::localJoinRequest;
+	fillInLANMessage(&msg);
+	msg.GameToJoin.gameIP = m_directAdvertisedHostIP;
+	msg.GameToJoin.exeCRC = TheGlobalData->m_exeCRC;
+	msg.GameToJoin.iniCRC = TheGlobalData->m_iniCRC;
+	AsciiString s;
+	GetStringFromRegistry("\\ergc", "", s);
+	strlcpy(msg.GameToJoin.serial, s.str(), ARRAY_SIZE(msg.GameToJoin.serial));
+	sendMessage(&msg, m_directConnectRemoteIP);
+	m_lastDirectLobbyProbe = now;
 }
 
 void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
@@ -933,6 +975,7 @@ void LANAPI::sendDirectLobbyProbe(UnsignedInt now)
 void LANAPI::RequestGameLeave()
 {
 	rts::network::stopDirectInviteHost();
+	m_directAcceptRetries = 0;
 	LANMessage msg;
 	msg.messageType = LANMessage::MSG_REQUEST_GAME_LEAVE;
 	fillInLANMessage( &msg );
@@ -997,6 +1040,11 @@ void LANAPI::RequestAccept()
 	// GeneralsX @bugfix BenderAI 13/02/2026 Use CopyWcharToWindowsWideChar (fighter19 pattern)
 	CopyWcharToWindowsWideChar(msg.Accept.gameName, m_currentGame->getName().str(), ARRAY_SIZE(msg.Accept.gameName) - 1);
 	sendMessage(&msg);
+	if (m_directLobbyOnly && !AmIHost())
+	{
+		m_lastDirectAcceptSend = timeGetTime();
+		m_directAcceptRetries = 2;
+	}
 }
 
 void LANAPI::RequestHasMap()

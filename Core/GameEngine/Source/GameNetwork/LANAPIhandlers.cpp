@@ -486,6 +486,21 @@ void LANAPI::handleRequestJoin(LANMessage *msg, UnsignedInt senderIP, UnsignedSh
 			for (player = 0; canJoin && player<MAX_SLOTS; ++player)
 			{
 				LANGameSlot *slot = m_currentGame->getLANSlot(player);
+				// GeneralsX @bugfix Gemini 09/12/2026 Treat a Direct Connect join retry from the same IP and name as idempotent and refresh CGNAT port.
+				if (m_directLobbyOnly && player > 0 && slot->isHuman()
+					&& slot->getIP() == senderIP
+					&& slot->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0)
+				{
+					slot->setLastHeard(timeGetTime());
+					rememberDirectLobbyPeer(senderIP, senderPort);
+					reply.messageType = LANMessage::MSG_JOIN_ACCEPT;
+					CopyWcharToWindowsWideChar(reply.GameJoined.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameJoined.gameName) - 1);
+					reply.GameJoined.slotPosition = player;
+					reply.GameJoined.gameIP = replyGameIP;
+					reply.GameJoined.playerIP = senderIP;
+					canJoin = false;
+					break;
+				}
 				// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
 				if (slot->isHuman() && ((m_directLobbyOnly && slot->getIP() == senderIP)
 					|| slot->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0))
@@ -855,6 +870,9 @@ void LANAPI::handleChat( LANMessage *msg, UnsignedInt senderIP )
 		{
 			if (m_currentGame && m_currentGame->getIP(player) == senderIP)
 			{
+				// GeneralsX @bugfix Gemini 09/12/2026 Refresh host last-heard timestamp on lobby chat packets.
+				if (AmIHost() && player > 0)
+					m_currentGame->setPlayerLastHeard(player, timeGetTime());
 				// GeneralsX @bugfix BenderAI 13/02/2026 Wrap WideCharWindows with GetWindowsWideCharAsWchar (fighter19 pattern)
 				OnChat(UnicodeString(GetWindowsWideCharAsWchar(msg->name)), m_currentGame->getIP(player), UnicodeString(GetWindowsWideCharAsWchar(msg->Chat.message)), msg->Chat.chatType);
 				break;

@@ -491,7 +491,11 @@ void ConnectionManager::doRelay() {
 				{
 					const auto reply = m_directMatch.ack();
 					if (auto* connection = m_connections[m_directMatchPeer])
+					{
+						// GeneralsX @bugfix Gemini 09/12/2026 Sync both peer IP and port after authenticated Direct Connect match probe.
+						connection->getUser()->SetIPAddr(m_directMatch.peer());
 						connection->getUser()->SetPort(m_directMatch.port());
+					}
 					m_transport->queueSend(entry.addr, entry.port, reply.data(), static_cast<Int>(reply.size()));
 				}
 				if (result != DirectMatchPacket::Game)
