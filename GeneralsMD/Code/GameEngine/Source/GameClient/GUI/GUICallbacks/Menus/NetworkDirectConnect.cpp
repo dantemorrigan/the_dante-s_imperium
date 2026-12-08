@@ -224,6 +224,10 @@ void NetworkDirectConnectInit( WindowLayout *layout, void *userData )
 	comboboxRemoteIP = TheWindowManager->winGetWindowFromId( nullptr,	comboboxRemoteIPID);
 	staticLocalIP = TheWindowManager->winGetWindowFromId( nullptr, staticLocalIPID);
 
+	// GeneralsX @bugfix Codex 08/12/2026 Keep the remote address editable with custom HUD layouts.
+	comboboxRemoteIP->winHide(FALSE);
+	GadgetComboBoxSetIsEditable(comboboxRemoteIP, TRUE);
+
 //	// animate controls
 //	TheShell->registerWithAnimateManager(buttonBack, WIN_ANIMATION_SLIDE_LEFT, TRUE, 800);
 //	TheShell->registerWithAnimateManager(buttonHost, WIN_ANIMATION_SLIDE_LEFT, TRUE, 600);

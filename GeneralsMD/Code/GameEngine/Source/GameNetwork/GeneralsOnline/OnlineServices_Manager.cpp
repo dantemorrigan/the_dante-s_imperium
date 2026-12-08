@@ -1432,12 +1432,20 @@ bool NGMP_OnlineServicesManager::sendChatMessage(const std::string& room, const 
 }
 
 bool NGMP_OnlineServicesManager::ensureWebSocketConnected() {
-    if (!m_isLoggedIn || m_wsUri.empty() || m_authToken.empty()) {
-        return false;
-    }
     if (m_chatSession && m_chatSession->isConnected()) {
-        return true;
+        return isLoggedIn();
     }
+    std::string wsUri;
+    std::string authToken;
+    {
+        std::lock_guard<std::mutex> lock(m_authMutex);
+        if (!m_isLoggedIn || m_wsUri.empty() || m_authToken.empty()) {
+            return false;
+        }
+        wsUri = m_wsUri;
+        authToken = m_authToken;
+    }
+    m_networkRoomSubscription.reset();
     if (!m_chatSession) {
         m_chatSession.reset(new NGMP::NGMPWebSocket());
         m_chatSession->setMessageCallback([this](const std::string& rawJson) {
@@ -1447,9 +1455,9 @@ bool NGMP_OnlineServicesManager::ensureWebSocketConnected() {
             postEvent(ev);
         });
     }
-    fprintf(stderr, "[NGMP] Connecting WebSocket session to %s...\n", m_wsUri.c_str());
+    fprintf(stderr, "[NGMP] Connecting WebSocket session to %s...\n", NGMP::SanitizeURL(wsUri).c_str());
     fflush(stderr);
-    return m_chatSession->connect(m_wsUri, m_authToken);
+    return m_chatSession->connect(wsUri, authToken);
 }
 
 bool NGMP_OnlineServicesManager::sendRawWebSocketPayload(const std::string& rawPayload) {
@@ -1473,26 +1481,28 @@ bool NGMP_OnlineServicesManager::sendRawWebSocketPayload(const std::string& rawP
 }
 
 void NGMP_OnlineServicesManager::changeNetworkRoom(int16_t roomID) {
-    if (!m_isLoggedIn) {
-        fprintf(stderr, "[NGMP] changeNetworkRoom(%d) ignored: not logged in\n", roomID);
-        fflush(stderr);
+    m_networkRoomSubscription.reset();
+    maintainNetworkRoom(roomID, true);
+}
+
+void NGMP_OnlineServicesManager::maintainNetworkRoom(int16_t roomID, bool allowReconnect) {
+    if (!isLoggedIn()) {
         return;
     }
+
     if (!m_chatSession || !m_chatSession->isConnected()) {
-        ensureWebSocketConnected();
+        if (!allowReconnect || !ensureWebSocketConnected()) {
+            return;
+        }
     }
-    if (m_chatSession && m_chatSession->isConnected()) {
-        fprintf(stderr, "[NGMP] changeNetworkRoom(%d): sending msg_id=3 (room=%d)\n", roomID, roomID);
-        fflush(stderr);
+
+    m_networkRoomSubscription.requestIfNeeded(roomID, [this](int16_t room) {
         nlohmann::json payload = {
             {"msg_id", 3}, // NETWORK_ROOM_CHANGE_ROOM
-            {"room", roomID}
+            {"room", room}
         };
-        m_chatSession->sendPayload(payload.dump(-1, ' ', false, json::error_handler_t::replace));
-    } else {
-        fprintf(stderr, "[NGMP] changeNetworkRoom(%d): WS chat session not active or not connected\n", roomID);
-        fflush(stderr);
-    }
+        return m_chatSession->sendPayload(payload.dump(-1, ' ', false, json::error_handler_t::replace));
+    });
 }
 
 // GeneralsX @feature fbraz3 04/10/2026 Commit and cache recorded replay file for S3/R2 upload

@@ -1,11 +1,13 @@
 #!/bin/bash
-# Inputs: CI engine artifact ZIP, output directory, Go compiler directory.
+# Inputs: CI engine artifact ZIP, output directory, Go compiler directory,
+# expected engine source commit (optional for the original playtest).
 # Run on the release assembly machine. The Windows runtime stays data-only
 # until the player selects an installed copy of the original games.
 set -euo pipefail
 artifact="$1"
 out="$2"
 goroot="$3"
+expected_source="${4:-a3013b7}"
 repo="$(cd "$(dirname "$0")/../../.." && pwd)"
 stage="$(mktemp -d "$out/windows-staging.XXXXXX")"
 python3 - "$artifact" "$stage" <<'PY'
@@ -21,7 +23,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert z.testzip() is None
     z.extractall(dst)
 PY
-test "$(tr -d '\r\n' < "$stage/SOURCE_SHA.txt")" = "$(git -C "$repo" rev-parse a3013b7)"
+test "$(tr -d '\r\n' < "$stage/SOURCE_SHA.txt")" = "$(git -C "$repo" rev-parse --verify "${expected_source}^{commit}")"
 export GOTOOLCHAIN=local CGO_ENABLED=0
 GOOS=windows GOARCH=amd64 "$goroot/bin/go" build -p 2 -trimpath -o "$stage/Play Imperium.exe" "$repo/scripts/build/release/imperium-launch.go"
 mkdir "$stage/fonts"

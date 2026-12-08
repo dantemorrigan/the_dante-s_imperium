@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 )
@@ -29,6 +30,7 @@ const packName = "QuickMatch_Maps_ZH.zip"
 const packSHA = "78f2463d6c0ce9a3c4d2d0bcab4f328631c409accc007a240280e274e3448258"
 const publicKey = "9OlYi9O5ut_6oc7IXroPl_9pJPOMfCVpSHQxP5wO_2w"
 const packSize int64 = 5190887
+const packMapCount = 22
 
 func megaHost(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
@@ -111,9 +113,38 @@ func download() ([]byte, error) {
 	}
 	return data, nil
 }
+func mapNameAllowed(name string) bool {
+	return name != "" && !strings.HasPrefix(name, ".") && !strings.ContainsAny(name, "/\\:")
+}
+
+func isMapInstalled(maps, name string) bool {
+	info, err := os.Stat(filepath.Join(maps, name, name+".map"))
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
+func packInstalled(maps, marker string) bool {
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		return false
+	}
+	var names []string
+	if json.Unmarshal(data, &names) != nil || len(names) != packMapCount {
+		return false
+	}
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		key := strings.ToLower(name)
+		if seen[key] || !mapNameAllowed(name) || !isMapInstalled(maps, name) {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
+}
+
 func install(maps, local string) error {
 	marker := filepath.Join(maps, ".imperium-quickmatch-"+packSHA)
-	if _, e := os.Stat(marker); e == nil {
+	if packInstalled(maps, marker) {
 		return nil
 	}
 	var data []byte
@@ -148,9 +179,14 @@ func install(maps, local string) error {
 		seen[k] = true
 		groups[pieces[0]] = append(groups[pieces[0]], f)
 	}
-	if len(groups) != 22 {
+	if len(groups) != packMapCount {
 		return errors.New("unexpected map count")
 	}
+	names := make([]string, 0, len(groups))
+	for name := range groups {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	if e = os.MkdirAll(maps, 0755); e != nil {
 		return e
 	}
@@ -159,12 +195,13 @@ func install(maps, local string) error {
 		return e
 	}
 	defer os.RemoveAll(tmp)
-	for name, files := range groups {
+	for _, name := range names {
+		files := groups[name]
 		want := name + "/" + name + ".map"
 		found := false
 		dst := filepath.Join(maps, name)
 		if _, e := os.Lstat(dst); e == nil {
-			if info, e := os.Stat(filepath.Join(dst, name+".map")); e != nil || !info.Mode().IsRegular() {
+			if !isMapInstalled(maps, name) {
 				return fmt.Errorf("existing folder %q has no map; left unchanged", name)
 			}
 			continue
@@ -202,7 +239,19 @@ func install(maps, local string) error {
 			return e
 		}
 	}
-	return os.WriteFile(marker, []byte("QuickMatch map pack installed\n"), 0644)
+	manifest, e := json.Marshal(names)
+	if e != nil {
+		return e
+	}
+	stagedMarker := filepath.Join(tmp, filepath.Base(marker))
+	if e = os.WriteFile(stagedMarker, manifest, 0644); e != nil {
+		return e
+	}
+	if e = os.Rename(stagedMarker, marker); e != nil {
+		return e
+	}
+	fmt.Fprintf(os.Stderr, "QuickMatch map pack is ready in %s\n", maps)
+	return nil
 }
 
 func ps(code string) string {
@@ -256,6 +305,51 @@ func find(base string, zero bool) string {
 	}
 	return ""
 }
+
+// Match the Windows engine's Documents folder and UserDataLeafName lookup,
+// including the 32-bit registry view used by original installations.
+const windowsProfileQuery = `
+$leaf = $null
+foreach ($hive in 'CurrentUser', 'LocalMachine') {
+  foreach ($view in 'Registry64', 'Registry32') {
+    $root = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
+    $key = $root.OpenSubKey('SOFTWARE\Electronic Arts\EA Games\Command and Conquer Generals Zero Hour')
+    try {
+      if ($null -ne $key) {
+        $value = $key.GetValue('UserDataLeafName', $null, 'DoNotExpandEnvironmentNames')
+        if ($value -is [string]) {
+          $leaf = $value
+          break
+        }
+      }
+    } finally {
+      if ($null -ne $key) { $key.Dispose() }
+      $root.Dispose()
+    }
+  }
+  if ($null -ne $leaf) { break }
+}
+@{documents = [Environment]::GetFolderPath('MyDocuments'); leaf = $leaf} | ConvertTo-Json -Compress
+`
+
+func windowsMapsDir(profile string) (string, error) {
+	settings := struct {
+		Documents string  `json:"documents"`
+		Leaf      *string `json:"leaf"`
+	}{}
+	if err := json.Unmarshal([]byte(profile), &settings); err != nil || !filepath.IsAbs(settings.Documents) {
+		return "", errors.New("could not resolve the Windows Documents folder")
+	}
+	leaf := "Command and Conquer Generals Zero Hour Data"
+	if settings.Leaf != nil {
+		leaf = *settings.Leaf
+	}
+	if leaf == "." || leaf == ".." || strings.ContainsAny(leaf, "/\\:") {
+		return "", errors.New("invalid Zero Hour UserDataLeafName")
+	}
+	return filepath.Join(settings.Documents, leaf, "Maps"), nil
+}
+
 func run() error {
 	home, e := os.UserHomeDir()
 	if e != nil {
@@ -276,12 +370,12 @@ func run() error {
 		return e
 	}
 	base := filepath.Dir(exe)
-	docs := ps("[Environment]::GetFolderPath('MyDocuments')")
-	if docs == "" {
-		docs = filepath.Join(home, "Documents")
+	maps, mapError := windowsMapsDir(ps(windowsProfileQuery))
+	if mapError == nil {
+		mapError = install(maps, local)
 	}
-	if e = install(filepath.Join(docs, "Command and Conquer Generals Zero Hour Data", "Maps"), local); e != nil {
-		fmt.Fprintln(os.Stderr, "QuickMatch maps not installed:", e)
+	if mapError != nil {
+		fmt.Fprintln(os.Stderr, "QuickMatch maps not installed:", mapError)
 		fmt.Fprintln(os.Stderr, "See https://generalsx.org/maps. Offline and LAN can run without them.")
 	}
 	gen, zh := find(base, false), find(base, true)

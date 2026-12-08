@@ -1364,8 +1364,10 @@ void refreshGameList( Bool forceRefresh )
 	if (forceRefresh || ((gameListRefreshTime == 0) || ((gameListRefreshTime + refreshInterval) <= timeGetTime())))
 	{
 #if defined(SAGE_USE_NGMP)
-		// GeneralsX @feature GeneralsOnline Periodic async fetch of lobbies from server
-		NGMP_OnlineServicesManager::getInstance().requestLobbyListAsync();
+		// Retry room requests during periodic refreshes. Only explicit refreshes can wait for a reconnect.
+		auto& online = NGMP_OnlineServicesManager::getInstance();
+		online.maintainNetworkRoom(0, forceRefresh);
+		online.requestLobbyListAsync();
 		gameListRefreshTime = timeGetTime();
 #else
 		if (TheGameSpyInfo->hasStagingRoomListChanged())
@@ -2177,14 +2179,19 @@ WindowMsgHandledType WOLLobbyMenuSystem( GameWindow *window, UnsignedInt msg,
 					GadgetListBoxGetSelected(GetGameListBox(), &selected);
 					if (selected >= 0)
 					{
-				Int selectedID = (Int)(intptr_t)GadgetListBoxGetItemData(GetGameListBox(), selected);
-				if (selectedID >= 0)
+#if defined(SAGE_USE_NGMP)
+						// GeneralsX @bugfix Codex 08/12/2026 Preserve the server's lobby ID on 64-bit clients.
+						const int64_t selectedID = reinterpret_cast<intptr_t>(GadgetListBoxGetItemData(GetGameListBox(), selected));
+#else
+						const Int selectedID = (Int)(intptr_t)GadgetListBoxGetItemData(GetGameListBox(), selected);
+#endif
+						if (selectedID >= 0)
 						{
 #if defined(SAGE_USE_NGMP)
 							const auto& lobbies = NGMP_OnlineServicesManager::getInstance().getLobbies();
 							const NGMPLobby* targetLobby = nullptr;
 							for (const auto& l : lobbies) {
-								if (l.id == static_cast<int64_t>(selectedID)) {
+								if (l.id == selectedID) {
 									targetLobby = &l;
 									break;
 								}

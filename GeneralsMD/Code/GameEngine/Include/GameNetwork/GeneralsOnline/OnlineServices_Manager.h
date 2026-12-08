@@ -6,6 +6,7 @@
 
 #include "GameNetwork/GeneralsOnline/NGMPWebSocket.h"
 #include "GameNetwork/GeneralsOnline/MatchmakingRequestQueue.h"
+#include "GameNetwork/GeneralsOnline/NetworkRoomSubscription.h"
 #include "Common/GameDefines.h"
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 
@@ -233,6 +234,7 @@ public:
     bool sendChatMessage(const std::string& room, const std::string& message);
     bool sendRawWebSocketPayload(const std::string& rawPayload);
     void changeNetworkRoom(int16_t roomID);
+    void maintainNetworkRoom(int16_t roomID, bool allowReconnect);
 
     bool isLoggedIn() const {
         std::lock_guard<std::mutex> lock(m_authMutex);
@@ -336,6 +338,7 @@ private:
 
     // Chat WebSocket session
     std::unique_ptr<NGMP::NGMPWebSocket> m_chatSession;
+    NGMP::NetworkRoomSubscription m_networkRoomSubscription;
 
     // GeneralsX @feature fbraz3 04/10/2026 Periodic match progress timer
     std::chrono::steady_clock::time_point m_lastMatchProgressTime{};

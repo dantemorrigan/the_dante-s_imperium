@@ -383,6 +383,13 @@ else
     exit 1
 fi
 
+# Include the verified QuickMatch installer when assembling an Imperium release.
+if [[ "${GX_BUNDLE_IMPERIUM_MAPS:-0}" == "1" ]]; then
+    echo "  + Imperium QuickMatch installer"
+    GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "${GX_GO:-go}" build -trimpath \
+        -o "${BIN_DIR}/imperium-maps" "${PROJECT_ROOT}/scripts/build/release/imperium-launch.go"
+fi
+
 # App launcher wrapper
 echo "  + App launcher"
 cat > "${MACOS_DIR}/run.sh" << 'WRAPPER'
@@ -473,6 +480,12 @@ fi
 # GeneralsX @bugfix felipebraz 26/09/2026 Export GX_BUNDLE_FONTS so engine resolves staged fonts when CWD changes to asset root.
 if [[ -d "${RESOURCES_DIR}/fonts" ]]; then
     export GX_BUNDLE_FONTS="${RESOURCES_DIR}/fonts"
+fi
+
+if [[ -x "${BIN_DIR}/imperium-maps" ]]; then
+    if ! env -u DYLD_INSERT_LIBRARIES "${BIN_DIR}/imperium-maps" >>"${cache_root}/logs/quickmatch-install.log" 2>&1; then
+        /usr/bin/osascript -e 'display notification "QuickMatch maps will retry at the next launch." with title "Imperium Zero Hour"' || true
+    fi
 fi
 
 # The engine mounts generalsx.big separately from the retail data.
