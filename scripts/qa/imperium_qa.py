@@ -170,6 +170,10 @@ def qa_options(args):
 def run_game(args):
     late_game = getattr(args, "qa_late_game", False)
     qa_fullscreen = getattr(args, "qa_fullscreen", None)
+    soak_minutes = getattr(args, "qa_soak_minutes", None)
+    aging_rate = getattr(args, "qa_aging_rate", 1)
+    if (soak_minutes is not None and (not late_game or not 2 <= soak_minutes <= 120)) or (aging_rate != 1 and not soak_minutes):
+        raise ValueError("soak QA needs --qa-late-game and 2 to 120 simulated minutes")
     if qa_fullscreen and (not late_game or min(qa_fullscreen) <= 0):
         raise ValueError("--qa-fullscreen WIDTH HEIGHT needs the late-game fixture and positive dimensions")
     if late_game and (scenario_requests(args) or args.qa_at is not None or args.qa_speed not in (None, 1)):
@@ -206,6 +210,8 @@ def run_game(args):
     if late_game:
         settings.update(IMPERIUM_QA_MASS_FIGHT="1", IMPERIUM_QA_LATE_GAME="1",
                         IMPERIUM_FRAME_TRACE="1", IMPERIUM_FRAME_TRACE_SAMPLES="1")
+        if soak_minutes:
+            settings.update(IMPERIUM_QA_SOAK_MINUTES=str(soak_minutes), IMPERIUM_QA_AGING_RATE=str(aging_rate))
         preferences = home / "Library/Application Support/GeneralsX/GeneralsZH"
         preferences.mkdir(parents=True, exist_ok=True)
         width, height = qa_fullscreen or (800, 600)
@@ -302,6 +308,10 @@ def main():
                                help="eight Brutal AI armies with complete bases and 128 troops each")
                 p.add_argument("--qa-fullscreen", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
                                help="run late-game QA in native fullscreen at this render resolution")
+                p.add_argument("--qa-soak-minutes", type=int, metavar="MINUTES",
+                               help="repeated combat waves in one offline match for this simulated age")
+                p.add_argument("--qa-aging-rate", type=int, default=1, choices=range(1, 5),
+                               help="speed between soak checkpoints, which are always measured at 1x")
             p.add_argument("--qa-spawn", action="append", nargs=2, metavar=("TEMPLATE", "COUNT"),
                            help="offline QA build only: spawn this template per occupied slot")
             p.add_argument("--qa-speed", type=int, choices=range(1, 5),

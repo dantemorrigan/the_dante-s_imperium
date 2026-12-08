@@ -31,6 +31,22 @@ losses for each slot. Use complete Present blocks from second 8 through second 7
 Repeat this active window in each match. Record camera changes and keep them in the
 combat timing. Keep the profiling run separate from scored runs.
 
+### Long-session accumulation
+
+Append `--qa-soak-minutes 60 --qa-aging-rate 4` for an accelerated offline
+soak. The same process restores losses between clashes and keeps all eight
+armies eligible for the next wave. The fixture suspends victory termination.
+It leaves construction, damage, movement and collision behavior in use.
+The aging rate is 1 by default for wall-clock accumulation.
+
+Record simulated and wall ages, RSS by PID, building destruction, and the
+log's CRC markers at the fresh, 15, 30, 45 and 60 simulated minute checkpoints.
+Every scored window returns to 1×, warms up after resupply, and uses the
+whole Present blocks inside its 67-second phase. Idle, fast-forward and
+instrumented profile sections stay outside the FPS verdict. An offline
+checkpoint is suitable for comparing simulations run with the same inputs.
+The live cross-platform gate remains separate.
+
 ## 2. Simulation and sync
 
 Run the same known retail replay on baseline and candidate with strict CRC verification, then use `python3 scripts/qa/imperium_qa.py compare BASELINE.log CANDIDATE.log`. A missing checkpoint or early exit is a failure, not a pass. Record both source SHAs. Repeat across the available native platforms before accepting simulation changes. This confirms replay determinism, not networking or GPU performance.
