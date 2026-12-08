@@ -57,6 +57,10 @@ extern "C" {
 
 #include <chrono>
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 //----------------------------------------------------------------------------
 //         Externals
 //----------------------------------------------------------------------------
@@ -221,11 +225,28 @@ VideoStreamInterface* FFmpegVideoPlayer::createStream( File* file )
 // FFmpegVideoPlayer::open
 //============================================================================
 
+static void logStartupMovie(AsciiString title, const char* status)
+{
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumStartup", "%s: %s", title.str(), status);
+#else
+	fprintf(stderr, "[ImperiumStartup] %s: %s\n", title.str(), status);
+#endif
+}
+
 VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 {
+	const bool startupMovie = movieTitle.compareNoCase("EALogoMovie") == 0
+		|| movieTitle.compareNoCase("EALogoMovie640") == 0
+		|| movieTitle.compareNoCase("Sizzle") == 0
+		|| movieTitle.compareNoCase("Sizzle640") == 0;
 	const Video* video = getVideo(movieTitle);
 	if (!video)
+	{
+		if (startupMovie)
+			logStartupMovie(movieTitle, "missing video definition");
 		return nullptr;
+	}
 
 	if (TheGlobalData->m_modDir.isNotEmpty())
 	{
@@ -246,10 +267,7 @@ VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 
 	// Some original installations have the startup movies renamed with a .bak suffix.
 	// Keep them readable without editing the installation or changing campaign lookups.
-	const bool startupMovie = movieTitle.compareNoCase("EALogoMovie") == 0
-		|| movieTitle.compareNoCase("EALogoMovie640") == 0
-		|| movieTitle.compareNoCase("Sizzle") == 0
-		|| movieTitle.compareNoCase("Sizzle640") == 0;
+
 	if (!file && startupMovie)
 	{
 		char backupPath[_MAX_PATH + sizeof(".bak")];
@@ -262,9 +280,16 @@ VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 		}
 	}
 
+	if (!file)
+	{
+		if (startupMovie)
+			logStartupMovie(movieTitle, "movie file missing");
+		return nullptr;
+	}
+
 	VideoStreamInterface* stream = createStream(file);
 	if (startupMovie)
-		fprintf(stderr, "[ImperiumStartup] %s: %s\n", movieTitle.str(), stream ? "first frame decoded" : "unavailable");
+		logStartupMovie(movieTitle, stream ? "first frame decoded" : "could not decode first frame");
 	return stream;
 }
 

@@ -3,12 +3,16 @@ package io.github.dantemorrigan.imperium;
 import android.app.Activity;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -53,7 +57,16 @@ public final class SetupActivity extends Activity {
                 refresh("Could not prepare bundled engine files: " + e.getMessage());
             }
         });
-        setContentView(panel);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+        }
+        setContentView(scroll);
         refresh("Choose your own original game folders. No EA game data are included.");
     }
 

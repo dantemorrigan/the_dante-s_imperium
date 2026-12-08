@@ -1,8 +1,10 @@
 package io.github.dantemorrigan.imperium;
 
+import android.content.Context;
 import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.DisplayCutout;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
@@ -13,10 +15,12 @@ import android.system.Os;
 import java.io.File;
 import java.util.List;
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 public final class GameActivity extends SDLActivity {
     private final int[] layoutPosition = new int[2];
     private int textInputBottom = -1;
+    private boolean keyboardWasVisible;
 
     @Override public void onCreate(Bundle state) {
         try {
@@ -58,6 +62,7 @@ public final class GameActivity extends SDLActivity {
         // Panning the SurfaceView keeps its native render and touch dimensions stable.
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
         mLayout.setOnApplyWindowInsetsListener((view, insets) -> {
+            keyboardWasVisible |= insets.isVisible(WindowInsets.Type.ime());
             updateKeyboardPan(insets);
             return insets;
         });
@@ -67,6 +72,15 @@ public final class GameActivity extends SDLActivity {
                 List<WindowInsetsAnimation> runningAnimations) {
                 updateKeyboardPan(insets);
                 return insets;
+            }
+
+            @Override public void onEnd(WindowInsetsAnimation animation) {
+                if ((animation.getTypeMask() & WindowInsets.Type.ime()) == 0) return;
+                WindowInsets insets = mLayout.getRootWindowInsets();
+                if (insets != null && keyboardWasVisible && !insets.isVisible(WindowInsets.Type.ime())) {
+                    keyboardWasVisible = false;
+                    if (textInputBottom >= 0) SDLActivity.onNativeKeyboardFocusLost();
+                }
             }
         });
         mLayout.requestApplyInsets();
@@ -96,6 +110,18 @@ public final class GameActivity extends SDLActivity {
             }
         }
         mSurface.setTranslationY(-pan);
+    }
+
+    @Override public void onBackPressed() {
+        WindowInsets insets = mLayout == null ? null : mLayout.getRootWindowInsets();
+        boolean imeVisible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && insets != null
+            && insets.isVisible(WindowInsets.Type.ime());
+        if (textInputBottom >= 0 || imeVisible) {
+            // Some IMEs let Back reach the Activity after handling it themselves.
+            SDLActivity.onNativeKeyboardFocusLost();
+            return;
+        }
+        super.onBackPressed();
     }
 
     private void enterImmersiveMode() {
@@ -131,6 +157,25 @@ public final class GameActivity extends SDLActivity {
     @Override public void setOrientationBis(int w, int h, boolean resizable, String hint) {
         // The manifest owns this activity's orientation. Re-requesting it
         // while the first native surface is created can replace that surface.
+    }
+
+    @Override protected SDLSurface createSDLSurface(Context context) {
+        return new SDLSurface(context) {
+            @Override public WindowInsets onApplyWindowInsets(View view, WindowInsets insets) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    // Gesture regions remain present with hidden system bars.
+                    // The fullscreen picture only needs the physical cutout.
+                    DisplayCutout cutout = insets.getDisplayCutout();
+                    if (cutout == null) {
+                        SDLActivity.onNativeInsetsChanged(0, 0, 0, 0);
+                    } else {
+                        SDLActivity.onNativeInsetsChanged(cutout.getSafeInsetLeft(), cutout.getSafeInsetRight(),
+                            cutout.getSafeInsetTop(), cutout.getSafeInsetBottom());
+                    }
+                }
+                return insets;
+            }
+        };
     }
 
     @Override protected String[] getLibraries() {

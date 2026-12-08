@@ -86,19 +86,18 @@ static std::filesystem::path fixFilenameFromWindowsPath(const Char *filename, In
 			// Some cursor files are lowercase on disk (e.g. sccpointer.ani) while INI references mixed-case names.
 			// The existing case-insensitive traversal below only checks cwd, not the asset root fallback.
 			std::filesystem::path assetRootFixed = s_assetFallbackPath;
-			std::filesystem::path assetRootCurrent = s_assetFallbackPath;
 			bool assetRootFound = true;
 			for (const auto& p : path)
 			{
 				std::filesystem::path pathFixedPart;
 				std::error_code ecAssetCase;
-				if (std::filesystem::exists(assetRootCurrent / p, ecAssetCase))
+				if (std::filesystem::exists(assetRootFixed / p, ecAssetCase))
 				{
 					pathFixedPart = p;
 				}
 				else
 				{
-					for (auto& entry : std::filesystem::directory_iterator(assetRootCurrent, ecAssetCase))
+					for (auto& entry : std::filesystem::directory_iterator(assetRootFixed, ecAssetCase))
 					{
 						if (strcasecmp(entry.path().filename().string().c_str(), p.string().c_str()) == 0)
 						{
@@ -115,7 +114,6 @@ static std::filesystem::path fixFilenameFromWindowsPath(const Char *filename, In
 				}
 
 				assetRootFixed /= pathFixedPart;
-				assetRootCurrent /= pathFixedPart;
 			}
 
 			if (assetRootFound)

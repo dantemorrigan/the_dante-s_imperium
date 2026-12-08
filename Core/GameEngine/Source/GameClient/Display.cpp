@@ -37,6 +37,10 @@
 //#include "GameLogic/ScriptEngine.h"
 //#include "GameLogic/GameLogic.h"
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 /// The Display singleton instance.
 Display *TheDisplay = nullptr;
 
@@ -241,6 +245,10 @@ void Display::playMovie( AsciiString movieName)
 	if (TheGlobalData->m_headless)
 		return;
 
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumStartup", "Display requested %s", movieName.str());
+#endif
+
 	stopMovie();
 
 
@@ -260,10 +268,16 @@ void Display::playMovie( AsciiString movieName)
 													m_videoStream->height())
 		)
 	{
+#if defined(__ANDROID__)
+		__android_log_print(ANDROID_LOG_WARN, "ImperiumStartup", "%s: could not allocate video buffer", movieName.str());
+#endif
 		stopMovie();
 		return;
 	}
 
+#if defined(__ANDROID__)
+	__android_log_print(ANDROID_LOG_INFO, "ImperiumStartup", "%s: allocated video buffer", movieName.str());
+#endif
 }
 
 //============================================================================
