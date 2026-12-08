@@ -2667,18 +2667,32 @@ namespace
 	{
 		std::vector<ObjectID> units;
 		Coord3D center{};
+		Coord3D contact{};
 		unsigned hits = 0;
+		unsigned localHits = 0;
+		UnsignedInt cameraLockFrame = 0;
 		bool active = false;
 
-		bool isNearCamera(const Coord3D& pos) const
+		static bool isNear(const Coord3D& pos, const Coord3D& anchor)
 		{
-			const Real dx = pos.x - center.x;
-			const Real dy = pos.y - center.y;
+			const Real dx = pos.x - anchor.x;
+			const Real dy = pos.y - anchor.y;
 			return dx * dx + dy * dy < 450.0f * 450.0f;
 		}
 
 		void report(UnsignedInt frame)
 		{
+			// Lock on the first sustained exchange that the local player can see.
+			// A/B runs check the lock frame and fixed camera coordinates.
+			if (!cameraLockFrame && localHits >= 10)
+			{
+				cameraLockFrame = frame;
+				center = contact;
+				TheTacticalView->lookAt(&center);
+				TheTacticalView->lockUserControlUntilFrame(frame + 78 * LOGICFRAMES_PER_SECOND);
+				std::fprintf(stderr, "[ImperiumBattleCamera] tick=%u x=%.2f y=%.2f local_hits=%u\n",
+					frame, center.x, center.y, localHits);
+			}
 			unsigned alive = 0, near = 0;
 			for (const auto id : units)
 			{
@@ -2686,7 +2700,7 @@ namespace
 				if (!unit || unit->isEffectivelyDead())
 					continue;
 				++alive;
-				near += isNearCamera(*unit->getPosition());
+				near += isNear(*unit->getPosition(), center);
 			}
 			using Seconds = std::chrono::duration<double>;
 			const double wall = Seconds(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -2694,6 +2708,7 @@ namespace
 			std::fprintf(stderr, "[ImperiumBattle] tick=%u wall=%.6f enemy_hits=%u alive=%u near_camera=%u x=%.2f y=%.2f zoom=%.3f\n",
 				frame, wall, hits, alive, near, camera.x, camera.y, TheTacticalView->getZoom());
 			hits = 0;
+			localHits = 0;
 		}
 	} qaBattle;
 
@@ -2888,7 +2903,8 @@ namespace
 									object->setConstructionPercent(CONSTRUCTION_COMPLETE);
 									object->updateUpgradeModules();
 								}
-								if (massFight && object->getAIUpdateInterface() && !object->isKindOf(KINDOF_STRUCTURE)) ordered.push_back(object);
+								if (massFight && object->getAIUpdateInterface() && !object->isKindOf(KINDOF_STRUCTURE))
+									ordered.push_back(object);
 								++spawned;
 							}
 							else
@@ -2933,11 +2949,21 @@ namespace
 
 void reportImperiumQaDamage(const Object& victim, ObjectID sourceId)
 {
-	if (!qaBattle.active || !qaBattle.isNearCamera(*victim.getPosition()))
+	if (!qaBattle.active)
 		return;
 	const Object* source = TheGameLogic->findObjectByID(sourceId);
-	if (source && victim.getRelationship(source) == ENEMIES)
+	if (!source || victim.getRelationship(source) != ENEMIES)
+		return;
+	const Coord3D& position = *victim.getPosition();
+	if (qaBattle.isNear(position, qaBattle.center))
 		++qaBattle.hits;
+	if (!qaBattle.cameraLockFrame && (source->isLocallyControlled() || victim.isLocallyControlled()))
+	{
+		if (!qaBattle.localHits)
+			qaBattle.contact = position;
+		if (qaBattle.isNear(position, qaBattle.contact))
+			++qaBattle.localHits;
+	}
 }
 
 //-----------------------------------------------------------------------------------------
@@ -4387,7 +4413,8 @@ void GameLogic::update()
 	if (qaBattle.active && m_gameMode == GAME_SKIRMISH && now % LOGICFRAMES_PER_SECOND == 0)
 	{
 		qaBattle.report(now);
-		if (now == 110 * LOGICFRAMES_PER_SECOND)
+		if ((qaBattle.cameraLockFrame && now == qaBattle.cameraLockFrame + 78 * LOGICFRAMES_PER_SECOND)
+			|| now == 180 * LOGICFRAMES_PER_SECOND)
 			TheGameEngine->setQuitting(TRUE);
 	}
 
