@@ -154,12 +154,11 @@ UpgradeTemplate::~UpgradeTemplate()
 //-------------------------------------------------------------------------------------------------
 Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 {
-#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
+	// GeneralsX @feature Antigravity 09/12/2026 Allow singleplayer/skirmish instant-build toggle in release builds.
 	if( player->buildsInstantly() )
 	{
 		return 1;
 	}
-#endif
 
 	///@todo modify this by power state of player
 	return m_buildTime * LOGICFRAMES_PER_SECOND;

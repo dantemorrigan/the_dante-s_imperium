@@ -56,11 +56,10 @@
 // ------------------------------------------------------------------------------------------------
 UnsignedInt Money::withdraw(UnsignedInt amountToWithdraw, Bool playSound)
 {
-#if defined(RTS_DEBUG)
+	// GeneralsX @feature Antigravity 09/12/2026 Allow singleplayer/skirmish free-build toggle in release builds.
 	Player* player = ThePlayerList->getNthPlayer(m_playerIndex);
 	if (player != nullptr && player->buildsForFree())
 		return 0;
-#endif
 
 	if (amountToWithdraw > m_money)
 		amountToWithdraw = m_money;

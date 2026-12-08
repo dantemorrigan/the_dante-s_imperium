@@ -53,6 +53,7 @@
 #include "GameClient/GameClient.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/GameWindowManager.h"
+#include "GameClient/ImperiumCheatMenu.h"
 #include "GameClient/WindowXlat.h"
 #include "GameClient/Shell.h"
 #include "GameClient/Display.h"
@@ -321,6 +322,21 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			// process event through window system
 			if( TheWindowManager )
 				returnCode = TheWindowManager->winProcessKey( key, state );
+
+			// GeneralsX @feature Antigravity 09/12/2026 Toggle desktop singleplayer/skirmish cheat menu on F8, close on Esc.
+			if( returnCode != WIN_INPUT_USED && BitIsSet( state, KEY_STATE_UP ) )
+			{
+				if( key == KEY_F8 && ImperiumCheatMenu::isAllowed() )
+				{
+					ImperiumCheatMenu::toggle();
+					returnCode = WIN_INPUT_USED;
+				}
+				else if( key == KEY_ESC && ImperiumCheatMenu::isOpen() )
+				{
+					ImperiumCheatMenu::close();
+					returnCode = WIN_INPUT_USED;
+				}
+			}
 
 
 			// If we're in a movie, we want to be able to escape out of it

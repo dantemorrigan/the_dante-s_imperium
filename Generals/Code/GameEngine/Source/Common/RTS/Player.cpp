@@ -406,14 +406,10 @@ void Player::init(const PlayerTemplate* pt)
 
 	m_unitsShouldHunt = FALSE;
 
-#if defined(RTS_DEBUG)
+	// GeneralsX @feature Antigravity 09/12/2026 Always initialize singleplayer/skirmish build cheat flags to FALSE.
 	m_DEMO_ignorePrereqs = FALSE;
 	m_DEMO_freeBuild = FALSE;
-#endif
-
-#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 	m_DEMO_instantBuild = FALSE;
-#endif
 
 	if (pt)
 	{
@@ -2916,10 +2912,9 @@ Bool Player::canBuild(const ThingTemplate *tmplate) const
 				prereqsOK = false;
 		}
 
-#if defined(RTS_DEBUG)
+		// GeneralsX @feature Antigravity 09/12/2026 Allow singleplayer/skirmish ignore-prereqs toggle in release builds.
 		if (ignoresPrereqs())
 			prereqsOK = true;
-#endif
 
 		if (!prereqsOK)
 			return false;

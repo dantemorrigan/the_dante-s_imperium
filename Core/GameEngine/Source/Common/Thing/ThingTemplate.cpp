@@ -1565,6 +1565,10 @@ Int ThingTemplate::calcCostToBuild( const Player* player) const
 	if (!player)
 		return 0;
 
+	// GeneralsX @feature Antigravity 09/12/2026 Allow singleplayer/skirmish free-build toggle to zero build cost.
+	if (player->buildsForFree())
+		return 0;
+
 	// changePercent format is "-.2 equals 20% cheaper"
 	Real factionModifier = 1 + player->getProductionCostChangePercent( getName() );
 	factionModifier *= player->getProductionCostChangeBasedOnKindOf( m_kindof );
@@ -1584,12 +1588,11 @@ Int ThingTemplate::calcTimeToBuild( const Player* player) const
 	Real factionModifier = 1 + player->getProductionTimeChangePercent( getName() );
 	buildTime *= factionModifier;
 
-#if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
+	// GeneralsX @feature Antigravity 09/12/2026 Allow singleplayer/skirmish instant-build toggle in release builds.
 	if( player->buildsInstantly() )
 	{
 		buildTime = 1;
 	}
-#endif
 
 	// Adjust build time based on energy supply.
 

@@ -65,6 +65,7 @@
 #include "GameClient/GameWindowID.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/ImperiumCheatMenu.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/GadgetStaticText.h"
@@ -2161,6 +2162,8 @@ void InGameUI::reset()
 	TheTacticalView->setCameraHeightAboveGroundLimitsToDefault();
 
 	ResetInGameChat();
+	// GeneralsX @feature Antigravity 09/12/2026 Destroy singleplayer cheat menu window on UI reset.
+	ImperiumCheatMenu::destroy();
 
 	// stop any movie currently playing
 	stopMovie();
