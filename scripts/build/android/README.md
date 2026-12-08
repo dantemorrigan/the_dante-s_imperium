@@ -11,6 +11,15 @@ Build the native runtime with `VK_USE_PLATFORM_ANDROID_KHR`,
 Use `configure-arm64.sh` and `build-apk-local.sh` for the engine and packaging.
 Import the original archives on-device; no EA game data belongs in the APK.
 
+## Touch controls
+
+- Drag the map with one finger to move the camera. Pinch to zoom.
+- Hold still briefly, then drag to draw a selection box. Tap the map or
+  command panel to select or issue commands.
+- Use Android Back (edge gesture or navigation button) during a match to
+  open the game's pause menu. Choose Exit and confirm to return to the
+  main menu without closing the app. In network play this leaves the match.
+
 ## Regression checks before a playable handoff
 
 - An update keeps both imported archives and launches the main menu.

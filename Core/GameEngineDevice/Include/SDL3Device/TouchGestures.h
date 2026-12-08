@@ -53,6 +53,7 @@ public:
 			sinceNs = timeNs;
 			radius = std::max(slop, 1.0f);
 			drifted = false;
+			movedBeforeHold = false;
 			mode = SoloMode::Waiting;
 			solo = true;
 		} else {
@@ -70,10 +71,15 @@ public:
 		if (solo && count == 1 && !suppress) {
 			const auto previous = contact->p;
 			contact->p = point;
-			if (mode == SoloMode::Waiting && distance(start, point) > radius) {
+			const float travel = distance(start, point);
+			// A deliberate slow swipe is still a pan, even if it takes longer
+			// than the selection dwell to clear the full drag threshold.
+			if (mode == SoloMode::Waiting && !held(timeNs, selectionHoldNs) && travel > radius * .5f)
+				movedBeforeHold = true;
+			if (mode == SoloMode::Waiting && travel > radius) {
 				drifted = true;
 				if (contact->tactical)
-					mode = held(timeNs, selectionHoldNs) ? SoloMode::Box : SoloMode::Pan;
+					mode = held(timeNs, selectionHoldNs) && !movedBeforeHold ? SoloMode::Box : SoloMode::Pan;
 				if (mode == SoloMode::Pan)
 					return {Action::Camera, start, point, difference(point, start), 1};
 			}
@@ -108,8 +114,15 @@ public:
 		if (solo && !suppress && valid(point)) {
 			if (mode == SoloMode::Box && distance(start, point) > radius)
 				result = {Action::SelectBox, start, point, {}, 1};
-			else if (mode == SoloMode::Pan)
-				result = {Action::Camera, start, point, difference(point, contact->p), 1};
+			else if (mode == SoloMode::Pan) {
+				const Point delta = difference(point, contact->p);
+				if (delta.x || delta.y)
+					result = {Action::Camera, start, point, delta, 1};
+			} else if (mode == SoloMode::Waiting && contact->tactical && distance(start, point) > radius
+				&& (!held(timeNs, selectionHoldNs) || movedBeforeHold)) {
+				// Android may coalesce a quick swipe directly into the up event.
+				result = {Action::Camera, start, point, difference(point, start), 1};
+			}
 			else if (!drifted && distance(start, point) <= radius)
 				result = {held(timeNs, contextHoldNs) && contact->tactical ? Action::Context : Action::Tap,
 					start, point, {}, 1};
@@ -117,8 +130,20 @@ public:
 		contact->active = false;
 		if (--count == 0)
 			cancel();
-		else
-			suppress = true; // do not click or re-pair the trailing finger
+		else if (!solo && !suppress && count == 1) {
+			// A valid pinch can flow into a one-finger pan. Rebase at the
+			// remaining contact; selecting and taps stay disabled until lift.
+			for (const auto &remaining : contacts) {
+				if (remaining.active) {
+					start = remaining.p;
+					solo = true;
+					drifted = true;
+					mode = SoloMode::Pan;
+					break;
+				}
+			}
+		} else
+			suppress = true; // conflicted/multi-contact gestures must drain
 		return result;
 	}
 
@@ -157,6 +182,7 @@ private:
 	bool solo = false;
 	bool suppress = false;
 	bool drifted = false;
+	bool movedBeforeHold = false;
 	SoloMode mode = SoloMode::Waiting;
 };
 }

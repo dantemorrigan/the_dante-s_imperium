@@ -40,8 +40,16 @@ int main()
 	assert(pinch.action == Action::Camera && pinch.scale > 1 && pinch.pan.x == 10);
 	const auto shrink = input.motion(two, {145, 94}, 160000000);
 	assert(shrink.action == Action::Camera && shrink.scale < 1 && shrink.pan.x < 0 && shrink.pan.y < 0);
-	assert(input.end(two, {170, 100}, 100).action == Action::None);
-	assert(input.end(one, {50, 100}, 110).action == Action::None);
+	assert(input.end(two, {145, 94}, 170000000).action == Action::None);
+	const auto following = input.motion(one, {53, 105}, 180000000);
+	assert(following.action == Action::Camera && following.pan.x == 3 && following.pan.y == 5);
+	assert(input.end(one, {53, 105}, 190000000).action == Action::None); // no tap after pinch
+	input.begin(one, {100, 100}, 0, true, 10);
+	assert(input.motion(one, {106, 100}, 100000000).action == Action::None);
+	assert(input.motion(one, {112, 100}, 260000000).action == Action::Camera); // slow swipe stays pan
+	assert(input.end(one, {112, 100}, 270000000).action == Action::None);
+	input.begin(one, {100, 100}, 0, true, 10);
+	assert(input.end(one, {124, 80}, 100000000).action == Action::Camera); // coalesced quick swipe
 	input.begin(one, {50, 100}, 0, true, 5);
 	input.begin(two, {50, 100}, 0, true, 5);
 	assert(input.motion(two, {51, 101}, 150000000).scale == 1); // coincident contact

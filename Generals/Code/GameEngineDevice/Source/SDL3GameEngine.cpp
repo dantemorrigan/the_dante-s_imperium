@@ -338,6 +338,24 @@ void SDL3GameEngine::pollSDL3Events(void)
 
 			case SDL_EVENT_KEY_DOWN:
 			case SDL_EVENT_KEY_UP:
+#if defined(SDL_PLATFORM_ANDROID)
+				// Route both Android Back buttons and the system Back gesture
+				// via the native pause/leave flow, never a hard process exit.
+				if (event.key.scancode == SDL_SCANCODE_AC_BACK) {
+					if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && TheGameLogic &&
+						!TheGameLogic->isLoadingMap() && !TheGameLogic->isLoadingSave()) {
+						if (TheGameLogic->isInGame() && !TheGameLogic->isInShellGame()) {
+							SDL3TouchControls::cancel();
+							if (TheMessageStream)
+								TheMessageStream->appendMessage(GameMessage::MSG_META_OPTIONS);
+						} else {
+							// Preserve Android's previous Back action outside a match.
+							SDL_SendAndroidBackButton();
+						}
+					}
+					break;
+				}
+#endif
 				// Fighter19 pattern: direct addSDLEvent() call
 				// GeneralsX @refactor felipebraz 16/02/2026 Simplified event routing
 				if (TheKeyboard) {

@@ -5,6 +5,7 @@ import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.DisplayCutout;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
@@ -113,6 +114,10 @@ public final class GameActivity extends SDLActivity {
     }
 
     @Override public void onBackPressed() {
+        if (mBrokenLibraries) {
+            super.onBackPressed();
+            return;
+        }
         WindowInsets insets = mLayout == null ? null : mLayout.getRootWindowInsets();
         boolean imeVisible = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && insets != null
             && insets.isVisible(WindowInsets.Type.ime());
@@ -121,7 +126,11 @@ public final class GameActivity extends SDLActivity {
             SDLActivity.onNativeKeyboardFocusLost();
             return;
         }
-        super.onBackPressed();
+        // Android's Back gesture doesn't necessarily produce a key event.
+        // Send the same SDL Back key as hardware; the running match handles
+        // it in the engine's own menu rather than destroying the Activity.
+        SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_BACK);
+        SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_BACK);
     }
 
     private void enterImmersiveMode() {

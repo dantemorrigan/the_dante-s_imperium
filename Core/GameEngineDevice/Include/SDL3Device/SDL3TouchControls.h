@@ -171,7 +171,7 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 		// Track even contacts that start on a letterbox bar so they can never
 		// promote an existing tactical gesture into a fresh tap.
 		recognizer().begin(key, p, event.timestamp, visible && insideTactical(id, p),
-			std::max(4.0f, std::min(width, height) * .012f));
+			std::max(4.0f, std::min(width, height) * .006f));
 		return;
 	}
 
@@ -181,7 +181,9 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 		: recognizer().motion(key, p, event.timestamp);
 	if (up || !visible)
 		clearPreview();
-	if (!visible)
+	// A gesture that began on playable terrain may keep panning while
+	// crossing the HUD or letterbox, but it must never deliver a tap there.
+	if (!visible && r.action != Action::Camera)
 		return;
 
 	if (r.action == Action::PreviewBox) {
