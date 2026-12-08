@@ -34,6 +34,18 @@ const publicKey = "9OlYi9O5ut_6oc7IXroPl_9pJPOMfCVpSHQxP5wO_2w"
 const packSize int64 = 5190887
 const packMapCount = 22
 
+const russianPackName = "Imperium Zero Hour Russian.big"
+const russianPackURL = "https://github.com/dantemorrigan/the_dante-s_imperium/releases/download/lang-ru-v1/Imperium-Zero-Hour-Russian.big"
+const russianPackSize int64 = 430087084
+const russianPackSHA = "db758b0be7017ba03c4d96c7fc8028aee163ec5d9525d72e0ca7a27f49b96684"
+
+func githubAssetHost(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && u.User == nil &&
+		(host == "github.com" || strings.HasSuffix(host, ".github.com") ||
+			host == "githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com"))
+}
+
 func megaHost(u *url.URL) bool {
 	host := strings.ToLower(u.Hostname())
 	return u.Scheme == "https" && u.User == nil && (host == "mega.co.nz" || strings.HasSuffix(host, ".mega.co.nz"))
@@ -321,7 +333,12 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 	if !filepath.IsAbs(settings.ZeroHour) || !exists(settings.ZeroHour, "INIZH.big") {
 		settings.ZeroHour = find(base, configDir, true)
 	}
-	if settings.GameLanguage != "ru" || !languagePackValid(settings.Pack) {
+	if !languagePackValid(settings.Pack) && configDir != "" {
+		if defaultPack := filepath.Join(configDir, russianPackName); languagePackValid(defaultPack) {
+			settings.Pack = defaultPack
+		}
+	}
+	if settings.GameLanguage != "ru" {
 		settings.GameLanguage = "en"
 	}
 	return settings
@@ -379,6 +396,77 @@ func supportedLanguagePackHeader(header [16]byte, size int64) bool {
 	start := int64(binary.BigEndian.Uint32(header[12:16]))
 	return string(header[:4]) == "BIGF" && int64(binary.LittleEndian.Uint32(header[4:8])) == size &&
 		count >= 1 && count <= 20000 && start > 16 && start <= size && start <= 8<<20
+}
+
+func downloadRussianPackFrom(cl *http.Client, rawURL string, expectedSize int64, expectedSHA string, destination string) error {
+	req, err := http.NewRequest("GET", rawURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download HTTP %d", resp.StatusCode)
+	}
+	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(destination), "imperium-pack-*.big")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	hasher := sha256.New()
+	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, expectedSize+1))
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if written != expectedSize {
+		return fmt.Errorf("unexpected Russian pack size: got %d, want %d", written, expectedSize)
+	}
+	if got := fmt.Sprintf("%x", hasher.Sum(nil)); got != expectedSHA {
+		return errors.New("Russian pack checksum mismatch")
+	}
+	if !languagePackValid(tmpName) {
+		return errors.New("downloaded Russian pack failed BIG validation")
+	}
+	return os.Rename(tmpName, destination)
+}
+
+func ensureRussianPack(configDir string, uiLanguage string) (string, error) {
+	if configDir == "" {
+		return "", errors.New("configuration folder unavailable")
+	}
+	destination := filepath.Join(configDir, russianPackName)
+	if languagePackValid(destination) {
+		return destination, nil
+	}
+	if uiLanguage == "ru" {
+		fmt.Fprintln(os.Stderr, "Скачивание русского языкового пакета (410 МБ)…")
+	} else {
+		fmt.Fprintln(os.Stderr, "Downloading Russian language pack (410 MB)…")
+	}
+	cl := &http.Client{
+		Timeout: 15 * time.Minute,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) > 5 || !githubAssetHost(r.URL) {
+				return errors.New("unexpected download redirect")
+			}
+			return nil
+		},
+	}
+	if err := downloadRussianPackFrom(cl, russianPackURL, russianPackSize, russianPackSHA, destination); err != nil {
+		return "", err
+	}
+	return destination, nil
 }
 
 func launcherArgs(settings launcherSettings) ([]string, error) {
@@ -444,8 +532,8 @@ $copy = @{
     zhPick='Choose the original Zero Hour folder containing INIZH.big.';
     packPick='Choose your Russian language pack for Zero Hour'; badGen='The selected folder does not contain INI.big.';
     badZh='The selected folder does not contain INIZH.big.'; badPack='Choose a readable Zero Hour BIGF archive with Russian text.';
-    help='Select both original games. To play in Russian, choose your own language pack. Nothing is copied.';
-    missingPack='A Russian BIG archive is required to start in Russian.'
+    help='Select both original games. Russian language pack auto-downloads on launch if not chosen.';
+    missingPack='Russian language pack will be downloaded automatically on launch.'
   };
   ru = @{
     browser='Язык лаунчера'; game='Язык игры'; heading='Файлы оригинальной игры';
@@ -456,8 +544,8 @@ $copy = @{
     zhPick='Выбери папку оригинальной Zero Hour с файлом INIZH.big.';
     packPick='Выбор русского пакета для Zero Hour'; badGen='В выбранной папке нет INI.big.';
     badZh='В выбранной папке нет INIZH.big.'; badPack='Нужен читаемый архив Zero Hour в формате BIGF с русским текстом.';
-    help='Выбери папки обеих игр. Для русского языка укажи свой языковой пакет. Файлы не копируются.';
-    missingPack='Для запуска на русском укажи архив BIG.'
+    help='Выбери папки обеих игр. Русский пакет скачается автоматически при запуске, если не выбран вручную.';
+    missingPack='Русский пакет будет автоматически скачан при запуске.'
   }
 }
 
@@ -550,7 +638,7 @@ function Refresh-Paths {
   $genPath.Text = if ($prefs.Generals) { $prefs.Generals } else { $t.missing }
   $zhPath.Text = if ($prefs.ZeroHour) { $prefs.ZeroHour } else { $t.missing }
   $packPath.Text = if ($prefs.Pack) { $prefs.Pack } else { $t.missing }
-  $playButton.Enabled = (Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big') -and ($prefs.GameLanguage -ne 'ru' -or (Is-Pack $prefs.Pack))
+  $playButton.Enabled = (Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big')
   $help.Text = if ($prefs.GameLanguage -eq 'ru' -and -not (Is-Pack $prefs.Pack)) { $t.missingPack } else { $t.help }
 }
 function Translate {
@@ -723,6 +811,17 @@ func run() error {
 			return errors.New("нужны папки оригинальных Generals и Zero Hour")
 		}
 		return errors.New("original Generals and Zero Hour data folders are required")
+	}
+	if settings.GameLanguage == "ru" && !languagePackValid(settings.Pack) {
+		packPath, err := ensureRussianPack(configDir, settings.UILanguage)
+		if err != nil {
+			if settings.UILanguage == "ru" {
+				return fmt.Errorf("не удалось скачать русский языковой пакет: %w", err)
+			}
+			return fmt.Errorf("could not download Russian language pack: %w", err)
+		}
+		settings.Pack = packPath
+		_ = saveLauncherSettings(configDir, settings)
 	}
 	args, e := launcherArgs(settings)
 	if e != nil {

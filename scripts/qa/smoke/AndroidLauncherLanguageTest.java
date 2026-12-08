@@ -7,6 +7,7 @@ import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Locale;
 
@@ -107,6 +108,23 @@ public final class AndroidLauncherLanguageTest {
                 assert e.key == PACK_INVALID;
             }
             assert Arrays.equals(Files.readAllBytes(installed.toPath()), good) : "invalid replacement altered installed pack";
+
+            StringBuilder goodSha = new StringBuilder(64);
+            for (byte b : MessageDigest.getInstance("SHA-256").digest(good)) {
+                goodSha.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+            }
+            final int[] lastProgress = {-1};
+            LanguageArchive.installVerified(new ByteArrayInputStream(good), good.length, goodSha.toString(),
+                    installed, pct -> lastProgress[0] = pct);
+            assert lastProgress[0] == 100 : "progress did not reach 100: " + lastProgress[0];
+            assert Arrays.equals(Files.readAllBytes(installed.toPath()), good);
+            try {
+                LanguageArchive.installVerified(new ByteArrayInputStream(good), good.length, "0000", installed, null);
+                throw new AssertionError("Mismatched SHA-256 unexpectedly succeeded");
+            } catch (LanguageArchive.Problem e) {
+                assert e.key == PACK_DOWNLOAD_FAILED;
+            }
+            assert Arrays.equals(Files.readAllBytes(installed.toPath()), good) : "failed verified download altered installed pack";
         } finally {
             Files.deleteIfExists(invalid);
             Files.deleteIfExists(installed.toPath());

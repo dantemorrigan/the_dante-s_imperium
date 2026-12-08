@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -122,5 +125,31 @@ func TestLauncherScriptFitsWindowsCommandLine(t *testing.T) {
 	const overhead = 100
 	if got := len(encodedPowerShell(windowsLauncherForm)) + overhead; got >= 32767 {
 		t.Fatalf("encoded launcher too long for Windows: %d", got)
+	}
+}
+
+func TestDownloadRussianPackVerifiesSizeHashAndHeader(t *testing.T) {
+	payload := []byte{'B', 'I', 'G', 'F', 32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 31}
+	payload = append(payload, make([]byte, 16)...)
+	goodSHA := fmt.Sprintf("%x", sha256.Sum256(payload))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	dest := filepath.Join(dir, russianPackName)
+	if err := downloadRussianPackFrom(srv.Client(), srv.URL, int64(len(payload)), "0000", dest); err == nil {
+		t.Fatal("mismatched SHA-256 was accepted")
+	}
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatal("failed download left destination file behind")
+	}
+	if err := downloadRussianPackFrom(srv.Client(), srv.URL, int64(len(payload)), goodSHA, dest); err != nil {
+		t.Fatalf("valid download failed: %v", err)
+	}
+	loaded := loadLauncherSettings(t.TempDir(), dir)
+	if loaded.Pack != dest {
+		t.Fatalf("expected auto-detected default pack %q, got %q", dest, loaded.Pack)
 	}
 }

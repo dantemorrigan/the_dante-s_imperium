@@ -6,11 +6,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -19,6 +23,12 @@ import java.util.regex.Pattern;
 import static io.github.dantemorrigan.imperium.LauncherStrings.Key.*;
 
 final class LanguageArchive {
+    static final String DEFAULT_PACK_URL =
+            "https://github.com/dantemorrigan/the_dante-s_imperium/releases/download/lang-ru-v1/Imperium-Zero-Hour-Russian.big";
+    static final long DEFAULT_PACK_SIZE = 430_087_084L;
+    static final String DEFAULT_PACK_SHA256 =
+            "db758b0be7017ba03c4d96c7fc8028aee163ec5d9525d72e0ca7a27f49b96684";
+
     private static final long MAX_BYTES = 1024L * 1024 * 1024;
     private static final int MAX_INDEX = 8 * 1024 * 1024;
     private static final int MAX_ENTRIES = 20_000;
@@ -29,6 +39,10 @@ final class LanguageArchive {
     private static final Pattern ALLOWED_MOVIE = Pattern.compile(
             "data/(english|russian)/movies/[a-z0-9_ -]+\\.bik");
 
+    interface ProgressListener {
+        void onPercent(int percent);
+    }
+
     private LanguageArchive() { }
 
     static final class Problem extends IOException {
@@ -38,6 +52,84 @@ final class LanguageArchive {
             super(key.name());
             this.key = key;
             this.args = args;
+        }
+    }
+
+    static boolean allowedDownloadHost(URL url) {
+        if (url == null || !"https".equalsIgnoreCase(url.getProtocol()) || url.getUserInfo() != null) return false;
+        String host = url.getHost().toLowerCase(Locale.ROOT);
+        return host.equals("github.com") || host.endsWith(".github.com")
+                || host.equals("githubusercontent.com") || host.endsWith(".githubusercontent.com");
+    }
+
+    static void downloadDefault(File destination, ProgressListener progress) throws IOException {
+        URL current = new URL(DEFAULT_PACK_URL);
+        for (int hops = 0; hops <= 5; ++hops) {
+            if (!allowedDownloadHost(current)) throw new Problem(PACK_DOWNLOAD_FAILED);
+            HttpURLConnection conn = (HttpURLConnection) current.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(20_000);
+            conn.setReadTimeout(60_000);
+            try {
+                int status = conn.getResponseCode();
+                if (status == HttpURLConnection.HTTP_MOVED_PERM || status == HttpURLConnection.HTTP_MOVED_TEMP
+                        || status == HttpURLConnection.HTTP_SEE_OTHER || status == 307 || status == 308) {
+                    String location = conn.getHeaderField("Location");
+                    if (location == null || location.isEmpty()) throw new Problem(PACK_DOWNLOAD_FAILED);
+                    current = new URL(current, location);
+                    continue;
+                }
+                if (status != HttpURLConnection.HTTP_OK) throw new Problem(PACK_DOWNLOAD_FAILED);
+                try (InputStream in = conn.getInputStream()) {
+                    installVerified(in, DEFAULT_PACK_SIZE, DEFAULT_PACK_SHA256, destination, progress);
+                }
+                return;
+            } finally {
+                conn.disconnect();
+            }
+        }
+        throw new Problem(PACK_DOWNLOAD_FAILED);
+    }
+
+    static void installVerified(InputStream from, long expectedSize, String expectedSha256,
+                                File destination, ProgressListener progress) throws IOException {
+        if (from == null) throw new Problem(PACK_DOWNLOAD_FAILED);
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 unavailable", e);
+        }
+        Files.createDirectories(destination.getParentFile().toPath());
+        File staged = File.createTempFile("language-dl-", ".tmp", destination.getParentFile());
+        try {
+            long total = 0;
+            int lastPercent = -1;
+            try (OutputStream out = Files.newOutputStream(staged.toPath())) {
+                byte[] buffer = new byte[128 * 1024];
+                for (int count; (count = from.read(buffer)) != -1;) {
+                    total += count;
+                    if (total > expectedSize) throw new Problem(PACK_DOWNLOAD_FAILED);
+                    digest.update(buffer, 0, count);
+                    out.write(buffer, 0, count);
+                    if (progress != null && expectedSize > 0) {
+                        int percent = (int) Math.min(100L, (total * 100L) / expectedSize);
+                        if (percent != lastPercent) {
+                            lastPercent = percent;
+                            progress.onPercent(percent);
+                        }
+                    }
+                }
+            }
+            if (total != expectedSize) throw new Problem(PACK_DOWNLOAD_FAILED);
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+            if (!hex.toString().equalsIgnoreCase(expectedSha256)) throw new Problem(PACK_DOWNLOAD_FAILED);
+            validate(staged);
+            Files.move(staged.toPath(), destination.toPath(), StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(staged.toPath());
         }
     }
 

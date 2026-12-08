@@ -51,12 +51,12 @@ final class LauncherScreen {
     private final AssetCard generals;
     private final AssetCard zeroHour;
     private final AssetCard movies;
-    private final Button launcherLanguage, gameLanguage, importPack;
+    private final Button launcherLanguage, gameLanguage, downloadPack, importPack;
     private final TextView archiveStatus;
 
     LauncherScreen(Context context, LauncherStrings strings, Runnable start, Runnable importGenerals,
             Runnable importZeroHour, Runnable importMovies, Runnable chooseLauncherLanguage,
-            Runnable chooseGameLanguage, Runnable chooseLanguageArchive) {
+            Runnable chooseGameLanguage, Runnable downloadLanguageArchive, Runnable chooseLanguageArchive) {
         this.context = context;
         this.strings = strings;
         scroll = new ScrollView(context);
@@ -138,11 +138,13 @@ final class LauncherScreen {
         region.addView(text(strings.tr(LANGUAGE_HELP), 13, MUTED, Typeface.DEFAULT));
         launcherLanguage = button("", chooseLauncherLanguage, false);
         gameLanguage = button("", chooseGameLanguage, false);
+        downloadPack = button("", downloadLanguageArchive, false);
         importPack = button("", chooseLanguageArchive, false);
         archiveStatus = text("", 13, MUTED, Typeface.DEFAULT);
         add(region, launcherLanguage, 8);
         add(region, gameLanguage, 8);
         add(region, archiveStatus, 8);
+        add(region, downloadPack, 8);
         add(region, importPack, 8);
         add(region, text(strings.tr(PACK_VOICE_FALLBACK), 12, MUTED, Typeface.DEFAULT), 6);
         add(body, region, 9);
@@ -177,6 +179,9 @@ final class LauncherScreen {
         gameLanguage.setEnabled(!busy);
         gameLanguage.setText(strings.tr(CHOOSE_GAME, russianGame ? "Русский" : "English"));
         archiveStatus.setText(strings.tr(hasPack ? GAME_PACK_READY : GAME_PACK_NONE));
+        downloadPack.setText(strings.tr(DOWNLOAD_PACK));
+        downloadPack.setVisibility(hasPack ? View.GONE : View.VISIBLE);
+        downloadPack.setEnabled(!busy);
         importPack.setText(strings.tr(hasPack ? REPLACE_PACK : IMPORT_PACK));
         importPack.setEnabled(!busy);
     }

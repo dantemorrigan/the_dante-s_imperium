@@ -1,9 +1,97 @@
 // Native own-data launcher for Imperium Zero Hour. Build with build-zh-launcher.sh.
 import AppKit
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 private let fm = FileManager.default
+private let defaultRussianPackURL = URL(string: "https://github.com/dantemorrigan/the_dante-s_imperium/releases/download/lang-ru-v1/Imperium-Zero-Hour-Russian.big")!
+private let defaultRussianPackSize: Int64 = 430_087_084
+private let defaultRussianPackSHA256 = "db758b0be7017ba03c4d96c7fc8028aee163ec5d9525d72e0ca7a27f49b96684"
+private let defaultRussianPackFilename = "Imperium Zero Hour Russian.big"
+
+private func defaultLanguagePackLocation() -> URL {
+    fm.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/Imperium Zero Hour", isDirectory: true)
+        .appendingPathComponent(defaultRussianPackFilename)
+}
+
+private func allowedGitHubAssetHost(_ url: URL?) -> Bool {
+    guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+    return host == "github.com" || host.hasSuffix(".github.com")
+        || host == "githubusercontent.com" || host.hasSuffix(".githubusercontent.com")
+}
+
+private func sha256Hex(of fileURL: URL) throws -> (Int64, String) {
+    let handle = try FileHandle(forReadingFrom: fileURL)
+    defer { try? handle.close() }
+    var hasher = SHA256()
+    var total: Int64 = 0
+    while true {
+        let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+        if chunk.isEmpty { break }
+        total += Int64(chunk.count)
+        hasher.update(data: chunk)
+    }
+    let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    return (total, hex)
+}
+
+private final class PackDownloadDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Int) -> Void
+    private var lastPercent = -1
+    init(onProgress: @escaping @Sendable (Int) -> Void) { self.onProgress = onProgress }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(allowedGitHubAssetHost(request.url) ? request : nil)
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : defaultRussianPackSize
+        let percent = min(100, max(0, Int((Double(totalBytesWritten) / Double(expected)) * 100.0)))
+        if percent != lastPercent {
+            lastPercent = percent
+            onProgress(percent)
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {}
+}
+
+private func downloadDefaultLanguagePack(to destination: URL,
+                                         onProgress: @escaping @Sendable (Int) -> Void) async throws -> URL {
+    let delegate = PackDownloadDelegate(onProgress: onProgress)
+    let (tempURL, response) = try await URLSession.shared.download(from: defaultRussianPackURL, delegate: delegate)
+    defer { try? fm.removeItem(at: tempURL) }
+    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+        throw URLError(.badServerResponse)
+    }
+    let (size, digest) = try sha256Hex(of: tempURL)
+    guard size == defaultRussianPackSize, digest == defaultRussianPackSHA256,
+          readArchiveHeader(tempURL) else {
+        throw URLError(.cannotDecodeContentData)
+    }
+    let parent = destination.deletingLastPathComponent()
+    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+    let staged = parent.appendingPathComponent(".imperium-pack-\(UUID().uuidString).tmp")
+    defer { try? fm.removeItem(at: staged) }
+    try fm.copyItem(at: tempURL, to: staged)
+    if fm.fileExists(atPath: destination.path) {
+        _ = try fm.replaceItemAt(destination, withItemAt: staged)
+    } else {
+        try fm.moveItem(at: staged, to: destination)
+    }
+    guard let validated = validLanguagePack(destination) else {
+        throw URLError(.cannotDecodeContentData)
+    }
+    return validated
+}
 
 private enum Language: String, CaseIterable, Identifiable {
     case english = "en", russian = "ru"
@@ -147,6 +235,7 @@ private func engineArguments(generals: URL, zeroHour: URL, languagePack: URL?, e
 private enum Notice {
     case initial, ready, oneFolder, missingInstall, invalidFolder(Edition, DataProblem)
     case invalidPack, packUnavailable, packSelected, packRemoved
+    case downloadingPack(Int), packDownloaded, packDownloadFailed
     case runtimeUnavailable, ended(Int32), launchError(String)
     func text(_ ui: Language) -> String {
         switch self {
@@ -161,12 +250,18 @@ private enum Notice {
         case .invalidFolder(let edition, let reason): return edition.title + ": " + reason.detail(ui)
         case .invalidPack: return ui.t("Invalid or unreadable BIG archive. Choose a Zero Hour Russian language pack.",
                                         "Архив BIG повреждён или недоступен. Выберите пакет русского языка для Zero Hour.")
-        case .packUnavailable: return ui.t("The Russian pack is unavailable. Re-select it or switch the game to English.",
-                                            "Русский пакет недоступен. Укажите его заново или переключите игру на английский.")
+        case .packUnavailable: return ui.t("The Russian pack is unavailable. Download it, re-select it, or switch to English.",
+                                            "Русский пакет недоступен. Скачайте его, укажите заново или переключите игру на английский.")
         case .packSelected: return ui.t("Language pack saved. Select Russian to use it in the game.",
                                          "Языковой пакет сохранён. Чтобы применить его, выберите русский язык игры.")
         case .packRemoved: return ui.t("Language pack unlinked. The game will start in English.",
                                         "Языковой пакет отвязан. Игра запустится на английском.")
+        case .downloadingPack(let pct): return ui.t("Downloading Russian language pack (\(pct)%)…",
+                                                    "Загружается пакет русского языка (\(pct)%)…")
+        case .packDownloaded: return ui.t("Russian language pack downloaded and ready.",
+                                           "Пакет русского языка загружен и готов к работе.")
+        case .packDownloadFailed: return ui.t("Could not download the Russian language pack. Check your connection or choose a local BIG file.",
+                                               "Не удалось скачать русский пакет. Проверьте интернет или выберите локальный файл BIG.")
         case .runtimeUnavailable: return ui.t("This application bundle is missing the game launcher.",
                                                "В комплекте приложения отсутствует файл запуска игры.")
         case .ended(let code):
@@ -197,10 +292,24 @@ private enum Tone {
         didSet { prefs.set(uiLanguage.rawValue, forKey: "launcherLanguage") }
     }
     @Published var gameLanguage: Language {
-        didSet { prefs.set(gameLanguage.rawValue, forKey: "gameLanguage") }
+        didSet {
+            prefs.set(gameLanguage.rawValue, forKey: "gameLanguage")
+            if gameLanguage == .russian && currentPack == nil && !downloadingPack {
+                if let local = validLanguagePack(defaultLanguagePackLocation()) {
+                    savedPack = local
+                    currentPack = local
+                    prefs.set(local.path, forKey: "russianLanguagePack")
+                    launchFailed = false
+                    notice = .packSelected
+                } else {
+                    downloadPack(enableRussian: true)
+                }
+            }
+        }
     }
     @Published private(set) var savedPack: URL?
     @Published private(set) var currentPack: URL?
+    @Published private(set) var downloadingPack = false
     @Published var playing = false
     var window: NSWindow?
     private var runningGame: Process?
@@ -214,6 +323,11 @@ private enum Tone {
         gameLanguage = prefs.string(forKey: "gameLanguage").flatMap(Language.init(rawValue:)) ?? .english
         savedPack = prefs.string(forKey: "russianLanguagePack").map { URL(fileURLWithPath: $0) }
         currentPack = savedPack.flatMap(validLanguagePack)
+        if currentPack == nil, let local = validLanguagePack(defaultLanguagePackLocation()) {
+            savedPack = local
+            currentPack = local
+            prefs.set(local.path, forKey: "russianLanguagePack")
+        }
         if gameLanguage == .russian && currentPack == nil {
             notice = .packUnavailable
             launchFailed = true
@@ -227,7 +341,7 @@ private enum Tone {
         }
     }
     var message: String { notice.text(uiLanguage) }
-    var canPlay: Bool { ready == 2 && !playing && (gameLanguage == .english || currentPack != nil) }
+    var canPlay: Bool { ready == 2 && !playing && !downloadingPack && (gameLanguage == .english || currentPack != nil) }
     var ready: Int { Edition.allCases.filter { checks[$0]?.directory != nil }.count }
     private func setting(_ edition: Edition) -> String { "originalGameFolder." + edition.rawValue }
 
@@ -329,6 +443,47 @@ private enum Tone {
                 self.prefs.set(pack.path, forKey: "russianLanguagePack")
                 self.launchFailed = false
                 self.notice = .packSelected
+            }
+        }
+    }
+
+    func downloadPack(enableRussian: Bool = true) {
+        guard !downloadingPack && !playing else { return }
+        if let local = validLanguagePack(defaultLanguagePackLocation()) {
+            savedPack = local
+            currentPack = local
+            prefs.set(local.path, forKey: "russianLanguagePack")
+            if enableRussian { gameLanguage = .russian }
+            launchFailed = false
+            notice = .packDownloaded
+            return
+        }
+        downloadingPack = true
+        launchFailed = false
+        notice = .downloadingPack(0)
+        let destination = defaultLanguagePackLocation()
+        Task {
+            do {
+                let pack = try await downloadDefaultLanguagePack(to: destination) { percent in
+                    Task { @MainActor in
+                        if self.downloadingPack { self.notice = .downloadingPack(percent) }
+                    }
+                }
+                await MainActor.run {
+                    self.downloadingPack = false
+                    self.savedPack = pack
+                    self.currentPack = pack
+                    self.prefs.set(pack.path, forKey: "russianLanguagePack")
+                    if enableRussian { self.gameLanguage = .russian }
+                    self.launchFailed = false
+                    self.notice = .packDownloaded
+                }
+            } catch {
+                await MainActor.run {
+                    self.downloadingPack = false
+                    self.launchFailed = true
+                    self.notice = .packDownloadFailed
+                }
             }
         }
     }
@@ -495,33 +650,44 @@ private struct LauncherView: View {
                 }
                 Picker(ui.t("Game language", "Язык игры"), selection: $launcher.gameLanguage) {
                     Text(Language.english.name).tag(Language.english)
-                    Text(Language.russian.name).tag(Language.russian).disabled(launcher.currentPack == nil)
+                    Text(Language.russian.name).tag(Language.russian)
                 }
-                .help(ui.t("To play in Russian, add a Russian Zero Hour BIG archive.",
-                           "Для игры на русском добавьте архив BIG с русским языком для Zero Hour."))
+                .disabled(launcher.downloadingPack)
+                .help(ui.t("Selecting Russian uses your local pack or downloads it automatically from GitHub.",
+                           "При выборе русского языка используется локальный пакет или выполняется автозагрузка с GitHub."))
             }
             HStack(spacing: 9) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(ui.t("Russian game files", "Файлы русского языка"))
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    if let file = launcher.savedPack {
+                    if launcher.downloadingPack {
+                        Text(ui.t("Downloading from GitHub Release…", "Скачивание из GitHub Release…"))
+                            .foregroundStyle(Tone.amber).lineLimit(1)
+                    } else if let file = launcher.savedPack {
                         Text(launcher.currentPack == nil ? ui.t("Unavailable: ", "Недоступен: ") + file.lastPathComponent
                                                            : file.lastPathComponent)
                             .foregroundStyle(launcher.currentPack == nil ? Tone.red : Tone.fog)
                             .lineLimit(1).truncationMode(.middle).help(file.path)
                     } else {
-                        Text(ui.t("Your Zero Hour BIG archive. Voice is optional.",
-                                  "Ваш архив BIG для Zero Hour. Озвучка необязательна."))
+                        Text(ui.t("Auto-downloads when Russian is selected, or choose a local BIG file.",
+                                  "Скачивается автоматически при выборе русского, либо выберите локальный BIG."))
                             .foregroundStyle(Tone.fog).lineLimit(2)
                     }
                 }
                 Spacer()
+                if launcher.currentPack == nil {
+                    Button(ui.t("Download Pack", "Скачать пакет")) { launcher.downloadPack(enableRussian: true) }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.downloadingPack || launcher.playing)
+                }
                 if launcher.savedPack != nil {
                     Button(ui.t("Unlink", "Отвязать")) { launcher.removePack() }
                         .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.downloadingPack || launcher.playing)
                 }
                 Button(ui.t("Choose BIG Pack", "Выбрать архив BIG")) { launcher.choosePack() }
                     .buttonStyle(TacticalButton(prominent: false))
+                    .disabled(launcher.downloadingPack || launcher.playing)
             }
         }.font(.system(size: 11)).padding(12)
             .background(Tone.panel, in: RoundedRectangle(cornerRadius: 9))

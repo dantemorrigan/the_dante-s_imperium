@@ -54,7 +54,8 @@ public final class SetupActivity extends Activity {
         strings = new LauncherStrings(preferences.launcherLocale());
         screen = new LauncherScreen(this, strings, this::launchGame, () -> choose(GENERALS),
                 () -> choose(ZERO_HOUR), () -> choose(ZERO_HOUR_MOVIES),
-                this::chooseLauncherLanguage, this::chooseGameLanguage, () -> choose(LANGUAGE_ARCHIVE));
+                this::chooseLauncherLanguage, this::chooseGameLanguage,
+                () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE));
         ScrollView scroll = screen.view();
         getWindow().getDecorView().setSystemUiVisibility(0); // light icons on the dark launcher
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -90,8 +91,7 @@ public final class SetupActivity extends Activity {
                         (dialog, index) -> {
                             dialog.dismiss();
                             if (index == 1 && !preferences.hasLanguageArchive()) {
-                                refresh(PACK_REQUIRED, true);
-                                screen.revealStatus();
+                                downloadLanguageArchive(true);
                                 return;
                             }
                             preferences.russianGame(index == 1);
@@ -99,6 +99,46 @@ public final class SetupActivity extends Activity {
                             screen.revealStatus();
                         })
                 .setNegativeButton(strings.tr(CANCEL), null).show();
+    }
+
+    private void downloadLanguageArchive(boolean enableRussian) {
+        if (importing || launching) return;
+        importing = true;
+        refresh(DOWNLOADING_PACK, false, 0);
+        screen.revealStatus();
+        File destination = preferences.languageArchive();
+        new Thread(() -> {
+            Key resultKey;
+            Object[] resultArgs = {};
+            boolean failed = false;
+            try {
+                LanguageArchive.downloadDefault(destination, percent ->
+                        runOnUiThread(() -> {
+                            if (!isFinishing() && !isDestroyed() && importing) {
+                                refresh(DOWNLOADING_PACK, false, percent);
+                            }
+                        }));
+                if (enableRussian) preferences.russianGame(true);
+                resultKey = PACK_DOWNLOADED;
+            } catch (LanguageArchive.Problem e) {
+                resultKey = e.key;
+                resultArgs = e.args;
+                failed = true;
+            } catch (Exception e) {
+                android.util.Log.w("Imperium", "Language archive download failed", e);
+                resultKey = PACK_DOWNLOAD_FAILED;
+                failed = true;
+            }
+            final Key messageKey = resultKey;
+            final Object[] messageArgs = resultArgs;
+            final boolean hasError = failed;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                importing = false;
+                refresh(messageKey, hasError, messageArgs);
+                screen.revealStatus();
+            });
+        }, "Imperium language download").start();
     }
 
     private void launchGame() {
