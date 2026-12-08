@@ -11,6 +11,11 @@ Build the native runtime with `VK_USE_PLATFORM_ANDROID_KHR`,
 Use `configure-arm64.sh` and `build-apk-local.sh` for the engine and packaging.
 Import the original archives on-device; no EA game data belongs in the APK.
 
+The Android CMake build applies the SDL3 Vulkan surface lifetime backport.
+If you supply SDL 3.4.2 via `FETCHCONTENT_SOURCE_DIR_SDL3`, apply
+[`sdl3-android-vulkan-resume.patch`](../../../cmake/patches/sdl3-android-vulkan-resume.patch)
+to that source checkout before building its native library.
+
 ## Touch controls
 
 - Drag the map with one finger to move the camera. Pinch to zoom.
@@ -22,6 +27,8 @@ Import the original archives on-device; no EA game data belongs in the APK.
 
 ## Regression checks before a playable handoff
 
+- Press Home from the main menu and during Skirmish, then resume the game.
+  The existing process should resume rendering and accept input.
 - An update keeps both imported archives and launches the main menu.
 - Skirmish displays the map, accepts a unit command, and can exit. Reopen
   a map to exercise cleanup and subsequent initialization.
