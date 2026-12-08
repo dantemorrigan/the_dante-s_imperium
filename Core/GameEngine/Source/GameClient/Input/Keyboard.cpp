@@ -33,6 +33,7 @@
 #include "Common/GameEngine.h"
 #include "Common/MessageStream.h"
 #include "GameClient/Keyboard.h"
+#include "GameClient/LookAtXlat.h"
 #include "GameClient/KeyDefs.h"
 
 
@@ -751,6 +752,9 @@ void Keyboard::update()
 //-------------------------------------------------------------------------------------------------
 void Keyboard::resetKeys()
 {
+	if (TheLookAtTranslator)
+		TheLookAtTranslator->resetKeyboardScroll();
+
 	// TheSuperHackers @fix Caball009 13/12/2025 Fix bug where game remains in waypoint mode
 	// because the key up state for the alt key is not detected after alt tab.
 	emitModifierKeyUps();

@@ -41,6 +41,7 @@
 #include "GameLogic/PartitionManager.h"
 #include "GameClient/Display.h"
 #include "GameClient/GameText.h"
+#include "GameClient/GameWindowManager.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/Shell.h"
 #include "GameClient/GameClient.h"
@@ -63,8 +64,6 @@ enum
 	DIR_LEFT,
 	DIR_RIGHT
 };
-
-static Bool scrollDir[4] = { false, false, false, false };
 
 // TheSuperHackers @tweak Introduces the SCROLL_MULTIPLIER for all scrolling to
 //
@@ -218,6 +217,62 @@ void LookAtTranslator::setScreenEdgeScrollMode(ScreenEdgeScrollMode mode)
 	m_screenEdgeScrollMode = mode;
 }
 
+// GeneralsX @feature Codex 08/12/2026 Route plain WASD to the same camera movement as the arrow keys.
+Bool LookAtTranslator::canUseWasd() const
+{
+	GameWindow *focus = TheWindowManager ? TheWindowManager->winGetFocus() : nullptr;
+	return TheGameLogic && TheGameLogic->isInGame()
+		&& (!TheShell || !TheShell->isShellActive()) && TheInGameUI->getInputEnabled()
+		&& (!focus || !BitIsSet(focus->winGetStyle(), GWS_ENTRY_FIELD));
+}
+
+Bool LookAtTranslator::handleWasdKey(UnsignedByte key, Int state)
+{
+	UnsignedInt direction;
+	switch (key)
+	{
+	case KEY_W: direction = DIR_UP; break;
+	case KEY_S: direction = DIR_DOWN; break;
+	case KEY_A: direction = DIR_LEFT; break;
+	case KEY_D: direction = DIR_RIGHT; break;
+	default: return FALSE;
+	}
+
+	const UnsignedInt bit = 1u << direction;
+	if (BitIsSet(state, KEY_STATE_UP))
+	{
+		const Bool wasHeld = (m_wasdScroll & bit) != 0;
+		m_wasdScroll &= ~bit;
+		return wasHeld;
+	}
+	if (!canUseWasd()
+		|| (state & (KEY_STATE_CONTROL | KEY_STATE_ALT | KEY_STATE_SHIFT))
+		|| (TheKeyboard && TheKeyboard->isCommand()))
+		return FALSE;
+
+	if (!BitIsSet(state, KEY_STATE_AUTOREPEAT))
+		m_wasdScroll |= bit;
+	return TRUE;
+}
+
+Bool LookAtTranslator::isScrollDirectionHeld(Int direction) const
+{
+	return m_arrowScroll[direction] || (m_wasdScroll & (1u << direction));
+}
+
+void LookAtTranslator::updateKeyboardScroll()
+{
+	if (m_isScrolling && m_scrollType != SCROLL_KEY)
+		return;
+
+	const Bool held = isScrollDirectionHeld(DIR_UP) || isScrollDirectionHeld(DIR_DOWN)
+		|| isScrollDirectionHeld(DIR_LEFT) || isScrollDirectionHeld(DIR_RIGHT);
+	if (!held && m_isScrolling)
+		stopScrolling();
+	else if (held && !m_isScrolling && !TheInGameUI->isSelecting())
+		setScrolling(SCROLL_KEY);
+}
+
 //-----------------------------------------------------------------------------
 /**
  * The LookAt Translator is responsible for camera movements. It is directly responsible for
@@ -246,38 +301,20 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 			switch (key)
 			{
 			case KEY_UP:
-				scrollDir[DIR_UP] = isPressed;
+				m_arrowScroll[DIR_UP] = isPressed;
 				break;
 			case KEY_DOWN:
-				scrollDir[DIR_DOWN] = isPressed;
+				m_arrowScroll[DIR_DOWN] = isPressed;
 				break;
 			case KEY_LEFT:
-				scrollDir[DIR_LEFT] = isPressed;
+				m_arrowScroll[DIR_LEFT] = isPressed;
 				break;
 			case KEY_RIGHT:
-				scrollDir[DIR_RIGHT] = isPressed;
+				m_arrowScroll[DIR_RIGHT] = isPressed;
 				break;
 			}
 
-			if (TheInGameUI->isSelecting() || (m_isScrolling && m_scrollType != SCROLL_KEY))
-				break;
-
-			// see if we need to start/stop scrolling
-			Int numDirs = 0;
-			for (Int i=0; i<4; ++i)
-			{
-				if (scrollDir[i])
-					numDirs++;
-			}
-
-			if (numDirs && !m_isScrolling)
-			{
-				setScrolling( SCROLL_KEY );
-			}
-			else if (!numDirs && m_isScrolling)
-			{
-				stopScrolling();
-			}
+			updateKeyboardScroll();
 			break;
 		}
 
@@ -501,6 +538,11 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 		//-----------------------------------------------------------------------------
 		case GameMessage::MSG_FRAME_TICK:
 		{
+			if (m_wasdScroll && !canUseWasd())
+				m_wasdScroll = 0;
+			if (m_wasdScroll || (m_isScrolling && m_scrollType == SCROLL_KEY))
+				updateKeyboardScroll();
+
 			Coord2D offset = {0, 0};
 
 			if (m_isScrolling && !TheInGameUI->isScrolling())
@@ -550,19 +592,19 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 					break;
 				case SCROLL_KEY:
 					{
-						if (scrollDir[DIR_UP])
+						if (isScrollDirectionHeld(DIR_UP))
 						{
 							offset.y -= TheGlobalData->m_verticalScrollSpeedFactor * fpsRatio * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor;
 						}
-						if (scrollDir[DIR_DOWN])
+						if (isScrollDirectionHeld(DIR_DOWN))
 						{
 							offset.y += TheGlobalData->m_verticalScrollSpeedFactor * fpsRatio * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor;
 						}
-						if (scrollDir[DIR_LEFT])
+						if (isScrollDirectionHeld(DIR_LEFT))
 						{
 							offset.x -= TheGlobalData->m_horizontalScrollSpeedFactor * fpsRatio * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor;
 						}
-						if (scrollDir[DIR_RIGHT])
+						if (isScrollDirectionHeld(DIR_RIGHT))
 						{
 							offset.x += TheGlobalData->m_horizontalScrollSpeedFactor * fpsRatio * SCROLL_AMT * TheGlobalData->m_keyboardScrollFactor;
 						}
@@ -834,8 +876,16 @@ GameMessageDisposition LookAtTranslator::translateGameMessage(const GameMessage 
 
 }
 
+void LookAtTranslator::resetKeyboardScroll()
+{
+	m_wasdScroll = 0;
+	for (Bool &held : m_arrowScroll)
+		held = FALSE;
+}
+
 void LookAtTranslator::resetModes()
 {
+	resetKeyboardScroll();
 	m_isScrolling = FALSE;
 	m_isRotating = FALSE;
 	m_isPitching = FALSE;

@@ -54,6 +54,8 @@ public:
 	void setCurrentPos( const ICoord2D& pos );
 	void setScreenEdgeScrollMode(ScreenEdgeScrollMode mode);
 
+	Bool handleWasdKey(UnsignedByte key, Int state);
+	void resetKeyboardScroll();
 	void resetModes(); //Used when disabling input, so when we reenable it we aren't stuck in a mode.
 	// GeneralsX @feature fbraz3 20/11/2026 Command+Left-Click-Drag map panning on macOS
 	Bool canStartCommandDragScroll() const;
@@ -89,6 +91,11 @@ private:
 	ScreenEdgeScrollMode m_screenEdgeScrollMode;
 	UnsignedInt m_lastMouseMoveTimeMsec;				// real-time in milliseconds when mouse last moved
 
+	Bool m_arrowScroll[4]{};
+	UnsignedInt m_wasdScroll = 0;
+	Bool canUseWasd() const;
+	Bool isScrollDirectionHeld(Int direction) const;
+	void updateKeyboardScroll();
 	void setScrolling( ScrollType scrollType );
 	void stopScrolling();
 	Bool canScrollAtScreenEdge() const;

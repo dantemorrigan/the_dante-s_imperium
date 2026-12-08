@@ -51,6 +51,7 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Common/MessageStream.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/LookAtXlat.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/WindowXlat.h"
 #include "GameClient/Shell.h"
@@ -171,6 +172,12 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 	GameMessageDisposition disp = KEEP_MESSAGE;
 	Bool forceKeepMessage = FALSE;
 	WinInputReturnCode returnCode = WIN_INPUT_NOT_USED;
+
+	// GeneralsX @feature Codex 08/12/2026 Keep camera key presses and releases ahead of the mouse lock and combat hotkeys.
+	const auto type = msg->getType();
+	if (TheLookAtTranslator && (type == GameMessage::MSG_RAW_KEY_DOWN || type == GameMessage::MSG_RAW_KEY_UP)
+		&& TheLookAtTranslator->handleWasdKey(msg->getArgument(0)->integer, msg->getArgument(1)->integer))
+		return DESTROY_MESSAGE;
 
 	if (TheTacticalView && TheTacticalView->isMouseLocked())
 	{
