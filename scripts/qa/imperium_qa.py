@@ -169,6 +169,9 @@ def qa_options(args):
 
 def run_game(args):
     late_game = getattr(args, "qa_late_game", False)
+    qa_fullscreen = getattr(args, "qa_fullscreen", None)
+    if qa_fullscreen and (not late_game or min(qa_fullscreen) <= 0):
+        raise ValueError("--qa-fullscreen WIDTH HEIGHT needs the late-game fixture and positive dimensions")
     if late_game and (scenario_requests(args) or args.qa_at is not None or args.qa_speed not in (None, 1)):
         raise ValueError("--qa-late-game uses its own immediate 1x fixture")
     options = ["-imperiumQaSpeed", "1"] if late_game else qa_options(args)
@@ -205,8 +208,10 @@ def run_game(args):
                         IMPERIUM_FRAME_TRACE="1", IMPERIUM_FRAME_TRACE_SAMPLES="1")
         preferences = home / "Library/Application Support/GeneralsX/GeneralsZH"
         preferences.mkdir(parents=True, exist_ok=True)
+        width, height = qa_fullscreen or (800, 600)
         (preferences / "Options.ini").write_text(
-            "IdealStaticGameLOD = High\nStaticGameLOD = High\nResolution = 800 600\n", encoding="utf-8")
+            f"IdealStaticGameLOD = High\nStaticGameLOD = High\nResolution = {width} {height}\n",
+            encoding="utf-8")
         (preferences / "Skirmish.ini").write_text(
             "Map = maps/twilight flame/twilight flame.map\n"
             "PlayerTemplate = 3\nStartingCash = 10000\n"
@@ -215,7 +220,8 @@ def run_game(args):
     if args.mode == "replay":
         cmd += ["-headless", "-replay", str(args.replay.resolve())]
     else:
-        cmd += ["-win", "-quickstart", "-noshellmap", *options]
+        display = ["-fullscreen", "-xres", str(width), "-yres", str(height)] if qa_fullscreen else ["-win"]
+        cmd += [*display, "-quickstart", "-noshellmap", *options]
     logfile = job / "engine.log"
     if args.mode == "prepare-window":
         # Register a distinct LS application. exec keeps SDL in the registered PID;
@@ -294,6 +300,8 @@ def main():
             if name == "prepare-window":
                 p.add_argument("--qa-late-game", action="store_true",
                                help="eight Brutal AI armies with complete bases and 128 troops each")
+                p.add_argument("--qa-fullscreen", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"),
+                               help="run late-game QA in native fullscreen at this render resolution")
             p.add_argument("--qa-spawn", action="append", nargs=2, metavar=("TEMPLATE", "COUNT"),
                            help="offline QA build only: spawn this template per occupied slot")
             p.add_argument("--qa-speed", type=int, choices=range(1, 5),

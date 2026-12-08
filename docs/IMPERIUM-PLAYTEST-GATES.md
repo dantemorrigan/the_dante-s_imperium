@@ -19,7 +19,9 @@ Use the arm64 QA bundle and launch the app produced by
 The fixture uses Twilight Flame at 1× with eight Brutal AI armies, all
 construction-menu building types for China, USA and GLA, and 128 combat
 units per army. The observer visits three distinct paired fronts. Stock
-game data stays on the local machine.
+game data stays on the local machine. For fullscreen on the 2560×1600 M1
+display, add `--qa-fullscreen 2560 1600` and verify the in-game swapchain
+buffer and FIFO present mode in the log.
 
 Verify all eight `ImperiumLateArmy` rows and the per-slot building lists.
 `ImperiumLateDestroyed` records buildings lost to enemy fire. Each
