@@ -1,0 +1,21 @@
+# Imperium playtest gates
+
+These checks distinguish a build that compiles from a build that is ready to play. GitHub smoke checks do not substitute for any of the hardware or multiplayer gates below.
+
+## 1. Heavy battle: real presentation at 1×
+
+Compare two engine builds on **the same machine**: the baseline without the collision change and a candidate with it. Both must have identical opt-in Present instrumentation, the same release-like build settings and the same game data. Do not compare exact 45/60 counts against legacy logs that only recorded intervals above 25 ms.
+
+- Start a local skirmish on **Twilight Flame** with eight occupied slots; verify the **limit-128** fixture placed 96 BattleMasters and 32 Red Guards per slot (1,024 fixture units overall), using `--qa-scenario limit-128 --qa-speed 1` in the macOS QA runner. For a delayed spawn, also pass the same `--qa-at` value on both builds.
+- Keep resolution, visual settings, camera position, teams, bots and initial commands identical. Use a fixed camera on active combat, not the menu or a view outside the battle. Keep a separate run for different camera or graphics settings. Use the preset fixture only offline.
+- Use the same presentation mode and display refresh rate. Do not change the speed slider, skip rendering, or count simulation ticks as frames. Capture comparable 60-second combat segments after warm-up. Repeat three times per build, alternating baseline and candidate; keep all runs. Save the full log and the extracted contiguous whole 240-interval blocks from that phase. A block covering the load screen or the end of the battle is not part of the test.
+- Run `python3 scripts/qa/imperium_qa.py inspect-stress FULL.log --scenario limit-128 --slots 8 --speed 1` to verify spawn and clean shutdown (pass `--at` if used), then `python3 scripts/qa/perf/present_budget.py COMBAT.log` on the selected blocks. Keep the logs rather than just the average FPS.
+- Report real-time average Present cadence, worst-block p99, longest interval, counts above 16.67 ms and 22.22 ms, and Present failures for each run. API call duration is not GPU time. As a proposed 45-FPS acceptance gate, require at least 45 average FPS, at most 1% of sampled intervals above 22.22 ms, no interval of 100 ms or more, and no failed presents. Report 60-FPS results separately. This is a gate for the measured scene, not a guarantee on all maps or hardware.
+
+## 2. Simulation and sync
+
+Run the same known retail replay on baseline and candidate with strict CRC verification, then use `python3 scripts/qa/imperium_qa.py compare BASELINE.log CANDIDATE.log`. A missing checkpoint or early exit is a failure, not a pass. Record both source SHAs. Repeat across the available native platforms before accepting simulation changes. This confirms replay determinism, not networking or GPU performance.
+
+## 3. Live macOS ↔ Windows
+
+Start from a matching pair of packages for a single revision. Both players should first use the same stock two-player map in **Multiplayer → Online → Custom Match**. On separate networks, verify lobby creation and join, countdown, correct spawn, orders and construction visible on both sides, and an end-of-match result on both clients. Then test the eight-slot case separately. For a failure, record the client platforms, source SHA, last successful stage, error text, and both logs/replays if available. A successful login, seeing the lobby, a loopback UDP test or a successful compiler run is not a live cross-play pass. Keep LAN, Direct IP and QuickMatch as separate checks.
