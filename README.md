@@ -1,88 +1,66 @@
-# The Dante's Imperium
-
-Development source for a native Zero Hour engine port based on GeneralsX
-1.0.10. This replaces the previous Godot prototype. No installed retail game
-data is included. This is not a playable Imperium release yet.
-
-[Migration, test results and release gates](docs/imperium/MIGRATION.md) ·
-[Upstream GeneralsX](https://github.com/fbraz3/GeneralsX) · [License](LICENSE.md)
-
-The documentation below describes upstream GeneralsX, not verified Imperium
-features.
-
----
-
 <p align="center">
-  <img src="assets/generalsx-zh_icon.png" alt="GeneralsX Logo" width="128" height="128">
+  <img src="assets/generalsx-zh_icon.png" alt="The Dante's Imperium Logo" width="128" height="128">
 </p>
 
-<h1 align="center">GeneralsX</h1>
+<h1 align="center">The Dante's Imperium (Zero Hour)</h1>
 
 <p align="center">
-  <strong>Play Command & Conquer: Generals & Zero Hour on macOS, Linux, and Windows (with native cross-platform online multiplayer), plus Zero Hour single-player in your browser.</strong>
+  <strong>Native cross-platform Command & Conquer: Generals Zero Hour engine port for macOS, Android, Linux, Windows, and WebGPU — based on GeneralsX.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/fbraz3/GeneralsX/releases"><img src="https://img.shields.io/github/v/release/fbraz3/GeneralsX?include_prereleases&sort=date&display_name=tag&style=flat&label=Release" alt="GitHub Release"></a>
-  <a href="https://github.com/fbraz3/GeneralsX/wiki"><img src="https://img.shields.io/badge/Wiki-Documentation-blue.svg" alt="Project Wiki"></a>
-  <a href="https://github.com/fbraz3/GeneralsX/actions/workflows/ci.yml"><img src="https://github.com/fbraz3/GeneralsX/actions/workflows/ci.yml/badge.svg?branch=main" alt="GeneralsX CI"></a>
-  <a href="https://deepwiki.com/fbraz3/GeneralsGameCode"><img src="assets/badges/ask_deepwiki.svg" alt="Ask DeepWiki"></a>
-  
+  <a href="docs/imperium/MIGRATION.md">Migration &amp; Architecture</a> ·
+  <a href="docs/HOWTO/RUSSIAN_LOCALIZATION.md">Russian Localization Guide</a> ·
+  <a href="docs/WORKLOG/2026-12-DIARY.md">Worklog</a> ·
+  <a href="https://github.com/fbraz3/GeneralsX">Upstream GeneralsX</a> ·
+  <a href="LICENSE.md">License</a>
 </p>
 
 ---
 
-**GeneralsX** lets you run **Command & Conquer: Generals** and **Zero Hour** natively on **macOS, Linux, and Windows**. Built on a modern open-source engine stack, it brings back smooth gameplay, seamless cross-platform online multiplayer, and full compatibility with original campaigns, mods, and replays on modern computers.
+**The Dante's Imperium** is a native C++ engine port of **Command & Conquer: Generals** and **Zero Hour** built on **GeneralsX** (SDL3 + DXVK/Vulkan + MiniAudio + FFmpeg + 64-bit). It replaces the earlier Godot prototype and runs original retail campaigns, Skirmish vs AI, mods, replays, and cross-platform multiplayer natively on modern hardware.
 
-## ✨ Highlights
-
-- 🌐 **Cross-Play Online Multiplayer**: Native online matchmaking and lobbies powered by **GeneralsOnline (NGMP)**. Play seamlessly across **macOS, Linux, and Windows** without GameSpy, Hamachi, or VLAN tools.
-- 💻 **Native Modern Performance**: Runs natively on **macOS** (Apple Silicon), **Linux** (x86_64), and **Windows**. No legacy 32-bit baggage.
-- 🌋 **Modern Graphics**: Replaces the ancient DirectX 8 backend with Vulkan translation via DXVK for smooth performance on modern monitors and GPUs.
-- 🔊 **Updated Audio & Video**: Crystal-clear cross-platform audio powered by **MiniAudio** and full video cinematics support via FFmpeg.
-- 🎯 **100% Retail Compatibility**: Full support for original singleplayer campaigns, Skirmish vs AI, replays, and community mods.
-- 📦 **Generals & Zero Hour**: Play both the base game and the expansion from a unified, modern codebase.
-- 🌍 **Play in Your Browser**: Play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in a WebGPU-capable browser at **[play.generalsx.org](https://play.generalsx.org/)** (WebAssembly + WebGPU) — no desktop installer required.
+> *Note: No retail game data or copyrighted localization packs are included in this repository. You need original game data files from a legitimate copy of Command & Conquer: Generals / Zero Hour (EA App, Steam, The First Decade, or retail CDs).*
 
 ---
 
-## 🚀 Getting Started
+## ✨ What's Included Right Now
 
-### 🌍 Play in Your Browser (Zero Hour — Single-Player)
-No desktop installer needed — you can play **Command & Conquer: Generals Zero Hour** single-player (campaigns and Skirmish vs AI) directly in your browser via WebAssembly + WebGPU:
-
-* 🎮 **[Play Zero Hour at play.generalsx.org](https://play.generalsx.org/)** – Instant browser play (requires your own original game data files; multiplayer is currently desktop-only)
-
-### Download & Play
-Ready-to-run releases are available for macOS, Linux, and Windows:
-
-* 📦 **[Download GeneralsX Releases](https://github.com/fbraz3/GeneralsX/releases)** – Pre-built packages for macOS, Linux, and Windows
-* 📖 **[Installation & Game Data Setup Guide](https://github.com/fbraz3/GeneralsX/wiki)**
-
-> *Note: GeneralsX is an engine recreation and requires original game data files from a legitimate copy of Command & Conquer: Generals / Zero Hour (The First Decade, EA App, Steam, or retail CDs).*
-
-### 🌐 Cross-Platform Multiplayer
-GeneralsX includes integrated multiplayer powered by **GeneralsOnline**. Players on macOS, Linux, and Windows can host, join lobbies, and battle against each other online with zero network configuration hurdles.
-
-### 📂 Asset Paths & Launcher Workspaces
-GeneralsX automatically resolves game assets from multiple sources, preferring complete local workspaces (e.g., [GenHub](https://github.com/community-outpost/GenHub) profiles or portable setups) over the system registry. You can also specify asset paths explicitly:
-* **Command-line**: Pass `-assetPath "<path>"` (and `-generalsAssetPath "<path>"` for base Generals data in Zero Hour).
-* **Environment variables**: Set `CNC_GENERALS_ZH_PATH` and `CNC_GENERALS_PATH`.
-* **Options.ini override**: Add `[Paths]` with `AssetPath = .\` and `GeneralsAssetPath = .\ZH_Generals\`.
-
-See the [Running from a Launcher or Portable Workspace Guide](https://github.com/fbraz3/GeneralsX/wiki/How-to-Install-GeneralsX#running-from-a-launcher-or-portable-workspace) for complete details.
+- 💻 **Desktop & Mobile Native Ports**
+  - **macOS (Apple Silicon / arm64)**: Native `.app` bundle with SDL3, DXVK 2.6 + MoltenVK (Vulkan), MiniAudio, and FFmpeg video playback.
+  - **Android (arm64)**: Native APK with Vulkan/DXVK rendering, FFmpeg cinematics, touch controls, language pack picker, and background/resume stability fixes.
+  - **Linux (x86_64)**, **Windows (x64)**, and **WebAssembly + WebGPU** targets built from the same codebase.
+- 🌐 **Cross-Platform Multiplayer (LAN, Direct Connect & NGMP)**
+  - **Direct Connect**: Explicit IPv4 connections plus 8-character reversible Internet invite codes with on-demand UPnP IGD port mapping (UDP `8086` / `8088`).
+  - **CGNAT & Packet-Loss Hardening**: Bounded join/accept retries, idempotent Direct Connect join refresh, heartbeat tracking across lobby messages, and pooled-CGNAT IP migration on authenticated match probes.
+  - **LAN & GeneralsOnline (NGMP)**: Cross-platform play between macOS, Linux, Windows, and Android.
+- 🇷🇺 **Full Optional Russian Localization Overlay (Text + Voices + Videos)**
+  - Read-only `.big` overlay (`Imperium Zero Hour Russian.big`) supporting Russian UI/CSF strings, Russian unit/mission audio, and localized Bink `.bik` intro & campaign briefing movies via FFmpeg — switchable cleanly between Russian and English without modifying retail files.
+  - See [docs/HOWTO/RUSSIAN_LOCALIZATION.md](docs/HOWTO/RUSSIAN_LOCALIZATION.md) and `scripts/tooling/pack_imperium_russian.py`.
+- 🎮 **Desktop Singleplayer / Skirmish Cheat Menu (`F8`)**
+  - Press **`F8`** during singleplayer or skirmish (`F8` / `Esc` to close; strictly disabled in multiplayer and replay playback).
+  - **General & Stars Menu**: Unlock all General's Powers & Rank 5 in one click, add +50 General Points, and reset all Superweapon & General Power cooldowns.
+  - **Economy & Building**: `+$50 000` / `+$500 000`, Instant Build, Free Build, and Ignore Tech Prerequisites toggles.
+  - **Map & Selected Units**: Permanent map reveal (remove shroud), 100% HP heal, Heroic promotion, and destroy selected enemy objects.
+  - **Unit & Building Spawner**: Spawn at camera center (`x1`, `x5`, `x1 Heroic`, or double-click) with **Top / USA / China / GLA / Buildings** tabs and localized unit names.
+- ⚡ **Gameplay & Engine Improvements**
+  - WASD camera movement support alongside classic controls.
+  - Decoded battle sound effect caching (up to 96 sounds / 8 MiB PCM) and optimized movement footprint queries.
+  - 30 Hz retail simulation by default (with optional experimental 60 Hz CMake build option).
 
 ---
 
-## 📱 Ecosystem & Community Ports
+## 📂 Asset Paths & Configuration
 
-The flexibility and modern foundation of GeneralsX have enabled several community-driven ports across mobile and web platforms. Check out our **[Ecosystem & Community Ports discussion](https://github.com/fbraz3/GeneralsX/discussions/436)** to explore highlighted forks and community projects—or share one of your own!
+Game assets are resolved automatically from launcher preferences, local workspaces, or explicit overrides:
+
+- **Command-line**: `-assetPath "<path>"` (Zero Hour) and `-generalsAssetPath "<path>"` (base Generals).
+- **Environment variables**: `CNC_GENERALS_ZH_PATH`, `CNC_GENERALS_PATH`, and `IMPERIUM_LANGUAGE_PACK` (optional `.big` language overlay).
+- **Options.ini override**: Add `[Paths]` with `AssetPath = .\` and `GeneralsAssetPath = .\ZH_Generals\`.
 
 ---
 
 ## 🛠️ Building from Source
-
-GeneralsX uses CMake with predefined presets for supported platforms:
 
 ```bash
 # macOS (Apple Silicon)
@@ -92,57 +70,32 @@ cmake --build build/macos-vulkan --target z_generals
 # Linux (x86_64)
 cmake --preset linux64-deploy
 cmake --build build/linux64-deploy --target z_generals
+
+# Windows (x64)
+cmake --preset win64
+cmake --build build/win64 --target z_generals
 ```
 
-Generals and Zero Hour use a 30 Hz simulation by default. To build the experimental
-60 Hz version in a separate directory, add the option when configuring CMake.
+To build the experimental 60 Hz simulation in a separate directory:
 
-```sh
+```bash
 cmake --preset linux64-deploy -B build/linux64-60hz -DRTS_EXPERIMENTAL_60HZ_SIMULATION=ON
 cmake --build build/linux64-60hz --target z_generals g_generals
 ```
 
-The selected rate applies to every game mode. Multiplayer peers need matching
-builds, including private GeneralsOnline games. LAN checks the rate when joining.
-Use the same simulation build to load a save or play a replay. A recorded
-Zero Hour skirmish is available for [cross-platform replay testing](Tests/Replays/README.md).
-
-For complete prerequisites, Docker workflows, and packaging guides, check the Wiki:
-- 📖 [Building on macOS Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-macOS)
-- 📖 [Building on Linux Guide](https://github.com/fbraz3/GeneralsX/wiki/Building-on-Linux)
+> Multiplayer peers, saves, and replays require matching simulation rates (30 Hz vs 60 Hz).
 
 ---
 
 ## 📜 Project Lineage & Credits
 
-GeneralsX stands on the shoulders of the RTS community and open-source pioneers:
-
-* **[Westwood Studios & EA](https://www.ea.com/)** for creating the Command & Conquer: Generals universe.
-* **[TheSuperHackers](https://github.com/TheSuperHackers/GeneralsGameCode)** for foundational code modernization, stability fixes, and upstream preservation.
-* **[Fighter19](https://github.com/Fighter19) & [feliwir](https://github.com/feliwir)** for early reference work pioneering SDL3, DXVK, and OpenAL in Zero Hour.
-
----
-
-## 💖 Support & Contributing
-
-- **[Sponsor on GitHub](https://github.com/sponsors/fbraz3)** – Help fund test hardware, server infrastructure, CI/CD pipelines, and active development.
-- **[Contributing Guide](CONTRIBUTING.md)** – Contributions are welcome! Check our issues and pull request guidelines before opening a PR.
-
----
-
-## 🌟 Star History
-
-<a href="https://www.star-history.com/?repos=fbraz3%2FGeneralsX&type=date&legend=bottom-right">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=fbraz3/GeneralsX&type=date&theme=dark&legend=bottom-right" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=fbraz3/GeneralsX&type=date&legend=bottom-right" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=fbraz3/GeneralsX&type=date&legend=bottom-right" />
- </picture>
-</a>
+- **[GeneralsX](https://github.com/fbraz3/GeneralsX)** for the cross-platform SDL3 + DXVK + MiniAudio + NGMP engine modernization.
+- **[TheSuperHackers](https://github.com/TheSuperHackers/GeneralsGameCode)** for foundational codebase modernization, determinism, and stability fixes.
+- **[Westwood Studios & EA](https://www.ea.com/)** for creating *Command & Conquer: Generals* and *Zero Hour*.
 
 ---
 
 ## 📄 License
 
-See the [LICENSE](./LICENSE.md) file for details.  
+See [LICENSE.md](LICENSE.md) for details.  
 *EA has not endorsed and does not support this product. Command & Conquer is a trademark of Electronic Arts Inc.*
