@@ -34,6 +34,12 @@
 #include "Common/CommandLine.h"
 #include "Common/CRCDebug.h"
 #include "Common/LocalFileSystem.h"
+#if RTS_ZEROHOUR
+#include "Common/ImperiumLanguagePack.h"
+#ifdef _WIN32
+#include <shellapi.h>
+#endif
+#endif
 #include "Common/version.h"
 #include "Common/WorkingDirectory.h"
 #include "GameClient/ClientInstance.h"
@@ -589,6 +595,52 @@ Int parseAssetPath(char *args[], int num)
 }
 
 #if RTS_ZEROHOUR
+static Int parseImperiumLanguagePack(char *args[], int num)
+{
+	if (num < 2)
+		return 1;
+#ifdef _WIN32
+	// Narrow CRT argv can lose Cyrillic outside the active system code page.
+	// Use the original Unicode command line for this path only.
+	(void)args;
+	int argc = 0;
+	const HMODULE shell = LoadLibraryExW(L"shell32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	using ParseWideArgs = LPWSTR* (WINAPI*)(LPCWSTR, int*);
+	const auto parseArgs = shell ? reinterpret_cast<ParseWideArgs>(GetProcAddress(shell, "CommandLineToArgvW")) : nullptr;
+	wchar_t** argv = parseArgs ? parseArgs(GetCommandLineW(), &argc) : nullptr;
+	if (argv != nullptr)
+	{
+		std::string selected;
+		for (int i = 1; i < argc; ++i)
+		{
+			const wchar_t* option = argv[i];
+			if (option[0] == L'-' && option[1] == L'-')
+				++option;
+			if (_wcsicmp(option, L"-imperium-language-pack") != 0 || i + 1 >= argc)
+				continue;
+			const wchar_t* value = argv[++i];
+			const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, nullptr, 0, nullptr, nullptr);
+			if (size > 1)
+			{
+				selected.resize(size);
+				if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value, -1, selected.data(), size, nullptr, nullptr))
+					selected.pop_back();
+				else
+					selected.clear();
+			}
+			else
+				selected.clear();
+		}
+		LocalFree(argv);
+		ImperiumLanguagePack::setFilePath(selected.c_str());
+	}
+	if (shell) FreeLibrary(shell);
+#else
+	ImperiumLanguagePack::setFilePath(args[1]);
+#endif
+	return 2;
+}
+
 Int parseGeneralsAssetPath(char *args[], int num)
 {
 	if (num > 1)
@@ -1356,6 +1408,9 @@ static CommandLineParam paramsForStartup[] =
 static CommandLineParam paramsForModInit[] =
 {
 	{ "-mod", parseMod },
+#if RTS_ZEROHOUR
+	{ "-imperium-language-pack", parseImperiumLanguagePack },
+#endif
 };
 
 // These Params are parsed during Engine Init after GameData.ini is loaded

@@ -75,3 +75,52 @@ func TestWindowsMapsDirUsesEngineProfile(t *testing.T) {
 		t.Fatal("invalid Windows user data folder was accepted")
 	}
 }
+
+func TestLanguagePackArgumentIsOptInAndSingle(t *testing.T) {
+	folder := t.TempDir()
+	path := filepath.Join(folder, "Русский пакет & друзья.big")
+	data := []byte{'B', 'I', 'G', 'F', 32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 31}
+	data = append(data, make([]byte, 16)...)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	settings := launcherSettings{UILanguage: "ru", GameLanguage: "en", Generals: folder, ZeroHour: folder, Pack: path}
+	args, err := launcherArgs(settings)
+	if err != nil || len(args) != 4 {
+		t.Fatalf("English must not mount the pack even with Russian launcher: %q, %v", args, err)
+	}
+	settings.GameLanguage, settings.UILanguage = "ru", "en"
+	args, err = launcherArgs(settings)
+	if err != nil || len(args) != 6 || args[4] != "-imperium-language-pack" || args[5] != path {
+		t.Fatalf("expected literal absolute argument for Russian game: %q, %v", args, err)
+	}
+	if err := os.WriteFile(path, []byte("not-a-big-archive"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := launcherArgs(settings); err == nil {
+		t.Fatal("invalid archive accepted")
+	}
+}
+
+func TestLauncherSettingsPersistChoiceAndNotLaunchIntent(t *testing.T) {
+	dir := t.TempDir()
+	settings := launcherSettings{UILanguage: "ru", GameLanguage: "en", Launch: true}
+	if err := saveLauncherSettings(dir, settings); err != nil {
+		t.Fatal(err)
+	}
+	settings.UILanguage = "en"
+	if err := saveLauncherSettings(dir, settings); err != nil {
+		t.Fatal(err)
+	}
+	loaded := loadLauncherSettings(t.TempDir(), dir)
+	if loaded.UILanguage != "en" || loaded.GameLanguage != "en" || loaded.Launch {
+		t.Fatalf("unexpected persisted result: %+v", loaded)
+	}
+}
+
+func TestLauncherScriptFitsWindowsCommandLine(t *testing.T) {
+	const overhead = 100
+	if got := len(encodedPowerShell(windowsLauncherForm)) + overhead; got >= 32767 {
+		t.Fatalf("encoded launcher too long for Windows: %d", got)
+	}
+}

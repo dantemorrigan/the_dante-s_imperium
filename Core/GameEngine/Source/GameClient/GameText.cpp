@@ -43,7 +43,10 @@
 //         Includes
 //----------------------------------------------------------------------------
 
-#include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "PreRTS.h"
+#if RTS_ZEROHOUR
+#include "Common/ImperiumLanguagePack.h"
+#endif	// This must go first in EVERY cpp file in the GameEngine
 
 #include "GameClient/GameText.h"
 #include "Common/Language.h"
@@ -170,6 +173,11 @@ class GameTextManager : public GameTextInterface
 		StringInfo			*m_fallbackStringInfo;
 		StringLookUp		*m_fallbackStringLUT;
 		Int						m_fallbackTextCount;
+#if RTS_ZEROHOUR
+		StringInfo* m_localeStringInfo = nullptr;
+		StringLookUp* m_localeStringLUT = nullptr;
+		Int m_localeTextCount = 0;
+#endif
 		// GeneralsX @bugfix UnicodeApocalypse 10/09/2026 Overlay strings shipped by the official retail patch (Data\Patch.str) that the base CSF never got updated with.
 		StringInfo			*m_patchStringInfo;
 		StringLookUp		*m_patchStringLUT;
@@ -446,6 +454,43 @@ void GameTextManager::init()
 		m_language = originalLanguage;
 	}
 
+#if RTS_ZEROHOUR
+	// Separate from the normal CSF path; retain both installed English tables and loose overrides.
+	if (ImperiumLanguagePack::isMounted())
+	{
+		LanguageID ignoredLanguage = m_language;
+		Int count = 0;
+		const char* source = ImperiumLanguagePack::textLookupPath;
+		if (getCSFInfo(source, count, ignoredLanguage) && count > 0)
+		{
+			m_localeStringInfo = NEW StringInfo[count];
+			Int localeMaxLabelLen = m_maxLabelLen;
+			if (m_localeStringInfo != nullptr &&
+			    parseCSF(source, m_localeStringInfo, count, localeMaxLabelLen))
+			{
+				m_localeStringLUT = NEW StringLookUp[count];
+				if (m_localeStringLUT != nullptr)
+				{
+					m_maxLabelLen = max(m_maxLabelLen, localeMaxLabelLen);
+					m_localeTextCount = count;
+					for (Int i = 0; i < count; ++i)
+					{
+						m_localeStringLUT[i].info = &m_localeStringInfo[i];
+						m_localeStringLUT[i].label = &m_localeStringInfo[i].label;
+					}
+					qsort(m_localeStringLUT, count, sizeof(StringLookUp), compareLUT);
+					fprintf(stderr, "[Imperium language] %d translated labels ready; installed fallbacks retained.\n", count);
+				}
+			}
+			if (m_localeStringLUT == nullptr)
+			{
+				delete [] m_localeStringInfo;
+				m_localeStringInfo = nullptr;
+			}
+		}
+	}
+#endif
+
 	// GeneralsX @bugfix UnicodeApocalypse 10/09/2026 Merge data/patch.str, the retail patch's plain-text
 	// string overlay (e.g. Custom Missions, v1.05) that never got folded into generals.csf. Missing on
 	// unpatched installs, and expected to be absent then.
@@ -496,6 +541,14 @@ void GameTextManager::deinit()
 
 	delete [] m_stringLUT;
 	m_stringLUT = nullptr;
+
+#if RTS_ZEROHOUR
+	delete [] m_localeStringLUT;
+	m_localeStringLUT = nullptr;
+	delete [] m_localeStringInfo;
+	m_localeStringInfo = nullptr;
+	m_localeTextCount = 0;
+#endif
 
 	delete [] m_fallbackStringInfo;
 	m_fallbackStringInfo = nullptr;
@@ -1447,15 +1500,15 @@ UnicodeString GameTextManager::fetch( const Char *label, Bool *exists )
 	key.info = nullptr;
 	key.label = &lb;
 
-	// GeneralsX @bugfix UnicodeApocalypse 10/09/2026 Data\Patch.str is an override patch: it must win over the base
-	// CSF for any key it redefines, not just fill in keys the CSF is missing. Check it before the base table.
-	if ( m_patchStringLUT && m_patchTextCount )
+	lookUp = nullptr;
+#if RTS_ZEROHOUR
+	if (m_localeStringLUT && m_localeTextCount)
+		lookUp = (StringLookUp*) bsearch(&key, m_localeStringLUT, m_localeTextCount, sizeof(StringLookUp), compareLUT);
+#endif
+	// The retail patch still wins over the base CSF when the optional locale omits a label.
+	if (lookUp == nullptr && m_patchStringLUT && m_patchTextCount)
 	{
 		lookUp = (StringLookUp *) bsearch( &key, (void*) m_patchStringLUT, m_patchTextCount, sizeof(StringLookUp), compareLUT );
-	}
-	else
-	{
-		lookUp = nullptr;
 	}
 
 	if ( lookUp == nullptr )

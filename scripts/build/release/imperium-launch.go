@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // Public QuickMatch archive linked from the upstream GeneralsX wiki. No game
@@ -262,13 +264,6 @@ func ps(code string) string {
 	}
 	return strings.TrimSpace(strings.TrimPrefix(string(b), "\ufeff"))
 }
-func pick(zero bool) string {
-	prompt := "Choose your original Command and Conquer Generals folder (INI.big)"
-	if zero {
-		prompt = "Choose your original Zero Hour folder (INIZH.big)"
-	}
-	return ps("Add-Type -AssemblyName System.Windows.Forms; $d=New-Object Windows.Forms.FolderBrowserDialog; $d.Description='" + prompt + "'; if ($d.ShowDialog() -eq 'OK') {$d.SelectedPath}")
-}
 func exists(dir, file string) bool {
 	if dir == "" {
 		return false
@@ -276,16 +271,17 @@ func exists(dir, file string) bool {
 	f, e := os.Stat(filepath.Join(dir, file))
 	return e == nil && f.Mode().IsRegular()
 }
-func find(base string, zero bool) string {
+func find(base, configDir string, zero bool) string {
 	file, env, key := "INI.big", "CNC_GENERALS_PATH", "generals-folder.txt"
 	names := []string{"Command and Conquer Generals", "Command & Conquer Generals", "Generals"}
 	if zero {
 		file, env, key = "INIZH.big", "CNC_GENERALS_ZH_PATH", "zero-hour-folder.txt"
 		names = []string{"Command and Conquer Generals - Zero Hour", "Command & Conquer Generals Zero Hour", "GeneralsZH", "GeneralsMD"}
 	}
-	config, _ := os.UserConfigDir()
-	configDir := filepath.Join(config, "Imperium Zero Hour")
-	saved, _ := os.ReadFile(filepath.Join(configDir, key))
+	var saved []byte
+	if configDir != "" {
+		saved, _ = os.ReadFile(filepath.Join(configDir, key))
+	}
 	candidates := []string{os.Getenv(env), strings.TrimSpace(string(saved)), base}
 	for _, r := range []string{base, filepath.Dir(base), filepath.Join(os.Getenv("ProgramFiles(x86)"), "EA Games"), filepath.Join(os.Getenv("ProgramFiles(x86)"), "Steam", "steamapps", "common"), filepath.Join(os.Getenv("ProgramFiles"), "EA Games"), filepath.Join(os.Getenv("ProgramFiles"), "EA Games", "Command & Conquer The Ultimate Collection")} {
 		for _, n := range names {
@@ -297,14 +293,347 @@ func find(base string, zero bool) string {
 			return p
 		}
 	}
-	if p := pick(zero); exists(p, file) {
-		if config != "" && os.MkdirAll(configDir, 0755) == nil {
-			_ = os.WriteFile(filepath.Join(configDir, key), []byte(p), 0644)
-		}
-		return p
-	}
 	return ""
 }
+
+type launcherSettings struct {
+	UILanguage   string
+	GameLanguage string
+	Generals     string
+	ZeroHour     string
+	Pack         string
+	Launch       bool
+}
+
+func loadLauncherSettings(base, configDir string) launcherSettings {
+	settings := launcherSettings{}
+	if configDir != "" {
+		if data, err := os.ReadFile(filepath.Join(configDir, "launcher.json")); err == nil {
+			if json.Unmarshal(data, &settings) != nil {
+				settings = launcherSettings{}
+			}
+		}
+	}
+	settings.Launch = false
+	if !filepath.IsAbs(settings.Generals) || !exists(settings.Generals, "INI.big") {
+		settings.Generals = find(base, configDir, false)
+	}
+	if !filepath.IsAbs(settings.ZeroHour) || !exists(settings.ZeroHour, "INIZH.big") {
+		settings.ZeroHour = find(base, configDir, true)
+	}
+	if settings.GameLanguage != "ru" || !languagePackValid(settings.Pack) {
+		settings.GameLanguage = "en"
+	}
+	return settings
+}
+
+func saveLauncherSettings(configDir string, settings launcherSettings) error {
+	if configDir == "" {
+		return errors.New("configuration folder unavailable")
+	}
+	if err := os.MkdirAll(configDir, 0700); err != nil {
+		return err
+	}
+	settings.Launch = false
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(configDir, "launcher-*.json")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(configDir, "launcher.json"))
+}
+
+func languagePackValid(path string) bool {
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".big") {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 16 || info.Size() > 1<<30 {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var header [16]byte
+	if _, err = io.ReadFull(f, header[:]); err != nil {
+		return false
+	}
+	return supportedLanguagePackHeader(header, info.Size())
+}
+
+func supportedLanguagePackHeader(header [16]byte, size int64) bool {
+	count := binary.BigEndian.Uint32(header[8:12])
+	start := int64(binary.BigEndian.Uint32(header[12:16]))
+	return string(header[:4]) == "BIGF" && int64(binary.LittleEndian.Uint32(header[4:8])) == size &&
+		count >= 1 && count <= 20000 && start > 16 && start <= size && start <= 8<<20
+}
+
+func launcherArgs(settings launcherSettings) ([]string, error) {
+	args := []string{"-assetPath", settings.ZeroHour, "-generalsAssetPath", settings.Generals}
+	if settings.GameLanguage == "ru" {
+		if !languagePackValid(settings.Pack) {
+			return nil, errors.New("Russian language pack is missing or is not a BIG file")
+		}
+		args = append(args, "-imperium-language-pack", settings.Pack)
+	}
+	return args, nil
+}
+
+func encodedPowerShell(script string) string {
+	units := utf16.Encode([]rune(script))
+	data := make([]byte, len(units)*2)
+	for i, unit := range units {
+		data[2*i], data[2*i+1] = byte(unit), byte(unit>>8)
+	}
+	return base64.StdEncoding.EncodeToString(data)
+}
+
+func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
+	input, err := json.Marshal(settings)
+	if err != nil {
+		return settings, err
+	}
+	// The command is entirely static. Only the JSON data travels through stdin,
+	// so paths including quotes, Unicode and metacharacters aren't interpreted.
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", encodedPowerShell(windowsLauncherForm))
+	cmd.Stdin = bytes.NewReader(input)
+	output, err := cmd.Output()
+	if err != nil {
+		return settings, fmt.Errorf("could not open the Windows launcher: %w", err)
+	}
+	if err := json.Unmarshal(bytes.TrimPrefix(bytes.TrimSpace(output), []byte{0xef, 0xbb, 0xbf}), &settings); err != nil {
+		return settings, fmt.Errorf("could not read settings from the Windows launcher: %w", err)
+	}
+	return settings, nil
+}
+
+const windowsLauncherForm = `
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[Windows.Forms.Application]::EnableVisualStyles()
+$prefs = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$prefs.Launch = $false
+if ($prefs.UILanguage -notin @('en','ru')) {
+  $prefs.UILanguage = 'en'
+  if ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ru') { $prefs.UILanguage = 'ru' }
+}
+
+$copy = @{
+  en = @{
+    browser='Launcher language'; game='Game language'; heading='Original game data';
+    generals='Original Generals folder'; zero='Original Zero Hour folder'; pack='Russian language pack (.big)';
+    missing='Not selected'; browse='Browse…'; play='Launch Zero Hour'; cancel='Close';
+    en='English'; ru='Russian'; big='BIG archives (*.big)|*.big';
+    genPick='Choose the original Generals folder containing INI.big.';
+    zhPick='Choose the original Zero Hour folder containing INIZH.big.';
+    packPick='Choose your Russian language pack for Zero Hour'; badGen='The selected folder does not contain INI.big.';
+    badZh='The selected folder does not contain INIZH.big.'; badPack='Choose a readable Zero Hour BIGF archive with Russian text.';
+    help='Select both original games. To play in Russian, choose your own language pack. Nothing is copied.';
+    missingPack='A Russian BIG archive is required to start in Russian.'
+  };
+  ru = @{
+    browser='Язык лаунчера'; game='Язык игры'; heading='Файлы оригинальной игры';
+    generals='Папка оригинальной Generals'; zero='Папка оригинальной Zero Hour'; pack='Русский языковой пакет (.big)';
+    missing='Не выбрано'; browse='Обзор…'; play='Запустить Zero Hour'; cancel='Закрыть';
+    en='Английский'; ru='Русский'; big='Архивы BIG (*.big)|*.big';
+    genPick='Выбери папку оригинальной Generals с файлом INI.big.';
+    zhPick='Выбери папку оригинальной Zero Hour с файлом INIZH.big.';
+    packPick='Выбор русского пакета для Zero Hour'; badGen='В выбранной папке нет INI.big.';
+    badZh='В выбранной папке нет INIZH.big.'; badPack='Нужен читаемый архив Zero Hour в формате BIGF с русским текстом.';
+    help='Выбери папки обеих игр. Для русского языка укажи свой языковой пакет. Файлы не копируются.';
+    missingPack='Для запуска на русском укажи архив BIG.'
+  }
+}
+
+function Is-Original([string]$path, [string]$name) {
+  return ($path -ne '' -and [IO.Path]::IsPathRooted($path) -and [IO.File]::Exists([IO.Path]::Combine($path, $name)))
+}
+function Is-Pack([string]$path) {
+  if ($path -eq '' -or [IO.Path]::GetExtension($path) -ine '.big' -or -not [IO.Path]::IsPathRooted($path)) { return $false }
+  try {
+    $stream = [IO.File]::OpenRead($path)
+    try {
+      if ($stream.Length -lt 16 -or $stream.Length -gt 1GB) { return $false }
+      $header = New-Object byte[] 16
+      if ($stream.Read($header,0,16) -ne 16) { return $false }
+      if ([Text.Encoding]::ASCII.GetString($header,0,4) -ne 'BIGF' -or
+          [BitConverter]::ToUInt32($header,4) -ne $stream.Length) { return $false }
+      $count = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($header,8))
+      $start = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($header,12))
+      return ($count -ge 1 -and $count -le 20000 -and $start -gt 16 -and $start -le $stream.Length -and $start -le 8MB)
+    } finally { $stream.Dispose() }
+  } catch { return $false }
+}
+$form = New-Object Windows.Forms.Form
+$form.Text = 'Imperium Zero Hour'
+$form.StartPosition = 'CenterScreen'
+$form.ClientSize = New-Object Drawing.Size(690,442)
+$form.FormBorderStyle = 'FixedDialog'
+$form.MaximizeBox = $false
+$form.AutoScaleMode = 'Dpi'
+$form.Font = New-Object Drawing.Font('Segoe UI',10)
+$form.BackColor = [Drawing.ColorTranslator]::FromHtml('#141920')
+$form.ForeColor = [Drawing.ColorTranslator]::FromHtml('#EDF1F5')
+function New-Label([int]$x, [int]$y, [int]$w, [int]$h) {
+  $c = New-Object Windows.Forms.Label
+  $c.Location = New-Object Drawing.Point($x,$y)
+  $c.Size = New-Object Drawing.Size($w,$h)
+  $form.Controls.Add($c)
+  return $c
+}
+function New-Button([int]$x, [int]$y, [int]$w) {
+  $c = New-Object Windows.Forms.Button
+  $c.Location = New-Object Drawing.Point($x,$y)
+  $c.Size = New-Object Drawing.Size($w,38)
+  $c.FlatStyle = 'Flat'
+  $form.Controls.Add($c)
+  return $c
+}
+function New-Combo([int]$x, [int]$y) {
+  $c = New-Object Windows.Forms.ComboBox
+  $c.Location = New-Object Drawing.Point($x,$y)
+  $c.Size = New-Object Drawing.Size(190,28)
+  $c.DropDownStyle = 'DropDownList'
+  $form.Controls.Add($c)
+  return $c
+}
+$banner = New-Label 24 16 640 43
+$banner.Font = New-Object Drawing.Font('Segoe UI',24,[Drawing.FontStyle]::Bold)
+$banner.Text = 'ZERO HOUR'
+$banner.ForeColor = [Drawing.ColorTranslator]::FromHtml('#FFAD5C')
+$uiLabel = New-Label 24 66 192 22
+$uiCombo = New-Combo 24 88
+[void]$uiCombo.Items.AddRange(@('English','Русский'))
+$uiCombo.SelectedIndex = [int]($prefs.UILanguage -eq 'ru')
+$gameLabel = New-Label 237 66 200 22
+$gameCombo = New-Combo 237 88
+$section = New-Label 24 129 640 26
+$section.Font = New-Object Drawing.Font('Segoe UI',12,[Drawing.FontStyle]::Bold)
+$genLabel = New-Label 24 165 490 20
+$genPath = New-Label 24 186 505 27
+$genPath.AutoEllipsis = $true
+$genButton = New-Button 552 171 114
+$zhLabel = New-Label 24 222 490 20
+$zhPath = New-Label 24 243 505 27
+$zhPath.AutoEllipsis = $true
+$zhButton = New-Button 552 228 114
+$packLabel = New-Label 24 279 490 20
+$packPath = New-Label 24 300 505 27
+$packPath.AutoEllipsis = $true
+$packButton = New-Button 552 285 114
+$help = New-Label 24 337 646 41
+$playButton = New-Button 452 385 214
+$playButton.BackColor = [Drawing.ColorTranslator]::FromHtml('#FFAD5C')
+$playButton.ForeColor = [Drawing.ColorTranslator]::FromHtml('#10151A')
+$closeButton = New-Button 24 385 127
+$form.AcceptButton = $playButton
+$form.CancelButton = $closeButton
+
+function Refresh-Paths {
+  $t = $copy[$prefs.UILanguage]
+  $genPath.Text = if ($prefs.Generals) { $prefs.Generals } else { $t.missing }
+  $zhPath.Text = if ($prefs.ZeroHour) { $prefs.ZeroHour } else { $t.missing }
+  $packPath.Text = if ($prefs.Pack) { $prefs.Pack } else { $t.missing }
+  $playButton.Enabled = (Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big') -and ($prefs.GameLanguage -ne 'ru' -or (Is-Pack $prefs.Pack))
+  $help.Text = if ($prefs.GameLanguage -eq 'ru' -and -not (Is-Pack $prefs.Pack)) { $t.missingPack } else { $t.help }
+}
+function Translate {
+  $t = $copy[$prefs.UILanguage]
+  $uiLabel.Text = $t.browser
+  $gameLabel.Text = $t.game
+  $section.Text = $t.heading
+  $genLabel.Text = $t.generals
+  $zhLabel.Text = $t.zero
+  $packLabel.Text = $t.pack
+  $genButton.Text = $zhButton.Text = $packButton.Text = $t.browse
+  $closeButton.Text = $t.cancel
+  $playButton.Text = $t.play
+  $selectedGame = [int]($prefs.GameLanguage -eq 'ru')
+  $gameCombo.Items.Clear()
+  [void]$gameCombo.Items.AddRange(@($t.en,$t.ru))
+  $gameCombo.SelectedIndex = $selectedGame
+  Refresh-Paths
+}
+function Pick-Original([bool]$isZH) {
+  $t = $copy[$prefs.UILanguage]
+  $dialog = New-Object Windows.Forms.FolderBrowserDialog
+  $dialog.ShowNewFolderButton = $false
+  if ($isZH) {
+    $dialog.Description = $t.zhPick
+    $dialog.SelectedPath = $prefs.ZeroHour
+    $filename = 'INIZH.big'; $bad = $t.badZh
+  } else {
+    $dialog.Description = $t.genPick
+    $dialog.SelectedPath = $prefs.Generals
+    $filename = 'INI.big'; $bad = $t.badGen
+  }
+  try {
+    if ($dialog.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) { return }
+    if (-not (Is-Original $dialog.SelectedPath $filename)) {
+      [void][Windows.Forms.MessageBox]::Show($form,$bad,$form.Text)
+      return
+    }
+    if ($isZH) { $prefs.ZeroHour = $dialog.SelectedPath } else { $prefs.Generals = $dialog.SelectedPath }
+    Refresh-Paths
+  } finally { $dialog.Dispose() }
+}
+$genButton.Add_Click({ Pick-Original $false })
+$zhButton.Add_Click({ Pick-Original $true })
+$packButton.Add_Click({
+  $t = $copy[$prefs.UILanguage]
+  $dialog = New-Object Windows.Forms.OpenFileDialog
+  $dialog.Title = $t.packPick
+  $dialog.Filter = $t.big
+  $dialog.CheckFileExists = $true
+  $dialog.Multiselect = $false
+  if ($prefs.Pack) { $dialog.FileName = $prefs.Pack }
+  try {
+    if ($dialog.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) { return }
+    if (-not (Is-Pack $dialog.FileName)) {
+      [void][Windows.Forms.MessageBox]::Show($form,$t.badPack,$form.Text)
+      return
+    }
+    $prefs.Pack = $dialog.FileName
+    Refresh-Paths
+  } finally { $dialog.Dispose() }
+})
+$gameCombo.Add_SelectedIndexChanged({
+  if ($gameCombo.SelectedIndex -lt 0) { return }
+  $prefs.GameLanguage = if ($gameCombo.SelectedIndex -eq 1) { 'ru' } else { 'en' }
+  Refresh-Paths
+})
+$uiCombo.Add_SelectedIndexChanged({
+  $prefs.UILanguage = if ($uiCombo.SelectedIndex -eq 1) { 'ru' } else { 'en' }
+  Translate
+})
+$closeButton.Add_Click({ $form.Close() })
+$playButton.Add_Click({
+  Refresh-Paths
+  if ($playButton.Enabled) {
+    $prefs.Launch = $true
+    $form.Close()
+  }
+})
+Translate
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+[Console]::WriteLine(($prefs | ConvertTo-Json -Compress))
+`
 
 // Match the Windows engine's Documents folder and UserDataLeafName lookup,
 // including the 32-bit registry view used by original installations.
@@ -370,24 +699,57 @@ func run() error {
 		return e
 	}
 	base := filepath.Dir(exe)
+	configDir, _ := os.UserConfigDir()
+	if configDir != "" {
+		configDir = filepath.Join(configDir, "Imperium Zero Hour")
+	}
+	settings, e := showWindowsLauncher(loadLauncherSettings(base, configDir))
+	if e != nil {
+		return e
+	}
+	if e := saveLauncherSettings(configDir, settings); e != nil {
+		msg := "Could not save launcher settings:"
+		if settings.UILanguage == "ru" {
+			msg = "Не удалось сохранить настройки лаунчера:"
+		}
+		fmt.Fprintln(os.Stderr, msg, e)
+	}
+	if !settings.Launch {
+		return nil
+	}
+	gen, zh := settings.Generals, settings.ZeroHour
+	if !filepath.IsAbs(gen) || !exists(gen, "INI.big") || !filepath.IsAbs(zh) || !exists(zh, "INIZH.big") {
+		if settings.UILanguage == "ru" {
+			return errors.New("нужны папки оригинальных Generals и Zero Hour")
+		}
+		return errors.New("original Generals and Zero Hour data folders are required")
+	}
+	args, e := launcherArgs(settings)
+	if e != nil {
+		if settings.UILanguage == "ru" {
+			return errors.New("русский языковой пакет отсутствует или не является архивом BIG")
+		}
+		return e
+	}
 	maps, mapError := windowsMapsDir(ps(windowsProfileQuery))
 	if mapError == nil {
 		mapError = install(maps, local)
 	}
 	if mapError != nil {
-		fmt.Fprintln(os.Stderr, "QuickMatch maps not installed:", mapError)
-		fmt.Fprintln(os.Stderr, "See https://generalsx.org/maps. Offline and LAN can run without them.")
-	}
-	gen, zh := find(base, false), find(base, true)
-	if gen == "" || zh == "" {
-		return errors.New("original Generals and Zero Hour data folders are required")
+		if settings.UILanguage == "ru" {
+			fmt.Fprintln(os.Stderr, "Не удалось установить карты QuickMatch:", mapError)
+			fmt.Fprintln(os.Stderr, "Карты: https://generalsx.org/maps. Одиночная игра и локальная сеть работают без них.")
+		} else {
+			fmt.Fprintln(os.Stderr, "QuickMatch maps not installed:", mapError)
+			fmt.Fprintln(os.Stderr, "See https://generalsx.org/maps. Offline and LAN can run without them.")
+		}
 	}
 	_ = os.Setenv("CNC_GENERALS_PATH", gen)
 	_ = os.Setenv("CNC_GENERALS_ZH_PATH", zh)
 	if info, e := os.Stat(filepath.Join(base, "fonts")); e == nil && info.IsDir() {
 		_ = os.Setenv("GX_BUNDLE_FONTS", filepath.Join(base, "fonts"))
 	}
-	cmd := exec.Command(filepath.Join(base, "GeneralsXZH.exe"), "-assetPath", zh, "-generalsAssetPath", gen)
+	cmd := exec.Command(filepath.Join(base, "GeneralsXZH.exe"), args...)
 	cmd.Dir = base
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

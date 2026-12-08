@@ -57,6 +57,7 @@ public:
 	void					setSearchPriority( Int new_priority );	///< Set this archive file's search priority
 	void					close();													///< Close this archive file
 	void									attachFile(File *file);
+	void attachVerifiedFile(File *file, const FileInfo& sourceInfo);
 
 	void									getFileListInDirectory(const AsciiString& currentDirectory, const AsciiString& originalDirectory, const AsciiString& searchName, FilenameList &filenameList, Bool searchSubdirectories) const;
 

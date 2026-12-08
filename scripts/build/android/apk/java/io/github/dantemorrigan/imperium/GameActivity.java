@@ -193,8 +193,15 @@ public final class GameActivity extends SDLActivity {
 
     @Override protected String[] getArguments() {
         File root = getFilesDir();
-        return new String[] {"-setCwd", root.getAbsolutePath(),
-            "-generalsAssetPath", new File(root, "Generals").getAbsolutePath(),
-            "-assetPath", new File(root, "GeneralsZH").getAbsolutePath()};
+        java.util.List<String> arguments = new java.util.ArrayList<>();
+        java.util.Collections.addAll(arguments, "-setCwd", root.getAbsolutePath(),
+                "-generalsAssetPath", new File(root, "Generals").getAbsolutePath(),
+                "-assetPath", new File(root, "GeneralsZH").getAbsolutePath());
+        LauncherPreferences preferences = new LauncherPreferences(this);
+        if (preferences.russianGame()) {
+            arguments.add("-imperium-language-pack");
+            arguments.add(preferences.languageArchive().getAbsolutePath());
+        }
+        return arguments.toArray(new String[0]);
     }
 }

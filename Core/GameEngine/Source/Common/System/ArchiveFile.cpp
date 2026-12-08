@@ -198,6 +198,13 @@ void ArchiveFile::attachFile(File *file)
 	}
 }
 
+void ArchiveFile::attachVerifiedFile(File *file, const FileInfo& sourceInfo)
+{
+	if (m_file != nullptr) m_file->close();
+	m_file = file;
+	m_fileInfo = sourceInfo;
+}
+
 const ArchivedFileInfo * ArchiveFile::getArchivedFileInfo(const AsciiString& filename) const
 {
 	const DetailedArchivedDirectoryInfo *dirInfo = &m_rootDirectory;

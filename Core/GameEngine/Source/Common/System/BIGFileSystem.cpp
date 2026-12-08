@@ -37,6 +37,9 @@
 #include "Common/GameMemory.h"
 #include "Common/LocalFileSystem.h"
 #include "Common/Registry.h"
+#if RTS_ZEROHOUR
+#include "Common/ImperiumLanguagePack.h"
+#endif
 
 #include "Utility/endian_compat.h"
 
@@ -56,6 +59,17 @@
 #include <mach-o/dyld.h>
 #endif
 
+
+#if RTS_ZEROHOUR
+namespace ImperiumLanguagePack {
+static std::string selectedFilePath;
+static bool mounted = false;
+bool isMounted() { return mounted; }
+void setFilePath(const char* path) {
+	selectedFilePath = path;
+}
+}
+#endif
 
 static const char BIGFileIdentifier[] = { 'B', 'I', 'G', 'F' };
 
@@ -715,6 +729,9 @@ BIGFileSystem::BIGFileSystem() : ArchiveFileSystem() {
 }
 
 BIGFileSystem::~BIGFileSystem() {
+#if RTS_ZEROHOUR
+	ImperiumLanguagePack::mounted = false;
+#endif
 }
 
 void BIGFileSystem::init() {
@@ -1050,4 +1067,79 @@ void BIGFileSystem::loadMods()
 		(void)ret;
 		DEBUG_ASSERTLOG(ret, ("loadArchiveFilesFromDirectory(%s) returned FALSE!", TheGlobalData->m_modDir.str()));
 	}
+#if RTS_ZEROHOUR
+	// A language pack is intentionally never mounted via the general mod path.
+	// Build an index containing presentation resources only after full validation.
+	const auto& selected = ImperiumLanguagePack::selectedFilePath;
+	if (!selected.empty())
+	{
+		const auto warn = [](const char* reason) {
+			fprintf(stderr, "[Imperium language] Pack not loaded: %s. Using installed language.\n", reason);
+		};
+		const auto path = std::filesystem::u8path(selected);
+		std::error_code ec;
+		auto ext = path.extension().u8string();
+		for (auto& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+		if (!path.is_absolute() ||
+		    ext != u8".big" ||
+		    !std::filesystem::is_regular_file(path, ec))
+		{
+			warn("expected a readable .big file at an absolute path");
+			return;
+		}
+		const AsciiString engineLanguage = GetRegistryLanguage();
+		// The package carries an English-layout overlay (the supported retail baseline).
+		if (engineLanguage.compareNoCase("english") != 0)
+		{
+			warn("language packs require the English base game files");
+			return;
+		}
+		// A stable synthetic name is deliberately different from a user mod or retail BIG.
+		const AsciiString archiveKey(ImperiumLanguagePack::archiveKey);
+		if (m_archiveFileMap.find(archiveKey) != m_archiveFileMap.end())
+			return;
+		int access = File::READ | File::BINARY;
+#ifdef _WIN32
+		access |= ImperiumLanguagePack::utf8ReadOnlyFilePath;
+#endif
+		File* file = TheLocalFileSystem->openFile(selected.c_str(), access);
+		if (file == nullptr)
+		{
+			warn("cannot open the file");
+			return;
+		}
+		const int size = file->size();
+		const auto pack = ImperiumLanguagePack::readPack(size < 0 ? 0u : static_cast<unsigned>(size),
+			[file](std::uint32_t offset, void* dest, std::size_t count) {
+				return file->seek(static_cast<Int>(offset), File::START) == static_cast<Int>(offset) &&
+				       file->read(dest, static_cast<Int>(count)) == static_cast<Int>(count);
+			});
+		if (pack.error != nullptr)
+		{
+			file->close();
+			warn(pack.error);
+			return;
+		}
+		ArchiveFile* overlay = NEW ArchiveFile(archiveKey, AsciiString::TheEmptyString);
+		for (const auto& pair : pack.files)
+		{
+			const std::string virtualPath = pair.first == ImperiumLanguagePack::textPath
+				? ImperiumLanguagePack::textLookupPath : pair.first;
+			const auto split = virtualPath.rfind('/');
+			ArchivedFileInfo info;
+			info.m_archiveFilename = archiveKey;
+			info.m_filename = virtualPath.c_str() + split + 1;
+			info.m_offset = pair.second.offset;
+			info.m_size = pair.second.size;
+			overlay->addFile(AsciiString(virtualPath.substr(0, split).c_str()), &info);
+		}
+		FileInfo sourceInfo;
+		sourceInfo.sizeLow = size;
+		overlay->attachVerifiedFile(file, sourceInfo);
+		loadIntoDirectoryTree(overlay, TRUE);
+		m_archiveFileMap[archiveKey] = overlay;
+		ImperiumLanguagePack::mounted = true;
+		fprintf(stderr, "[Imperium language] Russian text and %zu optional audio assets mounted.\n", pack.files.size() - 1);
+	}
+#endif
 }

@@ -34,6 +34,9 @@
 
 #include <algorithm>
 #include <filesystem>
+#if defined(_WIN32) && RTS_ZEROHOUR
+#include "Common/ImperiumLanguagePack.h"
+#endif
 
 #ifndef _WIN32
 // GeneralsX @bugfix felipebraz 23/03/2026 Asset root fallback path for loose file lookups.
@@ -196,6 +199,19 @@ File * StdLocalFileSystem::openFile(const Char *filename, Int access, size_t buf
 		return nullptr;
 	}
 
+#if defined(_WIN32) && RTS_ZEROHOUR
+	if (access & ImperiumLanguagePack::utf8ReadOnlyFilePath)
+	{
+		auto* file = newInstance(StdLocalFile);
+		if (!file->open(filename, access, bufferSize))
+		{
+			deleteInstance(file);
+			return nullptr;
+		}
+		file->deleteOnClose();
+		return file;
+	}
+#endif
 	std::filesystem::path path = fixFilenameFromWindowsPath(filename, access);
 
 	if (path.empty()) {

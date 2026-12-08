@@ -1,6 +1,8 @@
 package io.github.dantemorrigan.imperium;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Insets;
@@ -10,10 +12,7 @@ import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.view.WindowInsets;
-import android.widget.Button;
-import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -22,43 +21,42 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
+import io.github.dantemorrigan.imperium.LauncherStrings.Key;
+
+import static io.github.dantemorrigan.imperium.LauncherStrings.Key.*;
+
 public final class SetupActivity extends Activity {
     private static final int GENERALS = 101;
     private static final int ZERO_HOUR = 102;
     private static final int ZERO_HOUR_MOVIES = 103;
+    private static final int LANGUAGE_ARCHIVE = 104;
     private static final String[] DOCUMENT_COLUMNS = {Document.COLUMN_DOCUMENT_ID,
             Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
     private static final String COMPLETE = ".import-complete";
-    private TextView status;
-    private Button selectGenerals, selectZeroHour, selectMovies, play;
+    private LauncherScreen screen;
+    private LauncherPreferences preferences;
+    private LauncherStrings strings;
+    private Key detail;
+    private Object[] detailArgs = {};
+    private boolean detailFailed;
     private boolean importing;
+    private boolean launching;
+    private boolean engineStarted;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         logRendererDiagnostics();
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        int px = (int) (24 * getResources().getDisplayMetrics().density);
-        panel.setPadding(px, px, px, px);
-        status = new TextView(this);
-        panel.addView(status);
-        selectGenerals = button(panel, "Import Generals folder", () -> choose(GENERALS));
-        selectZeroHour = button(panel, "Import Zero Hour 1.04 folder", () -> choose(ZERO_HOUR));
-        selectMovies = button(panel, "Import Zero Hour movies", () -> {
-            refresh("Choose the Zero Hour folder containing Data/English/Movies or Data/Movies.");
-            choose(ZERO_HOUR_MOVIES);
-        });
-        play = button(panel, "Play LAN test build", () -> {
-            try {
-                stageFonts();
-                refreshEngineOverlay();
-                startActivity(new Intent(this, GameActivity.class));
-            } catch (IOException e) {
-                refresh("Could not prepare bundled engine files: " + e.getMessage());
-            }
-        });
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(panel);
+        preferences = new LauncherPreferences(this);
+        showLauncher(0);
+    }
+
+    private void showLauncher(int scrollPosition) {
+        strings = new LauncherStrings(preferences.launcherLocale());
+        screen = new LauncherScreen(this, strings, this::launchGame, () -> choose(GENERALS),
+                () -> choose(ZERO_HOUR), () -> choose(ZERO_HOUR_MOVIES),
+                this::chooseLauncherLanguage, this::chooseGameLanguage, () -> choose(LANGUAGE_ARCHIVE));
+        ScrollView scroll = screen.view();
+        getWindow().getDecorView().setSystemUiVisibility(0); // light icons on the dark launcher
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             scroll.setOnApplyWindowInsetsListener((view, insets) -> {
                 Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -67,7 +65,77 @@ public final class SetupActivity extends Activity {
             });
         }
         setContentView(scroll);
-        refresh("Choose your own original game folders. No EA game data are included.");
+        scroll.requestApplyInsets();
+        if (scrollPosition > 0) scroll.post(() -> scroll.scrollTo(0, scrollPosition));
+        updateScreen();
+    }
+
+    private void chooseLauncherLanguage() {
+        String[] language = {LauncherPreferences.SYSTEM, LauncherPreferences.EN, LauncherPreferences.RU};
+        int selected = LauncherPreferences.EN.equals(preferences.launcherLanguage()) ? 1
+                : LauncherPreferences.RU.equals(preferences.launcherLanguage()) ? 2 : 0;
+        new AlertDialog.Builder(this).setTitle(strings.tr(LAUNCHER_LANGUAGE))
+                .setSingleChoiceItems(new String[]{strings.tr(SYSTEM), "English", "Русский"}, selected,
+                        (dialog, index) -> {
+                            dialog.dismiss();
+                            preferences.launcherLanguage(language[index]);
+                            showLauncher(screen.view().getScrollY());
+                        })
+                .setNegativeButton(strings.tr(CANCEL), null).show();
+    }
+
+    private void chooseGameLanguage() {
+        new AlertDialog.Builder(this).setTitle(strings.tr(GAME_LANGUAGE))
+                .setSingleChoiceItems(new String[]{"English", "Русский"}, preferences.russianGame() ? 1 : 0,
+                        (dialog, index) -> {
+                            dialog.dismiss();
+                            if (index == 1 && !preferences.hasLanguageArchive()) {
+                                refresh(PACK_REQUIRED, true);
+                                screen.revealStatus();
+                                return;
+                            }
+                            preferences.russianGame(index == 1);
+                            refresh(index == 1 ? GAME_RUSSIAN_SELECTED : GAME_ENGLISH_SELECTED, false);
+                            screen.revealStatus();
+                        })
+                .setNegativeButton(strings.tr(CANCEL), null).show();
+    }
+
+    private void launchGame() {
+        if (importing || launching || !ready(GENERALS) || !ready(ZERO_HOUR)) return;
+        launching = true;
+        refresh(PREPARE_FILES, false);
+        new Thread(() -> {
+            boolean failure = false;
+            try {
+                // Keep the existing profile and archives; refresh only bundled assets.
+                stageFonts();
+                refreshEngineOverlay();
+            } catch (IOException e) {
+                android.util.Log.w("Imperium", "Launch preparation failed", e);
+                failure = true;
+            }
+            final boolean result = failure;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (result) {
+                    launching = false;
+                    refresh(PREPARE_FAILED, true);
+                } else {
+                    engineStarted = true;
+                    startActivity(new Intent(this, GameActivity.class));
+                }
+            });
+        }, "Imperium launch preparation").start();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (engineStarted) {
+            engineStarted = false;
+            launching = false;
+            refresh(null, false);
+        }
     }
 
     // Print only recent renderer warnings, for a failed LAN QA launch.
@@ -89,56 +157,100 @@ public final class SetupActivity extends Activity {
         }
     }
 
-    private Button button(LinearLayout panel, String label, Runnable click) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setOnClickListener(v -> click.run());
-        panel.addView(b);
-        return b;
-    }
-
     private File dir(int request) { return new File(getFilesDir(), request == GENERALS ? "Generals" : "GeneralsZH"); }
     private boolean ready(int request) { return new File(dir(request), COMPLETE).isFile(); }
 
-    private void refresh(String detail) {
-        if (isDestroyed()) return;
-        status.setText(detail + "\n\nGenerals: " + (ready(GENERALS) ? "ready" : "not imported")
-                + "\nZero Hour: " + (ready(ZERO_HOUR) ? "ready" : "not imported"));
-        selectGenerals.setEnabled(!importing);
-        selectZeroHour.setEnabled(!importing);
-        selectMovies.setEnabled(!importing && ready(ZERO_HOUR));
-        play.setEnabled(!importing && ready(GENERALS) && ready(ZERO_HOUR));
+    private static boolean containsMovies(File folder) {
+        String[] clips = folder.list((dir, name) -> {
+            String lower = name.toLowerCase(Locale.ROOT);
+            return lower.endsWith(".bik") || lower.endsWith(".bik.bak");
+        });
+        return clips != null && clips.length > 0;
+    }
+
+    private boolean moviesReady() {
+        File data = new File(dir(ZERO_HOUR), "Data");
+        if (containsMovies(new File(data, "Movies"))) return true;
+        File[] languageFolders = data.listFiles(File::isDirectory);
+        if (languageFolders != null)
+            for (File language : languageFolders)
+                if (containsMovies(new File(language, "Movies"))) return true;
+        return false;
+    }
+
+    private void refresh(Key detail, boolean failed, Object... args) {
+        this.detail = detail;
+        detailFailed = failed;
+        detailArgs = args;
+        updateScreen();
+    }
+
+    private void updateScreen() {
+        if (isDestroyed() || screen == null) return;
+        boolean zhReady = ready(ZERO_HOUR);
+        screen.update(ready(GENERALS), zhReady, zhReady && moviesReady(),
+                importing || launching, launching, detailFailed,
+                detail == null ? null : strings.tr(detail, detailArgs),
+                preferences.launcherLanguage(), preferences.russianGame(), preferences.hasLanguageArchive());
     }
 
     private void choose(int request) {
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), request);
+        final Intent picker = new Intent(request == LANGUAGE_ARCHIVE
+                ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (request == LANGUAGE_ARCHIVE)
+            picker.addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"); // SAF providers label .big inconsistently
+        try {
+            startActivityForResult(picker, request);
+        } catch (ActivityNotFoundException e) {
+            refresh(PICKER_FAILED, true);
+            screen.revealStatus();
+        }
     }
 
     @Override public void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if ((request != GENERALS && request != ZERO_HOUR && request != ZERO_HOUR_MOVIES) || result != RESULT_OK
-                || data == null || data.getData() == null || importing) return;
-        Uri tree = data.getData();
+        if ((request != GENERALS && request != ZERO_HOUR && request != ZERO_HOUR_MOVIES
+                && request != LANGUAGE_ARCHIVE) || result != RESULT_OK
+                || data == null || data.getData() == null || importing || launching) return;
+        Uri source = data.getData();
         importing = true;
-        refresh(request == ZERO_HOUR_MOVIES ? "Copying Zero Hour movies into app storage…"
-                : "Copying the game archives into app storage…");
+        refresh(request == LANGUAGE_ARCHIVE ? COPY_PACK : request == ZERO_HOUR_MOVIES ? COPY_MOVIES
+                : request == GENERALS ? COPY_GENERALS : COPY_ZH, false);
+        screen.revealStatus();
+        File languageDestination = preferences.languageArchive();
         new Thread(() -> {
-            String resultText;
+            Key resultKey;
+            Object[] resultArgs = {};
+            boolean foundError = false;
             try {
-                if (request == ZERO_HOUR_MOVIES) {
-                    int count = importMovies(tree, dir(ZERO_HOUR));
-                    if (count == 0) throw new IOException("No movie files found in Data/<language>/Movies or Data/Movies.");
-                    resultText = "Imported " + count + " Zero Hour movie files.";
+                if (request == LANGUAGE_ARCHIVE) {
+                    try (InputStream input = getContentResolver().openInputStream(source)) {
+                        LanguageArchive.install(input, languageDestination);
+                    }
+                    resultKey = PACK_IMPORTED;
+                } else if (request == ZERO_HOUR_MOVIES) {
+                    int count = importMovies(source, dir(ZERO_HOUR));
+                    if (count == 0) throw new LanguageArchive.Problem(NO_MOVIES);
+                    resultKey = MOVIES_IMPORTED;
+                    resultArgs = new Object[]{count};
                 } else {
-                    importArchives(tree, request);
-                    resultText = "Import complete.";
+                    importArchives(source, request);
+                    resultKey = request == GENERALS ? GENERALS_IMPORTED : ZH_IMPORTED;
                 }
+            } catch (LanguageArchive.Problem e) {
+                resultKey = e.key;
+                resultArgs = e.args;
+                foundError = true;
             } catch (Exception e) {
-                resultText = "Import failed: " + e.getMessage();
+                android.util.Log.w("Imperium", "Asset import failed", e);
+                resultKey = IMPORT_FAILED;
+                foundError = true;
             }
-            final String resultMessage = resultText;
-            runOnUiThread(() -> { importing = false; refresh(resultMessage); });
+            final Key resultMessage = resultKey;
+            final boolean importFailed = foundError;
+            final Object[] shownArgs = resultArgs;
+            runOnUiThread(() -> { importing = false; refresh(resultMessage, importFailed, shownArgs); });
         }, "Imperium asset import").start();
     }
 
@@ -172,7 +284,7 @@ public final class SetupActivity extends Activity {
         File target = dir(request);
         File tmp = new File(target.getParentFile(), target.getName() + ".staging");
         clearDirectory(tmp);
-        if (!tmp.mkdir()) throw new IOException("Could not create the staging folder");
+        if (!tmp.mkdir()) throw new LanguageArchive.Problem(IMPORT_STAGING);
         try {
             String id = DocumentsContract.getTreeDocumentId(tree);
             String needed = request == GENERALS ? "ini.big" : "inizh.big";
@@ -185,7 +297,7 @@ public final class SetupActivity extends Activity {
                             || Document.MIME_TYPE_DIR.equals(c.getString(2))) continue;
                     String lower = name.toLowerCase(Locale.ROOT);
                     if (!lower.endsWith(".big") || lower.startsWith("generalsx")) continue;
-                    if (!names.add(lower)) throw new IOException("Duplicate archive: " + name);
+                    if (!names.add(lower)) throw new LanguageArchive.Problem(IMPORT_DUPLICATE, name);
                     Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0));
                     try (InputStream in = getContentResolver().openInputStream(file)) {
                         copy(in, new File(tmp, name));
@@ -193,20 +305,20 @@ public final class SetupActivity extends Activity {
                     found |= lower.equals(needed);
                 }
             }
-            if (!found) throw new IOException("Missing " + needed + "; pick the original installation folder");
+            if (!found) throw new LanguageArchive.Problem(IMPORT_MISSING, needed);
             if (request == ZERO_HOUR) {
                 importMovies(tree, tmp);
                 try (InputStream in = getAssets().open("generalsx.big")) {
                     copy(in, new File(tmp, "generalsx.big"));
                 }
             }
-            if (!new File(tmp, COMPLETE).createNewFile()) throw new IOException("Could not mark data ready");
+            if (!new File(tmp, COMPLETE).createNewFile()) throw new LanguageArchive.Problem(IMPORT_MARKER);
             File old = new File(target.getParentFile(), target.getName() + ".previous");
             clearDirectory(old);
-            if (target.exists() && !target.renameTo(old)) throw new IOException("Could not move previous import");
+            if (target.exists() && !target.renameTo(old)) throw new LanguageArchive.Problem(IMPORT_PREVIOUS);
             if (!tmp.renameTo(target)) {
                 if (old.exists()) old.renameTo(target);
-                throw new IOException("Could not finish import");
+                throw new LanguageArchive.Problem(IMPORT_RENAME);
             }
             clearDirectory(old);
         } finally {
@@ -217,7 +329,7 @@ public final class SetupActivity extends Activity {
     private Cursor children(Uri tree, String id) throws IOException {
         Uri list = DocumentsContract.buildChildDocumentsUriUsingTree(tree, id);
         Cursor cursor = getContentResolver().query(list, DOCUMENT_COLUMNS, null, null, null);
-        if (cursor == null) throw new IOException("Folder couldn't be read");
+        if (cursor == null) throw new LanguageArchive.Problem(IMPORT_FOLDER);
         return cursor;
     }
 
@@ -281,7 +393,7 @@ public final class SetupActivity extends Activity {
     }
 
     private static void copy(InputStream in, File dest) throws IOException {
-        if (in == null) throw new IOException("Could not read " + dest.getName());
+        if (in == null) throw new LanguageArchive.Problem(IMPORT_FILE, dest.getName());
         try (FileOutputStream out = new FileOutputStream(dest)) {
             byte[] buf = new byte[128 * 1024];
             int n;

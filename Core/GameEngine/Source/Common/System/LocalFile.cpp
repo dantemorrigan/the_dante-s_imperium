@@ -51,6 +51,10 @@
 // GeneralsX @build BenderAI 12/02/2026 Windows-specific low-level file I/O
 #ifdef _WIN32
 #include <io.h>
+#if RTS_ZEROHOUR
+#include "Common/ImperiumLanguagePack.h"
+#include <filesystem>
+#endif
 #endif
 #include <sys/stat.h>
 #include <stdlib.h>
@@ -193,7 +197,16 @@ Bool LocalFile::open( const Char *filename, Int access, size_t bufferSize )
 		mode = binary ? "rb" : "r";
 	}
 
-	m_file = fopen(filename, mode);
+#if defined(_WIN32) && RTS_ZEROHOUR
+	if (access & ImperiumLanguagePack::utf8ReadOnlyFilePath)
+	{
+		if (write || readwrite || append || create || truncate || !binary)
+			goto error;
+		m_file = _wfopen(std::filesystem::u8path(filename).c_str(), L"rb");
+	}
+	else
+#endif
+		m_file = fopen(filename, mode);
 	if (m_file == nullptr)
 	{
 		goto error;
@@ -258,7 +271,16 @@ Bool LocalFile::open( const Char *filename, Int access, size_t bufferSize )
 		flags |= _O_RDONLY;
 	}
 
-	m_handle = _open( filename, flags , _S_IREAD | _S_IWRITE);
+#if defined(_WIN32) && RTS_ZEROHOUR
+	if (access & ImperiumLanguagePack::utf8ReadOnlyFilePath)
+	{
+		if ((access & (WRITE | CREATE | APPEND | TRUNCATE | TEXT)) || !(access & BINARY))
+			goto error;
+		m_handle = _wopen(std::filesystem::u8path(filename).c_str(), _O_RDONLY | _O_BINARY);
+	}
+	else
+#endif
+		m_handle = _open( filename, flags , _S_IREAD | _S_IWRITE);
 
 	if( m_handle == -1 )
 	{

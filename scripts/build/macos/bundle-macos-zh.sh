@@ -232,7 +232,7 @@ cat > "${CONTENTS_DIR}/Info.plist" <<'PLIST'
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleExecutable</key>
-    <string>run.sh</string>
+    <string>ImperiumLauncher</string>
     <key>CFBundleIconFile</key>
     <string>imperium-zh.icns</string>
     <key>CFBundlePackageType</key>
@@ -392,7 +392,8 @@ fi
 
 # App launcher wrapper
 echo "  + App launcher"
-cat > "${MACOS_DIR}/run.sh" << 'WRAPPER'
+# Keep the shell wrapper in Resources: code-sign the native Mach-O entry point.
+cat > "${RESOURCES_DIR}/run.sh" << 'WRAPPER'
 #!/bin/bash
 # GeneralsX @feature Copilot 19/03/2026 - App launcher with bundled runtime + default asset paths
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -493,7 +494,11 @@ fi
 cd "${RESOURCES_DIR}"
 exec "${BIN_DIR}/GeneralsXZH" -useCwd "$@"
 WRAPPER
-chmod +x "${MACOS_DIR}/run.sh"
+chmod +x "${RESOURCES_DIR}/run.sh"
+ln -sf ../Resources/run.sh "${MACOS_DIR}/run.sh"
+
+echo "  + Native own-data launcher"
+"${SCRIPT_DIR}/build-zh-launcher.sh" "${APP_DIR}"
 
 # Keep compatibility with direct calls using the game name.
 ln -sf run.sh "${MACOS_DIR}/GeneralsXZH"

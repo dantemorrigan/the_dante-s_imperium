@@ -31,7 +31,9 @@ cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$stage/fonts/"
 cp "$goroot/LICENSE" "$stage/LICENSE-Go.txt"
 cat > "$stage/START-HERE.txt" <<'EON'
 Extract the entire ZIP, then run Play Imperium.exe.
-If asked, select your own original Generals (INI.big) and Zero Hour (INIZH.big) folders.
+In the launcher, select your own original Generals (INI.big) and Zero Hour (INIZH.big) folders.
+The launcher and game languages can be chosen independently. Russian game text requires your own Zero Hour .big language pack.
+Язык лаунчера и игры выбираются отдельно. Для русского языка в игре укажите свой пакет .big для Zero Hour.
 Original EA game data is not bundled. Both games must already be installed.
 The official GeneralsX QuickMatch pack installs automatically on first launch with Internet.
 For friends, use Multiplayer > Online > Custom Match on both platforms.

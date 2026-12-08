@@ -1,0 +1,9 @@
+#!/bin/bash
+# Compile the native graphical launcher into an existing .app staging directory.
+set -euo pipefail
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+: "${1:?Usage: build-zh-launcher.sh path-to-App.app}"
+dst="$1/Contents/MacOS"
+test -x "$dst/run.sh"
+xcrun swiftc -parse-as-library -O -target arm64-apple-macos15.0 \
+    "$script_dir/ImperiumLauncher.swift" -o "$dst/ImperiumLauncher"
