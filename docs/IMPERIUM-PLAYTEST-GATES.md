@@ -73,4 +73,4 @@ frame-number range to extract aged combat Present blocks on each machine.
 
 ## 4. Direct IP over mobile data
 
-Complete the required [Android over mobile data gate](imperium/NETWORK-TEST-MATRIX.md#required-pending-gate--android-over-mobile-data) before marking public Direct IP as verified.
+The [Android over mobile data check](imperium/NETWORK-TEST-MATRIX.md#required-gate--android-over-mobile-data) passed on 2026-12-08 with macOS hosting. Keep the reverse hosting direction and extended cross-platform lockstep checks separate.

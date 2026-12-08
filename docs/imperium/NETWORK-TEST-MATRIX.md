@@ -27,19 +27,10 @@ match confirms its own UDP path rather than assuming it shares the lobby port.
 An internet match needs a reachable host endpoint; direct IP alone cannot
 guarantee access behind CGNAT, restrictive firewalls, or a VPN kill switch.
 
-## Required pending gate — Android over mobile data
+## Required gate — Android over mobile data
 
-- [ ] At a maintenance window, add two UDP forwards on the Huawei BE3 Pro:
-  8086 to the Mac's lobby socket and 8088 to its match socket. Keep the existing
-  Wi-Fi and WAN settings. Defer router changes while someone relies on the link
-  for work.
-- [ ] With the Mac hosting on Wi-Fi and Android using mobile data with Wi-Fi off,
-  join the router's public IPv4. Verify lobby entry, match start, and commands
-  from both clients. Record the two revisions and the observed result.
-- [ ] Keep this gate open until the match passes. The Wi-Fi Direct Connect test
-  passed. The mobile attempt timed out at UDP 8086 and the Mac socket received
-  no bytes during that attempt. The router's WAN IPv4 matched the external
-  address and no forwarding rules were present at inspection.
+- [x] Enabled UDP 8086 and 8088 forwarding to the Mac on the Huawei BE3 Pro.
+- [x] On 2026-12-08, OnePlus 15R joined the Mac's public IPv4 over mobile data with Wi-Fi off. Both clients loaded Alpine Assault (2) and accepted construction dozer orders. The Mac confirmed the UDP 8088 match handshake and recorded lockstep checkpoints through frame 1900. Builds: macOS `46120df`, Android `f99c1fc`.
 
 ## Verify both Internet directions
 
@@ -66,4 +57,4 @@ host firewall. Confirm matching CRC during the game as described in the
 ### Android Direct Connect renderer follow-up
 
 - [x] OnePlus 15R opened Direct Connect from the LAN lobby, showed and dismissed the keyboard in Remote IP, and reopened the panel three times in the same process. The Android DXVK patch serializes allocation imports with other operations on the shared allocation pool.
-- [ ] Verify a live Direct Connect join. See the mobile network check above for the public IPv4 test.
+- [x] Verified a live Direct Connect join and short match in the mobile data check above.
