@@ -49,6 +49,8 @@
 
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
 
+#include <cmath>
+#include <limits>
 #include <stdlib.h>
 #include <WW3D2/assetmgr.h>
 #include <WW3D2/texture.h>
@@ -201,9 +203,16 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 				lightDirection -= lightLoc;
 				double range, midRange;
 				pLight->Get_Far_Attenuation_Range(midRange, range);
-				Real dist = lightDirection.Length();
 				// GeneralsX @bugfix fbraz3 08/10/2026 Allow dynamic lights with zero or small inner radius
 				if (range <= 0.1 || range <= midRange) continue;
+
+				// GeneralsX @performance Codex 08/12/2026 Skip distance and normalization for unlit terrain vertices.
+				// Keep a rounding margin at the attenuation boundary before taking the float square root.
+				const Real distanceSquared = lightDirection.Length2();
+				constexpr double roundingMargin = 1.0 + 4.0 * std::numeric_limits<Real>::epsilon();
+				if (distanceSquared > range * range * roundingMargin)
+					continue;
+				const Real dist = std::sqrt(distanceSquared);
 				if (midRange < 0.0) midRange = 0.0;
 				if (dist <= midRange)
 				{
@@ -214,6 +223,9 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 					factor = 1.0f - (dist - midRange) / (range - midRange);
 					factor = WWMath::Clamp(factor, 0.0f, 1.0f);
 				}
+
+				if (factor == 0.0f)
+					continue;
 
 				// (gth) normalize here since we have the length
 				if (dist > 0.0001f)
