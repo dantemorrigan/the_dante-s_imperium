@@ -322,6 +322,26 @@ type launcherSettings struct {
 	Launch       bool
 }
 
+// Prefer an explicit, still-valid selection, but recover complete downloads
+// from the launcher cache before scanning unrelated third-party installs.
+func recoverLauncherGameData(settings *launcherSettings, root string) {
+	if root == "" {
+		return
+	}
+	needGen := !filepath.IsAbs(settings.Generals) || !exists(settings.Generals, "INI.big")
+	needZH := !filepath.IsAbs(settings.ZeroHour) || !exists(settings.ZeroHour, "INIZH.big")
+	if !needGen && !needZH {
+		return
+	}
+	gen, zh := detectInstalledGameDirs(root)
+	if needGen && gen != "" {
+		settings.Generals = gen
+	}
+	if needZH && zh != "" {
+		settings.ZeroHour = zh
+	}
+}
+
 func loadLauncherSettings(base, configDir string) launcherSettings {
 	settings := launcherSettings{}
 	if configDir != "" {
@@ -332,6 +352,9 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 		}
 	}
 	settings.Launch = false
+	if root, err := gameDownloadRoot(); err == nil {
+		recoverLauncherGameData(&settings, root)
+	}
 	if !filepath.IsAbs(settings.Generals) || !exists(settings.Generals, "INI.big") {
 		settings.Generals = find(base, configDir, false)
 	}
@@ -501,10 +524,17 @@ func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
 	}
 	// The command is entirely static. Only the JSON data travels through stdin,
 	// so paths including quotes, Unicode and metacharacters aren't interpreted.
+	statusDir, err := os.MkdirTemp("", "imperium-launcher-")
+	if err != nil {
+		return settings, fmt.Errorf("could not create launcher status directory: %w", err)
+	}
+	defer os.RemoveAll(statusDir)
+	status := filepath.Join(statusDir, "download.json")
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
 	cmd.Env = append(os.Environ(),
 		"IMPERIUM_LAUNCHER_EXE="+exe,
-		"IMPERIUM_STATUS_FILE="+downloadStatusPath())
+		"IMPERIUM_STATUS_FILE="+status,
+		"IMPERIUM_STATUS_TERMINAL_FILE="+status+".result")
 	cmd.Stdin = bytes.NewReader(input)
 	output, err := cmd.Output()
 	if err != nil {
@@ -786,6 +816,7 @@ $playButton.Add_Click({
 })
 $script:dlProc = $null
 $script:dlCancelled = $false
+$script:dlKind = ''
 $dlTimer = New-Object Windows.Forms.Timer
 $dlTimer.Interval = 200
 function Set-DlBusy([bool]$busy) {
@@ -793,13 +824,40 @@ function Set-DlBusy([bool]$busy) {
   Refresh-Paths
 }
 function Read-Status {
-  try { return (Get-Content $env:IMPERIUM_STATUS_FILE -Raw -EA Stop | ConvertFrom-Json) } catch { return $null }
+  # Go emits BOM-less UTF-8. Windows PowerShell 5.1 otherwise reads the ANSI
+  # codepage, corrupting Cyrillic and other non-ASCII installation paths.
+  foreach ($file in @($env:IMPERIUM_STATUS_TERMINAL_FILE, $env:IMPERIUM_STATUS_FILE)) {
+    if (-not $file) { continue }
+    try { return (Get-Content -LiteralPath $file -Encoding UTF8 -Raw -EA Stop | ConvertFrom-Json) } catch {}
+  }
+  return $null
+}
+function Use-DownloadedFolders($result) {
+  if (-not $result -or -not (Is-Original $result.generals 'INI.big') -or
+      -not (Is-Original $result.zeroHour 'INIZH.big')) { return $false }
+  if (-not (Is-Original $prefs.Generals 'INI.big')) { $prefs.Generals = $result.generals }
+  if (-not (Is-Original $prefs.ZeroHour 'INIZH.big')) { $prefs.ZeroHour = $result.zeroHour }
+  return (Game-Ready)
+}
+function Find-DownloadedFolders {
+  try {
+    $out = & $env:IMPERIUM_LAUNCHER_EXE '--find-local-game' 2>$null
+    if ($LASTEXITCODE -eq 0 -and $out) { return ($out | ConvertFrom-Json) }
+  } catch {}
+  return $null
 }
 function Start-Download([string]$kind) {
   if ($script:dlProc -or -not $env:IMPERIUM_LAUNCHER_EXE) { return }
   if (($kind -eq '--download-game' -and (Game-Ready)) -or
       ($kind -eq '--download-russian' -and (Is-Pack $prefs.Pack))) { return }
-  try { Remove-Item $env:IMPERIUM_STATUS_FILE -EA SilentlyContinue } catch {}
+  if ($kind -eq '--download-game' -and (Use-DownloadedFolders (Find-DownloadedFolders))) {
+    $dlStatus.Text = $copy[$prefs.UILanguage].dlDoneGame
+    Refresh-Paths
+    return
+  }
+  foreach ($file in @($env:IMPERIUM_STATUS_TERMINAL_FILE, $env:IMPERIUM_STATUS_FILE)) {
+    if ($file) { Remove-Item -LiteralPath $file -EA SilentlyContinue }
+  }
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $env:IMPERIUM_LAUNCHER_EXE
   $psi.Arguments = $kind
@@ -807,6 +865,7 @@ function Start-Download([string]$kind) {
   $psi.CreateNoWindow = $true
   $script:dlCancelled = $false
   $script:dlProc = [Diagnostics.Process]::Start($psi)
+  $script:dlKind = $kind
   $dlStatus.Text = $copy[$prefs.UILanguage].dlResolve
   $dlProgress.Style = 'Marquee'; $dlProgress.Value = 0
   Set-DlBusy $true
@@ -845,22 +904,21 @@ $dlTimer.Add_Tick({
   $t = $copy[$prefs.UILanguage]
   $dlProgress.Style = 'Continuous'
   Set-DlBusy $false
-  if ($s -and $s.type -eq 'done') {
-    $dlProgress.Value = 100
-    if ($s.zeroHour) {
-      $prefs.ZeroHour = $s.zeroHour
-      if ($s.generals) { $prefs.Generals = $s.generals }
-      $dlStatus.Text = if ($s.generals) { $t.dlDoneGame } else { $t.dlNoGen }
-    }
-    if ($s.pack) {
-      $prefs.Pack = $s.pack
-      $gameCombo.SelectedIndex = 1
-      $dlStatus.Text = $t.dlDoneRu
-    }
-    Refresh-Paths
-  } elseif ($script:dlCancelled) {
+  if ($script:dlCancelled) {
     $dlStatus.Text = $t.dlCancelled
     $script:dlCancelled = $false
+  } elseif ($code -eq 0 -and $script:dlKind -eq '--download-game' -and
+            ((Use-DownloadedFolders $s) -or (Use-DownloadedFolders (Find-DownloadedFolders)))) {
+    $dlProgress.Value = 100
+    $dlStatus.Text = $t.dlDoneGame
+    Refresh-Paths
+  } elseif ($code -eq 0 -and $script:dlKind -eq '--download-russian' -and
+            $s -and $s.type -eq 'done' -and (Is-Pack $s.pack)) {
+    $dlProgress.Value = 100
+    $prefs.Pack = $s.pack
+    $gameCombo.SelectedIndex = 1
+    $dlStatus.Text = $t.dlDoneRu
+    Refresh-Paths
   } else {
     $msg = if ($s -and $s.message) { $s.message } else { "exit $code" }
     $dlStatus.Text = $t.dlFail
@@ -1057,8 +1115,9 @@ type downloadStatus struct {
 }
 
 type statusWriter struct {
-	path string
-	last time.Time
+	path         string
+	terminalPath string
+	last         time.Time
 }
 
 func (s *statusWriter) emit(st downloadStatus) {
@@ -1073,10 +1132,16 @@ func (s *statusWriter) emit(st downloadStatus) {
 	if e != nil {
 		return
 	}
-	if e := os.MkdirAll(filepath.Dir(s.path), 0700); e != nil {
+	target := s.path
+	// A separate terminal file need not replace a frequently opened progress
+	// file on Windows. The UI reads it only once it has been published.
+	if s.terminalPath != "" && (st.Type == "done" || st.Type == "error") {
+		target = s.terminalPath
+	}
+	if e := os.MkdirAll(filepath.Dir(target), 0700); e != nil {
 		return
 	}
-	tmp, e := os.CreateTemp(filepath.Dir(s.path), "imperium-status-*.json")
+	tmp, e := os.CreateTemp(filepath.Dir(target), "imperium-status-*.json")
 	if e != nil {
 		return
 	}
@@ -1085,7 +1150,7 @@ func (s *statusWriter) emit(st downloadStatus) {
 	if closeErr := tmp.Close(); e == nil {
 		e = closeErr
 	}
-	if e != nil || os.Rename(name, s.path) != nil {
+	if e != nil || os.Rename(name, target) != nil {
 		os.Remove(name)
 	}
 }
@@ -1418,6 +1483,27 @@ func extractGameZip(zipPath, root string, st *statusWriter) error {
 }
 
 func detectGameDirs(root string) (generals, zeroHour string) {
+	return scanGameDirs(root, func(dir string, zero bool) bool { return true })
+}
+
+// Recovery must not mistake a partly extracted folder containing only INI for
+// a finished install. These are the same four markers used by the macOS picker.
+func detectInstalledGameDirs(root string) (generals, zeroHour string) {
+	return scanGameDirs(root, func(dir string, zero bool) bool {
+		names := []string{"INI.big", "W3D.big", "Textures.big", "Maps.big"}
+		if zero {
+			names = []string{"INIZH.big", "W3DZH.big", "TexturesZH.big", "MapsZH.big"}
+		}
+		for _, name := range names {
+			if info, err := os.Stat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func scanGameDirs(root string, valid func(string, bool) bool) (generals, zeroHour string) {
 	type cand struct {
 		path  string
 		depth int
@@ -1447,10 +1533,10 @@ func detectGameDirs(root string) (generals, zeroHour string) {
 				hasINIZH = true
 			}
 		}
-		if hasINI {
+		if hasINI && valid(p, false) {
 			gen = append(gen, cand{p, depth})
 		}
-		if hasINIZH {
+		if hasINIZH && valid(p, true) {
 			zh = append(zh, cand{p, depth})
 		}
 		return nil
@@ -1701,8 +1787,11 @@ func runGameDownload(st *statusWriter) error {
 		return e
 	}
 	gen, zh := detectGameDirs(root)
+	if runtime.GOOS == "windows" {
+		gen, zh = detectInstalledGameDirs(root)
+	}
 	if gen == "" || zh == "" {
-		return errors.New("INI.big or INIZH.big was not found in the downloaded archive")
+		return errors.New("complete Generals or Zero Hour files were not found in the downloaded archive")
 	}
 	// If we cannot record ownership, the installation is still usable but
 	// the launcher must not offer to remove it automatically.
@@ -1760,7 +1849,7 @@ func ensureRussianPackProgress(configDir string, st *statusWriter) (string, erro
 }
 
 func runDownloadMode(mode string) error {
-	st := &statusWriter{path: downloadStatusPath()}
+	st := &statusWriter{path: downloadStatusPath(), terminalPath: os.Getenv("IMPERIUM_STATUS_TERMINAL_FILE")}
 	var e error
 	switch mode {
 	case "--download-game":
@@ -1807,6 +1896,14 @@ func packedLauncherCommand(script string) (string, error) {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "--find-local-game" {
+		root, err := gameDownloadRoot()
+		if err != nil {
+			return err
+		}
+		gen, zh := detectInstalledGameDirs(root)
+		return json.NewEncoder(os.Stdout).Encode(downloadStatus{Type: "done", Generals: gen, ZeroHour: zh})
+	}
 	if len(os.Args) == 4 && (os.Args[1] == "--managed-game-files" || os.Args[1] == "--trash-game-files") {
 		return manageDownloadedGame(os.Args[1], os.Args[2], os.Args[3])
 	}

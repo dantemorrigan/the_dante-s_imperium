@@ -294,15 +294,74 @@ func TestYandexStorageRedirectRequiresTrustedHTTPSHost(t *testing.T) {
 	}
 }
 
+func TestLoadLauncherRecoversCompleteDownloadsWithoutReplacingManualFolders(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	t.Setenv("IMPERIUM_GAME_DATA_DIR", cache)
+	t.Setenv("CNC_GENERALS_PATH", "")
+	t.Setenv("CNC_GENERALS_ZH_PATH", "")
+	gen := filepath.Join(cache, "Готово [Generals]", "Generals")
+	zh := filepath.Join(cache, "Загруженное", "Zero Hour")
+	manual := filepath.Join(root, "My imported Generals")
+	add := func(dir string, names ...string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("test archive"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add(cache, "INI.big", "INIZH.big") // left over from an incomplete extraction
+	add(gen, "INI.big", "W3D.big", "Textures.big", "Maps.big")
+	add(zh, "INIZH.big", "W3DZH.big", "TexturesZH.big", "MapsZH.big")
+	add(manual, "INI.big")
+	base, config := filepath.Join(root, "release"), filepath.Join(root, "prefs")
+	got := loadLauncherSettings(base, config)
+	if got.Generals != gen || got.ZeroHour != zh || got.Launch {
+		t.Fatalf("downloaded folders were not discovered: %+v", got)
+	}
+	if err := saveLauncherSettings(config, launcherSettings{Generals: manual, ZeroHour: filepath.Join(root, "missing")}); err != nil {
+		t.Fatal(err)
+	}
+	got = loadLauncherSettings(base, config)
+	if got.Generals != manual || got.ZeroHour != zh {
+		t.Fatalf("manual and auto-discovered folders were not combined: %+v", got)
+	}
+}
+
+func TestDownloadTerminalStatusDoesNotReplaceProgress(t *testing.T) {
+	dir := t.TempDir()
+	st := &statusWriter{path: filepath.Join(dir, "progress.json"), terminalPath: filepath.Join(dir, "result.json")}
+	st.emit(downloadStatus{Type: "progress", Stage: "extract", Done: 10, Total: 20})
+	st.emit(downloadStatus{Type: "done", Generals: "Генералы [установлено]"})
+	for path, want := range map[string]string{st.path: "progress", st.terminalPath: "done"} {
+		var got downloadStatus
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &got); err != nil || got.Type != want {
+			t.Fatalf("bad status %s: %s (%v)", want, data, err)
+		}
+	}
+}
+
 func TestWindowsLauncherDownloadSmoke(t *testing.T) {
 	launcher := os.Getenv("IMPERIUM_SMOKE_LAUNCHER")
 	if runtime.GOOS != "windows" || launcher == "" {
 		t.Skip("requires the Windows release launcher and network")
 	}
-	root := t.TempDir()
+	root := filepath.Join(t.TempDir(), "Матвей [игра]")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("IMPERIUM_LAUNCHER_EXE", launcher)
 	t.Setenv("IMPERIUM_GAME_DATA_DIR", filepath.Join(root, "Game"))
-	t.Setenv("IMPERIUM_STATUS_FILE", filepath.Join(root, "status.json"))
+	t.Setenv("IMPERIUM_STATUS_FILE", filepath.Join(root, "[status].json"))
+	t.Setenv("IMPERIUM_STATUS_TERMINAL_FILE", filepath.Join(root, "[status].result.json"))
 	t.Setenv("APPDATA", root)
 
 	const actions = `
@@ -360,6 +419,11 @@ if ($script:smokeOffset -lt 8MB) { throw 'No partial data was retained after can
 	}
 	if !result.Launch || !exists(result.Generals, "INI.big") || !exists(result.ZeroHour, "INIZH.big") {
 		t.Fatalf("downloaded game folders were not accepted: %+v", result)
+	}
+	// Fresh launcher preferences must still find the finished download.
+	recovered := loadLauncherSettings(filepath.Join(root, "fresh-release"), filepath.Join(root, "fresh-prefs"))
+	if !sameGamePath(recovered.Generals, result.Generals) || !sameGamePath(recovered.ZeroHour, result.ZeroHour) {
+		t.Fatalf("reopened launcher did not recover downloaded files: %+v", recovered)
 	}
 	if _, err := os.Stat(filepath.Join(root, "Game", "cnc.zip")); !os.IsNotExist(err) {
 		t.Fatalf("archive should be removed after extraction, stat returned %v", err)
