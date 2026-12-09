@@ -25,16 +25,22 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 PY
 test "$(tr -d '\r\n' < "$stage/SOURCE_SHA.txt")" = "$(git -C "$repo" rev-parse --verify "${expected_source}^{commit}")"
 export GOTOOLCHAIN=local CGO_ENABLED=0
-GOOS=windows GOARCH=amd64 "$goroot/bin/go" build -p 2 -trimpath -o "$stage/Play Imperium.exe" "$repo/scripts/build/release/imperium-launch.go"
+if [[ -n "${IMPERIUM_VERIFIED_WINDOWS_LAUNCHER:-}" ]]; then
+    cp "$IMPERIUM_VERIFIED_WINDOWS_LAUNCHER" "$stage/Play Imperium.exe"
+else
+    GOOS=windows GOARCH=amd64 "$goroot/bin/go" build -p 2 -trimpath -o "$stage/Play Imperium.exe" "$repo/scripts/build/release/imperium-launch.go"
+fi
 mkdir "$stage/fonts"
 cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$stage/fonts/"
 cp "$goroot/LICENSE" "$stage/LICENSE-Go.txt"
 cat > "$stage/START-HERE.txt" <<'EON'
 Extract the entire ZIP, then run Play Imperium.exe.
-In the launcher, select your own original Generals (INI.big) and Zero Hour (INIZH.big) folders.
-The launcher and game languages can be chosen independently. Russian game text requires your own Zero Hour .big language pack.
-Язык лаунчера и игры выбираются отдельно. Для русского языка в игре укажите свой пакет .big для Zero Hour.
-Original EA game data is not bundled. Both games must already be installed.
+Choose Download Game to verify and unpack the archive and automatically select both game folders.
+You can also select your own original Generals (INI.big) and Zero Hour (INIZH.big) folders.
+For Russian, choose the Russian language or download the Russian pack in the launcher.
+Нажмите «Скачать игру». Лаунчер проверит и распакует архив и подставит обе папки.
+Для русского языка выберите «Русский» или скачайте пакет в лаунчере.
+The ZIP contains the engine and launcher. Use a legitimate copy of the original games.
 The official GeneralsX QuickMatch pack installs automatically on first launch with Internet.
 For friends, use Multiplayer > Online > Custom Match on both platforms.
 Experimental pre-release: Internet crossplay between Mac and Windows is not yet playtested.

@@ -30,3 +30,10 @@ jobs:
           go build -trimpath -o $dest ./scripts/build/release/imperium-launch.go
           $env:IMPERIUM_SMOKE_LAUNCHER = $dest
           go test -timeout 10m -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
+      - name: Save the verified launcher
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: imperium-windows-smoked-launcher
+          path: ${{ runner.temp }}/Play Imperium.exe
+          if-no-files-found: error
+          retention-days: 7
