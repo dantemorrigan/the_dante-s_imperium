@@ -37,7 +37,7 @@ jobs:
           stage="$(find "$work/out" -mindepth 1 -maxdepth 1 -type d -name 'windows-staging.*' -print -quit)"
           test -n "$stage"
           cmp "$stage/Play Imperium.exe" "$work/launcher/Play Imperium.exe"
-          printf '%s\n' "This is a QA candidate, not a public stable release. Internet match tests passed on Playtest 4; a live match with this exact build has not yet been independently run." > "$stage/QA-STATUS.txt"
+          printf '%s\n' "This is a QA candidate, not a public stable release. Earlier live cross-platform matches passed. A live match with this exact build has not yet been independently run." > "$stage/QA-STATUS.txt"
           sed -i '/^Experimental pre-release: Internet crossplay between Mac and Windows is not yet playtested\.$/d' "$stage/START-HERE.txt"
           (
             cd "$stage"
