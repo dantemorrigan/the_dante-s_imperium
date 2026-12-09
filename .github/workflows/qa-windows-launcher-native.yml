@@ -69,7 +69,8 @@ jobs:
           
           func TestWindowsManagedTrashDisposable(t *testing.T) {
            launcher:=os.Getenv("IMPERIUM_QA_LOCAL_LAUNCHER")
-           t.Setenv("LOCALAPPDATA",t.TempDir())
+           local,err:=filepath.EvalSymlinks(t.TempDir());if err!=nil{t.Fatal(err)}
+           t.Setenv("LOCALAPPDATA",local)
            t.Setenv("IMPERIUM_GAME_DATA_DIR","")
            work:=t.TempDir()
            root,err:=gameDownloadRoot();if err!=nil{t.Fatal(err)}
@@ -91,6 +92,7 @@ jobs:
             ctx,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
             return exec.CommandContext(ctx,launcher,mode,gen,zh).CombinedOutput()
            }
+           if err:=validateManagedGame(root,gen,zh,false);err!=nil{t.Fatalf("fixture is not in a canonical supported cache path: %s: %v",root,err)}
            if out,err:=run("--managed-game-files");err!=nil{t.Fatalf("ready probe: %v: %s",err,out)}
            extra:=filepath.Join(root,"unknown-file.txt")
            if err:=os.WriteFile(extra,[]byte("user addition"),0600);err!=nil{t.Fatal(err)}
