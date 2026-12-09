@@ -1262,6 +1262,8 @@ Bool Pathfinder::checkDestination(const Object *obj, Int cellX, Int cellY, Pathf
  */
 Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 {
+	// GeneralsX @performance Antigravity 09/12/2026 Hoist invariants, use direct ground-grid indexing,
+	// and cache repeated ObjectID lookups across multi-cell unit footprints (100% bit-identical semantics).
 	info.allyFixedCount = 0;
 	info.allyMoving = false;
 	info.allyGoal = false;
@@ -1275,58 +1277,80 @@ Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 		return true; // not object can move there.
 	}
 
-	ObjectID ignoreId = INVALID_ID;
-	if (obj->getAIUpdateInterface()) {
-		ignoreId =  obj->getAIUpdateInterface()->getIgnoredObstacleID();
-	}
+	const ObjectID objID = obj->getID();
+	const AIUpdateInterface *objAI = obj->getAIUpdateInterface();
+	const ObjectID ignoreId = objAI ? objAI->getIgnoredObstacleID() : INVALID_ID;
+#ifdef INFANTRY_MOVES_THROUGH_INFANTRY
+	const Bool objIsInfantry = obj->isKindOf(KINDOF_INFANTRY);
+#endif
 
 	Int numCellsAbove = info.radius;
 	if (info.centerInCell) numCellsAbove++;
+	const Int minX = info.cell.x - info.radius;
+	const Int maxX = info.cell.x + numCellsAbove;
+	const Int minY = info.cell.y - info.radius;
+	const Int maxY = info.cell.y + numCellsAbove;
+
+	const Bool directGround = (info.layer == LAYER_GROUND);
+	if (directGround) {
+		if (minX < m_extent.lo.x || maxX - 1 > m_extent.hi.x ||
+			minY < m_extent.lo.y || maxY - 1 > m_extent.hi.y) {
+			return false; // off the map, so can't move here.
+		}
+	}
+
+	ObjectID cachedUnitID = INVALID_ID;
+	Object *cachedUnit = nullptr;
+	Int cachedRel = -1; // -1 = unknown, 0 = not allies, 1 = allies
+
 	Int i, j;
-//	Bool isInfantry = obj->isKindOf(KINDOF_INFANTRY);
-	for (i=info.cell.x-info.radius; i<info.cell.x+numCellsAbove; i++) {
-		for (j=info.cell.y-info.radius; j<info.cell.y+numCellsAbove; j++) {
-			PathfindCell	*cell = getCell(info.layer,i, j);
+	for (i = minX; i < maxX; i++) {
+		PathfindCell *col = directGround ? m_map[i] : nullptr;
+		for (j = minY; j < maxY; j++) {
+			PathfindCell *cell = directGround ? &col[j] : getCell(info.layer, i, j);
 			if (!cell) {
 				return false; // off the map, so can't move here.
 			}
 
-			PathfindCell::CellFlags flags = cell->getFlags();
-			if ((flags == PathfindCell::UNIT_GOAL) || (flags == PathfindCell::UNIT_GOAL_OTHER_MOVING)) {
-				info.allyGoal = true;
-			} else if (flags == PathfindCell::NO_UNITS) {
+			const PathfindCell::CellFlags flags = cell->getFlags();
+			if (flags == PathfindCell::NO_UNITS) {
 				continue;  // Nobody is here, so it's ok.
 			}
-
-			ObjectID posUnit = cell->getPosUnit();
-			if (posUnit == obj->getID()) {
-				continue; // we got it.
+			if ((flags == PathfindCell::UNIT_GOAL) || (flags == PathfindCell::UNIT_GOAL_OTHER_MOVING)) {
+				info.allyGoal = true;
 			}
 
-			if (posUnit == ignoreId) {
-				continue; // we are ignoring this one.
+			const ObjectID posUnit = cell->getPosUnit();
+			if (posUnit == objID || posUnit == ignoreId) {
+				continue; // self or ignored obstacle.
 			}
 
 			Bool check = false;
 			Object *unit = nullptr;
-			if (flags == PathfindCell::UNIT_PRESENT_MOVING || flags == PathfindCell::UNIT_GOAL_OTHER_MOVING) {
-				unit = TheGameLogic->findObjectByID(posUnit);
-				// order matters: we want to know if I consider it to be an ally, not vice versa
-				if (unit && obj->getRelationship(unit) == ALLIES) {
-					info.allyMoving = true;
+			const Bool isMoving = (flags == PathfindCell::UNIT_PRESENT_MOVING || flags == PathfindCell::UNIT_GOAL_OTHER_MOVING);
+			const Bool isFixed = (flags == PathfindCell::UNIT_PRESENT_FIXED);
+			if (isMoving || isFixed) {
+				if (posUnit == cachedUnitID) {
+					unit = cachedUnit;
+				} else {
+					unit = TheGameLogic->findObjectByID(posUnit);
+					cachedUnitID = posUnit;
+					cachedUnit = unit;
+					cachedRel = -1;
 				}
-				if (info.considerTransient) {
+				if (isMoving) {
+					if (unit) {
+						if (cachedRel < 0)
+							cachedRel = (obj->getRelationship(unit) == ALLIES) ? 1 : 0;
+						if (cachedRel == 1)
+							info.allyMoving = true;
+					}
+					if (info.considerTransient) {
+						check = true;
+					}
+				}
+				if (isFixed) {
 					check = true;
-				}
-			}
-			if (flags == PathfindCell::UNIT_PRESENT_FIXED) {
-				check = true;
-				unit = TheGameLogic->findObjectByID(posUnit);
-			}
-			if (check && unit!=nullptr) {
-				if (obj->getAIUpdateInterface() && obj->getAIUpdateInterface()->getIgnoredObstacleID()==unit->getID()) {
-					// Don't check if it's the ignored obstacle.
-					check = false;
 				}
 			}
 			if (!check || !unit) {
@@ -1334,14 +1358,16 @@ Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 			}
 
 #ifdef INFANTRY_MOVES_THROUGH_INFANTRY
-			if (obj->isKindOf(KINDOF_INFANTRY) && unit->isKindOf(KINDOF_INFANTRY)) {
+			if (objIsInfantry && unit->isKindOf(KINDOF_INFANTRY)) {
 				// Infantry can run through infantry.
-				continue; //
+				continue;
 			}
 #endif
 			// See if it is an ally.
 			// order matters: we want to know if I consider it to be an ally, not vice versa
-			if (obj->getRelationship(unit) == ALLIES) {
+			if (cachedRel < 0)
+				cachedRel = (obj->getRelationship(unit) == ALLIES) ? 1 : 0;
+			if (cachedRel == 1) {
 				if (!unit->getAIUpdateInterface()) {
 					return false; // can't path through not-idle units.
 				}
@@ -1351,16 +1377,16 @@ Bool Pathfinder::checkForMovement(const Object *obj, TCheckMovementInfo &info)
 				}
 #endif
 				Bool found = false;
-				Int k;
-				for (k=0; k<numAlly; k++) {
-					if (allies[k] == unit->getID()) {
+				for (Int k = 0; k < numAlly; k++) {
+					if (allies[k] == posUnit) {
 						found = true;
+						break;
 					}
 				}
 				if (!found) {
 					info.allyFixedCount++;
 					if (numAlly < maxAlly) {
-						allies[numAlly] = unit->getID();
+						allies[numAlly] = posUnit;
 						numAlly++;
 					}
 				}

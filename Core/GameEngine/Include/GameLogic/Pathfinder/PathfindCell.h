@@ -37,6 +37,7 @@ typedef UnsignedShort zoneStorageType;
  */
 class PathfindCell
 {
+	friend class PathfindCellList;
 public:
 
 	enum CellType
@@ -131,6 +132,7 @@ public:
 	Bool getClosed() const {return m_info->m_closed;}
 	UnsignedInt getCostSoFar() const {return m_info->m_costSoFar;}
 	UnsignedInt getTotalCost() const {return m_info->m_totalCost;}
+	UnsignedInt getOpenSeq() const {return m_info->m_openSeq;}
 
 	UnsignedInt getTotalCostDifference(PathfindCell& other) const;
 

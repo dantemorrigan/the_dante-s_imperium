@@ -18,6 +18,8 @@
 
 #pragma once
 
+#include <vector>
+
 class PathfindCell;
 
 // TheSuperHackers @info The PathfindCellList class acts as a new management class for the pathfindcell open and closed lists
@@ -26,12 +28,12 @@ class PathfindCellList
 	friend class PathfindCell;
 
 public:
-	PathfindCellList() : m_head(nullptr), m_tail(nullptr) {}
+	PathfindCellList() : m_head(nullptr), m_tail(nullptr), m_nextSeq(0) {}
 
 #if RETAIL_COMPATIBLE_PATHFINDING
-	void reset(PathfindCell* newHead = nullptr) { m_head = newHead; m_tail = nullptr; }
+	void reset(PathfindCell* newHead = nullptr);
 #else
-	void reset() { m_head = nullptr; m_tail = nullptr; }
+	void reset();
 #endif
 
 	PathfindCell* getHead() const { return m_head; }
@@ -41,6 +43,15 @@ public:
 	Bool canReverseSort(PathfindCell& currentCell) const;
 
 private:
+	// GeneralsX @performance Antigravity 09/12/2026 Indexed binary min-heap with FIFO tie-breaking for O(log N) A* open list.
+	void heapPush(PathfindCell* cell);
+	void heapRemove(PathfindCell* cell);
+	Int heapReleaseAll();
+	void heapSiftUp(std::size_t idx);
+	void heapSiftDown(std::size_t idx);
+
 	PathfindCell* m_head;
 	PathfindCell* m_tail;
+	std::vector<PathfindCell*> m_heap;
+	UnsignedInt m_nextSeq;
 };

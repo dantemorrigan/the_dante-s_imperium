@@ -19,10 +19,12 @@
 #pragma once
 
 class PathfindCell;
+class PathfindCellList;
 
 class PathfindCellInfo
 {
 	friend class PathfindCell;
+	friend class PathfindCellList;
 public:
 #if RETAIL_COMPATIBLE_PATHFINDING
 	static void forceCleanPathFindCellInfos();
@@ -44,6 +46,8 @@ protected:
 	PathfindCell *m_cell;															///< Cell this info belongs to currently.
 
 	UnsignedShort m_totalCost, m_costSoFar;	///< cost estimates for A* search
+	Int m_heapIndex;                        ///< index in PathfindCellList binary min-heap (-1 if not in heap)
+	UnsignedInt m_openSeq;                  ///< FIFO tie-breaker sequence for deterministic A* open list
 
 	/// have to include cell's coordinates, since cells are often accessed via pointer only
 	ICoord2D m_pos;

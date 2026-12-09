@@ -4397,10 +4397,19 @@ void GameLogic::update()
 
 	PROFILER_PLOT("LogicFrame", static_cast<int64_t>(now));
 
+	static const bool traceSim = [] {
+		const char* v = std::getenv("IMPERIUM_SIM_TRACE");
+		return v && std::strcmp(v, "1") == 0;
+	}();
+	using SimClock = std::chrono::steady_clock;
+	using SimMs = std::chrono::duration<double, std::milli>;
+	const auto ts0 = traceSim ? SimClock::now() : SimClock::time_point{};
+
 	// update (execute) scripts
 	{
 		TheScriptEngine->UPDATE();
 	}
+	const auto ts1 = traceSim ? SimClock::now() : SimClock::time_point{};
 
 	// TheSuperHackers @info Updates the frozen time status because it may have changed after the script engine update.
 	TheFramePacer->setTimeFrozen(TheGameEngine->isTimeFrozen());
@@ -4505,6 +4514,7 @@ void GameLogic::update()
 	{
 		processCommandList( TheCommandList );
 	}
+	const auto ts2 = traceSim ? SimClock::now() : SimClock::time_point{};
 
 #ifdef ALLOW_NONSLEEPY_UPDATES
 	{
@@ -4591,11 +4601,13 @@ void GameLogic::update()
 	}
 
 	validateSleepyUpdate();
+	const auto ts3 = traceSim ? SimClock::now() : SimClock::time_point{};
 
 	// update the Artificial Intelligence system
 	{
 		TheAI->UPDATE();
 	}
+	const auto ts4 = traceSim ? SimClock::now() : SimClock::time_point{};
 
 	// production updates
 	{
@@ -4606,6 +4618,7 @@ void GameLogic::update()
 	{
 		ThePartitionManager->UPDATE();
 	}
+	const auto ts5 = traceSim ? SimClock::now() : SimClock::time_point{};
 
 	//
 	// End of frame clean-up
@@ -4635,6 +4648,20 @@ void GameLogic::update()
 
 
 
+
+	if (traceSim)
+	{
+		const auto ts6 = SimClock::now();
+		const double total = SimMs(ts6 - ts0).count();
+		if (total >= 25.0)
+		{
+			std::fprintf(stderr,
+				"[ImperiumSimSpike] frame=%u total=%.2f script=%.2f pre=%.2f sleepy=%.2f ai=%.2f part=%.2f post=%.2f\n",
+				now, total, SimMs(ts1 - ts0).count(), SimMs(ts2 - ts1).count(),
+				SimMs(ts3 - ts2).count(), SimMs(ts4 - ts3).count(),
+				SimMs(ts5 - ts4).count(), SimMs(ts6 - ts5).count());
+		}
+	}
 
 	// increment world time
 	if (!m_startNewGame)
