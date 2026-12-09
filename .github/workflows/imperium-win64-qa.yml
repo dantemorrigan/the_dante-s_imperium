@@ -33,12 +33,42 @@ jobs:
           ref: ${{ env.SOURCE_SHA }}
           persist-credentials: false
 
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-win64-${{ env.VCPKG_SHA }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-win64-${{ env.VCPKG_SHA }}-
+
+      - name: Cache sccache compiler objects
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-win64-${{ env.SOURCE_SHA }}
+          restore-keys: |
+            sccache-win64-
+
+      - name: Install sccache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
+            choco install sccache -y --no-progress
+          }
+          sccache --version
+
       - name: Configure and build Zero Hour
         shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
+          SCCACHE_DIR: ${{ runner.temp }}/sccache
+          SCCACHE_CACHE_SIZE: 4G
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           if ((git rev-parse HEAD).Trim() -ne $env:SOURCE_SHA) { throw 'Unexpected source SHA' }
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE, $env:SCCACHE_DIR | Out-Null
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
           if (-not $vs) { throw 'MSVC x64 tools not present' }
@@ -58,8 +88,11 @@ jobs:
           git -C $vcpkg cat-file -e "${baseline}:versions/baseline.json"
           & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
           $env:VCPKG_ROOT = $vcpkg
-          cmake --preset win64 -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_ZEROHOUR=ON
+          cmake --preset win64 -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_ZEROHOUR=ON `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
           cmake --build --preset win64 --target z_generals
+          sccache --show-stats
           $exe = 'build/win64/GeneralsMD/RelWithDebInfo/GeneralsXZH.exe'
           if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }
           $pe = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path)
