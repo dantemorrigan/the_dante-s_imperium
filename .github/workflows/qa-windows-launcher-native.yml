@@ -1,0 +1,35 @@
+name: One-off native Windows launcher QA
+'on':
+  push:
+    branches:
+      - qa/launcher-windows-native
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows-native-launcher:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build native x64 launcher and run synthetic smoke
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          Remove-Item Env:IMPERIUM_SMOKE_LAUNCHER -ErrorAction SilentlyContinue
+          $env:CGO_ENABLED = '0'
+          $env:GOARCH = 'amd64'
+          go version
+          go vet ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
+          go build -trimpath -o "$env:RUNNER_TEMP\Play Imperium.exe" ./scripts/build/release/imperium-launch.go
+          go test -timeout 2m -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
+      - name: Upload candidate Windows launcher
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: imperium-windows-native-smoked-launcher
+          path: ${{ runner.temp }}/Play Imperium.exe
+          retention-days: 3
+          if-no-files-found: error
