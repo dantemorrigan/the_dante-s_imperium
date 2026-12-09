@@ -1,0 +1,59 @@
+name: Pack verified Windows candidate (QA only)
+'on':
+  push:
+    branches: [qa/imperium-windows-release-candidate]
+    paths: ['.github/workflows/qa-imperium-windows-package.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: f6c8939fcff17701a4d20bd85db30fee8107e5f0
+          persist-credentials: false
+      - name: Download and verify Windows engine and launcher from native runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/imperium"
+          mkdir -p "$work/launcher" "$work/out"
+          base="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts"
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" "$base/16298830858/zip" -o "$work/engine.zip"
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" "$base/16299365441/zip" -o "$work/launcher.zip"
+          (
+            cd "$work"
+            printf '%s  %s\n' 108fbf95cb9d2ac37bf93397ce790e9d62f2b5e1244ebe7bf5d4aeb97a5eb05e engine.zip e64d27e876bade79db1ff72ecafb38f1f3348d71a4d8f5d953dd1071837005b4 launcher.zip | sha256sum -c
+          )
+          unzip -p "$work/launcher.zip" 'Play Imperium.exe' > "$work/launcher/Play Imperium.exe"
+          test -s "$work/launcher/Play Imperium.exe"
+          export IMPERIUM_VERIFIED_WINDOWS_LAUNCHER="$work/launcher/Play Imperium.exe"
+          bash scripts/build/release/package-windows-playtest.sh "$work/engine.zip" "$work/out" "$(go env GOROOT)" f6c8939fcff17701a4d20bd85db30fee8107e5f0
+          stage="$(find "$work/out" -mindepth 1 -maxdepth 1 -type d -name 'windows-staging.*' -print -quit)"
+          test -n "$stage"
+          cmp "$stage/Play Imperium.exe" "$work/launcher/Play Imperium.exe"
+          printf '%s\n' "This is a QA candidate, not a public stable release. Internet match tests passed on Playtest 4; a live match with this exact build has not yet been independently run." > "$stage/QA-STATUS.txt"
+          sed -i '/^Experimental pre-release: Internet crossplay between Mac and Windows is not yet playtested\.$/d' "$stage/START-HERE.txt"
+          (
+            cd "$stage"
+            find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+            zip -q "$work/out/Imperium-Zero-Hour-Windows-x64.zip" START-HERE.txt QA-STATUS.txt SHA256SUMS.txt
+          )
+          cd "$work/out"
+          mv Imperium-Zero-Hour-Windows-x64.zip Imperium-Zero-Hour-Windows-x64-QA.zip
+          unzip -tq Imperium-Zero-Hour-Windows-x64-QA.zip
+          sha256sum Imperium-Zero-Hour-Windows-x64-QA.zip > SHA256SUMS.txt
+      - name: Keep QA ZIP and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: imperium-windows-x64-qa-package
+          path: |
+            ${{ runner.temp }}/imperium/out/Imperium-Zero-Hour-Windows-x64-QA.zip
+            ${{ runner.temp }}/imperium/out/SHA256SUMS.txt
+          retention-days: 3
+          if-no-files-found: error
