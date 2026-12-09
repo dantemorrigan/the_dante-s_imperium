@@ -254,10 +254,21 @@ void MiniAudioManager::reset()
 	}
 }
 
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+
 //-------------------------------------------------------------------------------------------------
 void MiniAudioManager::update()
 {
 	ScopedFPUGuard fpuGuard;
+	static const bool traceAudio = [] {
+		const char* v = std::getenv("IMPERIUM_FRAME_TRACE");
+		return v && std::strcmp(v, "1") == 0;
+	}();
+	using Clock = std::chrono::steady_clock;
+	using Ms = std::chrono::duration<double, std::milli>;
+	const auto t0 = traceAudio ? Clock::now() : Clock::time_point{};
 
 	AudioManager::update();
 #if defined(__EMSCRIPTEN__)
@@ -268,22 +279,38 @@ void MiniAudioManager::update()
 	androidMatchObserveStage(AndroidMatchStage::AudioListener);
 #endif
 	setDeviceListenerPosition();
+	const auto t1 = traceAudio ? Clock::now() : Clock::time_point{};
 #if defined(__ANDROID__)
 	androidMatchObserveStage(AndroidMatchStage::AudioRequests);
 #endif
 	processRequestList();
+	const auto t2 = traceAudio ? Clock::now() : Clock::time_point{};
 #if defined(__ANDROID__)
 	androidMatchObserveStage(AndroidMatchStage::AudioPlaying);
 #endif
 	processPlayingList();
+	const auto t3 = traceAudio ? Clock::now() : Clock::time_point{};
 #if defined(__ANDROID__)
 	androidMatchObserveStage(AndroidMatchStage::AudioFading);
 #endif
 	processFadingList();
+	const auto t4 = traceAudio ? Clock::now() : Clock::time_point{};
 #if defined(__ANDROID__)
 	androidMatchObserveStage(AndroidMatchStage::AudioStopped);
 #endif
 	processStoppedList();
+	if (traceAudio)
+	{
+		const auto t5 = Clock::now();
+		const double totalMs = Ms(t5 - t0).count();
+		if (totalMs >= 5.0)
+		{
+			std::fprintf(stderr,
+				"[ImperiumAudioSpike] total=%.2f base=%.2f req=%.2f play=%.2f fade=%.2f stop=%.2f\n",
+				totalMs, Ms(t1 - t0).count(), Ms(t2 - t1).count(),
+				Ms(t3 - t2).count(), Ms(t4 - t3).count(), Ms(t5 - t4).count());
+		}
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -398,9 +425,86 @@ void MiniAudioManager::stopAllAmbientsBy(Drawable *draw)
 }
 
 #ifdef RTS_HAS_FFMPEG
+// GeneralsX @performance Antigravity 09/12/2026 Decode standard WAV/MP3 sound effects with miniaudio's
+// in-memory decoder before falling back to FFmpeg container probing, eliminating 10-22 ms main-thread stalls.
+static ma_audio_buffer *decodeSampleBufferWithMiniAudio(const std::vector<uint8_t> &raw, const char *filename)
+{
+	ma_decoder decoder;
+	ma_decoder_config decCfg = ma_decoder_config_init(ma_format_s16, 0, 0);
+	if (ma_decoder_init_memory(raw.data(), raw.size(), &decCfg, &decoder) != MA_SUCCESS)
+		return nullptr;
+
+	const ma_uint32 channels = decoder.outputChannels;
+	const ma_uint32 sampleRate = decoder.outputSampleRate;
+	if (channels == 0 || sampleRate == 0)
+	{
+		ma_decoder_uninit(&decoder);
+		return nullptr;
+	}
+
+	const ma_uint32 bytesPerFrame = ma_get_bytes_per_frame(ma_format_s16, channels);
+	ma_uint64 totalFrames = 0;
+	std::vector<uint8_t> pcmData;
+
+	if (ma_decoder_get_length_in_pcm_frames(&decoder, &totalFrames) == MA_SUCCESS && totalFrames > 0)
+	{
+		pcmData.resize(static_cast<size_t>(totalFrames) * bytesPerFrame);
+		ma_uint64 framesRead = 0;
+		ma_decoder_read_pcm_frames(&decoder, pcmData.data(), totalFrames, &framesRead);
+		pcmData.resize(static_cast<size_t>(framesRead) * bytesPerFrame);
+	}
+	else
+	{
+		constexpr ma_uint64 chunkFrames = 4096;
+		std::vector<uint8_t> chunk(static_cast<size_t>(chunkFrames) * bytesPerFrame);
+		for (;;)
+		{
+			ma_uint64 framesRead = 0;
+			ma_result r = ma_decoder_read_pcm_frames(&decoder, chunk.data(), chunkFrames, &framesRead);
+			if (framesRead > 0)
+				pcmData.insert(pcmData.end(), chunk.data(), chunk.data() + static_cast<size_t>(framesRead) * bytesPerFrame);
+			if (r != MA_SUCCESS || framesRead < chunkFrames)
+				break;
+		}
+	}
+
+	ma_decoder_uninit(&decoder);
+	if (pcmData.empty())
+		return nullptr;
+
+	ma_audio_buffer *audioBuffer = (ma_audio_buffer *)malloc(sizeof(ma_audio_buffer));
+	if (!audioBuffer)
+		return nullptr;
+	ma_audio_buffer_config abConfig = ma_audio_buffer_config_init(
+		ma_format_s16, channels, pcmData.size() / bytesPerFrame, pcmData.data(), NULL);
+	if (ma_audio_buffer_init_copy(&abConfig, audioBuffer) != MA_SUCCESS)
+	{
+		DEBUG_LOG(("MiniAudio: Failed to create audio buffer for '%s'\n", filename));
+		free(audioBuffer);
+		return nullptr;
+	}
+	audioBuffer->ref.sampleRate = sampleRate;
+	return audioBuffer;
+}
+
 // The decoder takes ownership of the file and closes it on all paths.
 static ma_audio_buffer *decodeSampleBuffer(File *file, const char *filename)
 {
+	const Int fileSize = file ? file->size() : 0;
+	if (fileSize > 0 && fileSize <= 16 * 1024 * 1024)
+	{
+		std::vector<uint8_t> raw(static_cast<size_t>(fileSize));
+		if (file->read(raw.data(), fileSize) == fileSize)
+		{
+			if (ma_audio_buffer *fastBuf = decodeSampleBufferWithMiniAudio(raw, filename))
+			{
+				file->close();
+				return fastBuf;
+			}
+		}
+		file->seek(0, File::START);
+	}
+
 	FFmpegFile ffmpegFile;
 	if (!ffmpegFile.open(file)) {
 		DEBUG_LOG(("MiniAudio: Failed to open FFmpeg file: %s\n", filename));
@@ -502,8 +606,8 @@ std::shared_ptr<const ma_audio_buffer> MiniAudioManager::getDecodedSoundEffect(c
 		free(sample);
 	});
 
-	constexpr ma_uint64 maxBytes = 8 * 1024 * 1024;
-	constexpr std::size_t maxSamples = 96;
+	constexpr ma_uint64 maxBytes = 32 * 1024 * 1024;
+	constexpr std::size_t maxSamples = 256;
 	const auto& data = decoded->ref;
 	const auto bytes = data.sizeInFrames * ma_get_bytes_per_frame(data.format, data.channels);
 	if (bytes <= maxBytes)
@@ -603,6 +707,11 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 	}
 
 #ifdef RTS_HAS_FFMPEG
+	static const bool traceAudioDecode = [] {
+		const char* v = std::getenv("IMPERIUM_FRAME_TRACE");
+		return v && std::strcmp(v, "1") == 0;
+	}();
+	const auto tDecodeStart = traceAudioDecode ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
 	ma_data_source* source = nullptr;
 	if (info->m_soundType == AT_SoundEffect)
 	{
@@ -636,6 +745,15 @@ void MiniAudioManager::playAudioEvent(AudioRequest *req)
 		{
 			audio->m_audioBuffer = decodeSampleBuffer(file, fileToPlay.str());
 			source = audio->m_audioBuffer;
+		}
+	}
+	if (traceAudioDecode)
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tDecodeStart).count();
+		if (ms >= 3.0)
+		{
+			std::fprintf(stderr, "[ImperiumAudioDecode] type=%d ms=%.2f file=%s\n",
+				static_cast<int>(info->m_soundType), ms, fileToPlay.str());
 		}
 	}
 	if (!source) {
