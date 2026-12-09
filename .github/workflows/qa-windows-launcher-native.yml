@@ -26,6 +26,48 @@ jobs:
           go vet ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
           go build -trimpath -o "$env:RUNNER_TEMP\Play Imperium.exe" ./scripts/build/release/imperium-launch.go
           go test -timeout 2m -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
+      - name: Exercise real bilingual file dialog without delete or download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:IMPERIUM_QA_LOCAL_LAUNCHER = "$env:RUNNER_TEMP\Play Imperium.exe"
+          @'
+          package main
+          import ("bytes"; "context"; "encoding/json"; "os"; "os/exec"; "path/filepath"; "strings"; "testing"; "time")
+          func TestWindowsGenuineGameFilesDialog(t *testing.T) {
+           t.Setenv("IMPERIUM_LAUNCHER_EXE", os.Getenv("IMPERIUM_QA_LOCAL_LAUNCHER"))
+           t.Setenv("LOCALAPPDATA", t.TempDir())
+           root := t.TempDir()
+           gen,zh := filepath.Join(root,"Generals & Данные"), filepath.Join(root,"Zero Hour")
+           for dir,name := range map[string]string{gen:"INI.big",zh:"INIZH.big"} {
+            if err:=os.MkdirAll(dir,0700); err!=nil {t.Fatal(err)}
+            if err:=os.WriteFile(filepath.Join(dir,name),[]byte("synthetic"),0600);err!=nil {t.Fatal(err)}
+           }
+           pack:=filepath.Join(root,"Русский пакет.big")
+           payload:=append([]byte{'B','I','G','F',32,0,0,0,0,0,0,1,0,0,0,31},make([]byte,16)...)
+           if err:=os.WriteFile(pack,payload,0600);err!=nil {t.Fatal(err)}
+           const action="$script:dialogVerified = $false\n$script:ticksWaiting = 0\n$script:dialogIssue = ''\n$t = $copy[$prefs.UILanguage]\n$qaTimer = New-Object Windows.Forms.Timer\n$qaTimer.Interval = 150\n$qaTimer.Add_Tick({\n  $script:ticksWaiting++\n  $modal = [Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form -and $_.Text -eq $t.filesTitle } | Select-Object -First 1\n  if ($modal) {\n    $qaTimer.Stop()\n    $pathText = $modal.Controls | Where-Object { $_ -is [Windows.Forms.TextBox] } | Select-Object -First 1\n    $delete = $modal.Controls | Where-Object { $_ -is [Windows.Forms.Button] -and $_.Text -eq $t.removeGame }\n    if ($pathText.ReadOnly -and $pathText.Lines.Length -eq 2 -and\n        $pathText.Lines[0] -eq ('Generals: ' + $prefs.Generals) -and\n        $pathText.Lines[1] -eq ('Zero Hour: ' + $prefs.ZeroHour) -and -not $delete) {\n      $script:dialogVerified = $true\n    } else { $script:dialogIssue = 'Dialog did not show both exact paths or exposed remove for imports' }\n    $modal.Close()\n  } elseif ($script:ticksWaiting -ge 30) {\n    $qaTimer.Stop()\n    $script:dialogIssue = 'Game Files dialog did not open'\n    $form.Close()\n  }\n})\n$form.Add_Shown({\n  $green = [Drawing.ColorTranslator]::FromHtml('#95FFB5').ToArgb()\n  if ($dlGameButton.Text -ne $t.gameReady -or $dlRuButton.Text -ne $t.ruReady -or\n      $dlGameButton.ForeColor.ToArgb() -ne $green -or $dlRuButton.ForeColor.ToArgb() -ne $green) {\n    $script:dialogIssue = 'Ready statuses are not visible and green'\n    $form.Close()\n    return\n  }\n  $qaTimer.Start()\n  $dlGameButton.PerformClick()\n  if (-not $form.IsDisposed) { $form.Close() }\n})\nTranslate\ntry { [void]$form.ShowDialog() } finally { $qaTimer.Dispose(); $form.Dispose() }\nif (-not $script:dialogVerified) { throw \"Native launcher QA: $script:dialogIssue\" }"
+           anchor:="Translate\ntry { [void]$form.ShowDialog() } finally { $form.Dispose() }"
+           script:=strings.Replace(windowsLauncherForm,anchor,action,1)
+           if script==windowsLauncherForm {t.Fatal("cannot attach test to launcher")}
+           packed,err:=packedLauncherCommand(script)
+           if err!=nil {t.Fatal(err)}
+           for _, lang:=range []string{"en","ru"} {
+            t.Run(lang,func(t *testing.T){
+             data,err:=json.Marshal(launcherSettings{UILanguage:lang,GameLanguage:"ru",Generals:gen,ZeroHour:zh,Pack:pack})
+             if err!=nil {t.Fatal(err)}
+             ctx,cancel:=context.WithTimeout(context.Background(),20*time.Second);defer cancel()
+             cmd:=exec.CommandContext(ctx,"powershell.exe","-NoProfile","-STA","-EncodedCommand",packed)
+             cmd.Stdin=bytes.NewReader(data)
+             if out,err:=cmd.CombinedOutput();err!=nil {t.Fatalf("native launcher: %v: %s",err,out)}
+             if _,err:=os.Stat(filepath.Join(gen,"INI.big"));err!=nil {t.Fatal(err)}
+             if _,err:=os.Stat(filepath.Join(zh,"INIZH.big"));err!=nil {t.Fatal(err)}
+            })
+           }
+          }
+          '@ | Set-Content -Encoding utf8NoBOM ./scripts/build/release/imperium-qa-genuine-dialog_test.go
+          go test -timeout 1m -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-qa-genuine-dialog_test.go
       - name: Upload candidate Windows launcher
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
