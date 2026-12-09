@@ -19,7 +19,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 90
     env:
-      SOURCE_SHA: a3013b772db07edf5f421379080bb9a7c6d2e478
+      SOURCE_SHA: c7cf5b43d06a77ed33300e736a8f559b4bdf8eca
       VCPKG_SHA: ffc071e0c08432c60c9b64f00334c0227667931b
       NGMP_SERVER_HOST: online.generalsx.org
       NGMP_SERVER_PORT: '443'
@@ -92,5 +92,30 @@ jobs:
         with:
           name: imperium-win64-engine-${{ env.SOURCE_SHA }}
           path: ${{ runner.temp }}/imperium-win64-engine/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Test and build Windows launcher
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $launcherDir = Join-Path $env:RUNNER_TEMP 'imperium-win64-launcher'
+          New-Item -ItemType Directory -Path $launcherDir | Out-Null
+          $env:CGO_ENABLED = '0'
+          go test -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
+          go build -trimpath -o (Join-Path $launcherDir 'Play Imperium.exe') ./scripts/build/release/imperium-launch.go
+          $goroot = (go env GOROOT).Trim()
+          if (Test-Path -LiteralPath (Join-Path $goroot 'LICENSE')) {
+            Copy-Item -LiteralPath (Join-Path $goroot 'LICENSE') -Destination (Join-Path $launcherDir 'LICENSE-Go.txt')
+          }
+
+      - name: Upload Windows launcher artifact
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: imperium-win64-launcher-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/imperium-win64-launcher/
           if-no-files-found: error
           retention-days: 1
