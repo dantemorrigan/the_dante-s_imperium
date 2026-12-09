@@ -1,0 +1,154 @@
+name: Imperium Windows x64 release candidate (QA only)
+
+'on':
+  push:
+    branches: [qa/imperium-windows-release-candidate]
+    paths: ['.github/workflows/qa-imperium-windows-release-candidate.yml']
+  workflow_dispatch:
+    inputs:
+      upload_artifact:
+        description: Upload only this project's engine executable and runtime DLLs for QA
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      SOURCE_SHA: f6c8939fcff17701a4d20bd85db30fee8107e5f0
+      VCPKG_SHA: ffc071e0c08432c60c9b64f00334c0227667931b
+      NGMP_SERVER_HOST: online.generalsx.org
+      NGMP_SERVER_PORT: '443'
+      NGMP_USE_SSL: 'ON'
+      VSLANG: '1033'
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - name: Checkout fixed source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Cache vcpkg binary archives
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vcpkg-archives
+          key: vcpkg-win64-${{ env.VCPKG_SHA }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-win64-${{ env.VCPKG_SHA }}-
+
+      - name: Cache sccache compiler objects
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: sccache-win64-${{ env.SOURCE_SHA }}
+          restore-keys: |
+            sccache-win64-
+
+      - name: Install sccache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command sccache -ErrorAction SilentlyContinue)) {
+            choco install sccache -y --no-progress
+          }
+          sccache --version
+
+      - name: Configure and build Zero Hour
+        shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ runner.temp }}/vcpkg-archives
+          SCCACHE_DIR: ${{ runner.temp }}/sccache
+          SCCACHE_CACHE_SIZE: 4G
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD).Trim() -ne $env:SOURCE_SHA) { throw 'Unexpected source SHA' }
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE, $env:SCCACHE_DIR | Out-Null
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+          if (-not $vs) { throw 'MSVC x64 tools not present' }
+          $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
+          cmd.exe /d /c "call `"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process') }
+          }
+          if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'MSVC x64 initialization failed' }
+          $vcpkg = Join-Path $env:RUNNER_TEMP 'gx-vcpkg'
+          git init $vcpkg
+          git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_SHA
+          git -C $vcpkg checkout --detach FETCH_HEAD
+          if ((git -C $vcpkg rev-parse HEAD).Trim() -ne $env:VCPKG_SHA) { throw 'Unexpected vcpkg SHA' }
+          $baseline = (Get-Content -Raw -LiteralPath 'vcpkg.json' | ConvertFrom-Json).'builtin-baseline'
+          if ($baseline -notmatch '^[a-f0-9]{40}$') { throw 'Invalid vcpkg baseline' }
+          git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $baseline
+          git -C $vcpkg cat-file -e "${baseline}:versions/baseline.json"
+          & (Join-Path $vcpkg 'bootstrap-vcpkg.bat') -disableMetrics
+          $env:VCPKG_ROOT = $vcpkg
+          cmake --preset win64 -DRTS_BUILD_GENERALS=OFF -DRTS_BUILD_ZEROHOUR=ON `
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+            -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
+          cmake --build --preset win64 --target z_generals
+          sccache --show-stats
+          $exe = 'build/win64/GeneralsMD/RelWithDebInfo/GeneralsXZH.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing $exe" }
+          $pe = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $exe).Path)
+          $header = [BitConverter]::ToInt32($pe, 0x3c)
+          if ([BitConverter]::ToUInt16($pe, $header + 4) -ne 0x8664) { throw 'Expected an x64 PE binary' }
+          Get-FileHash -LiteralPath $exe -Algorithm SHA256
+
+      - name: Stage engine only (no game data)
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $staging = Join-Path $env:RUNNER_TEMP 'imperium-win64-staging'
+          $engine = Join-Path $env:RUNNER_TEMP 'imperium-win64-engine'
+          & ./scripts/build/windows/deploy-windows-zh.ps1 -Preset win64 -Config RelWithDebInfo -Destination $staging
+          New-Item -ItemType Directory -Path $engine | Out-Null
+          Copy-Item -LiteralPath (Join-Path $staging 'GeneralsXZH.exe') -Destination $engine
+          Get-ChildItem -LiteralPath $staging -File -Filter '*.dll' | Copy-Item -Destination $engine
+          Copy-Item -LiteralPath (Join-Path $staging 'generalsx.big') -Destination $engine
+          Copy-Item -LiteralPath 'LICENSE.md' -Destination $engine
+          "Local playtest engine only. Requires your own original Zero Hour 1.04 and base Generals game data. Source: https://github.com/dantemorrigan/the_dante-s_imperium/tree/$env:SOURCE_SHA" | Set-Content -LiteralPath (Join-Path $engine 'README-PLAYTEST.txt')
+          $env:SOURCE_SHA | Set-Content -LiteralPath (Join-Path $engine 'SOURCE_SHA.txt')
+          Get-ChildItem -LiteralPath $engine -File | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)  $($_.Name)"
+          } | Set-Content -LiteralPath (Join-Path $engine 'SHA256SUMS.txt')
+
+      - name: Upload optional engine-only artifact
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: imperium-win64-engine-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/imperium-win64-engine/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Test and build Windows launcher
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $launcherDir = Join-Path $env:RUNNER_TEMP 'imperium-win64-launcher'
+          New-Item -ItemType Directory -Path $launcherDir | Out-Null
+          $env:CGO_ENABLED = '0'
+          go test -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
+          go build -trimpath -o (Join-Path $launcherDir 'Play Imperium.exe') ./scripts/build/release/imperium-launch.go
+          $goroot = (go env GOROOT).Trim()
+          if (Test-Path -LiteralPath (Join-Path $goroot 'LICENSE')) {
+            Copy-Item -LiteralPath (Join-Path $goroot 'LICENSE') -Destination (Join-Path $launcherDir 'LICENSE-Go.txt')
+          }
+
+      - name: Upload Windows launcher artifact
+        if: ${{ github.event_name == 'push' || inputs.upload_artifact }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: imperium-win64-launcher-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/imperium-win64-launcher/
+          if-no-files-found: error
+          retention-days: 1
