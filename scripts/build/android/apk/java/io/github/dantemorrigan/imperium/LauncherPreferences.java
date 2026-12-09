@@ -14,6 +14,9 @@ final class LauncherPreferences {
 
     private final Context context;
     private final SharedPreferences preferences;
+    private long checkedLanguageLength = -1;
+    private long checkedLanguageTime = -1;
+    private boolean checkedLanguageValid;
 
     LauncherPreferences(Context context) {
         this.context = context;
@@ -41,10 +44,37 @@ final class LauncherPreferences {
                 .putString("downloaded-GeneralsZH", zeroHour.getAbsolutePath()).apply();
     }
 
+    void clearDownloadedGame() {
+        preferences.edit().remove("downloaded-Generals").remove("downloaded-GeneralsZH").apply();
+    }
+
     void useImportedGame(String edition) { preferences.edit().remove("downloaded-" + edition).apply(); }
 
     File languageArchive() { return new File(new File(context.getFilesDir(), "language"), "zh-ru.big"); }
-    boolean hasLanguageArchive() { return languageArchive().isFile(); }
+    boolean hasLanguageArchive() {
+        File archive = languageArchive();
+        if (!archive.isFile()) {
+            invalidateLanguageArchive();
+            return false;
+        }
+        long length = archive.length(), time = archive.lastModified();
+        if (checkedLanguageLength != length || checkedLanguageTime != time) {
+            checkedLanguageLength = length;
+            checkedLanguageTime = time;
+            try {
+                LanguageArchive.validate(archive);
+                checkedLanguageValid = true;
+            } catch (java.io.IOException invalid) {
+                checkedLanguageValid = false;
+            }
+        }
+        return checkedLanguageValid;
+    }
+
+    void invalidateLanguageArchive() {
+        checkedLanguageLength = checkedLanguageTime = -1;
+        checkedLanguageValid = false;
+    }
     boolean russianGame() { return RU.equals(preferences.getString(GAME_LANGUAGE, EN)) && hasLanguageArchive(); }
     void russianGame(boolean enabled) {
         preferences.edit().putString(GAME_LANGUAGE, enabled ? RU : EN).apply();

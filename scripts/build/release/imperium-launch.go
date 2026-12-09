@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"net/http"
@@ -542,6 +543,13 @@ $copy = @{
     help='Select both original games or press Download game. Russian pack: button below or auto-download on launch.';
     missingPack='Russian language pack will be downloaded automatically on launch.';
     dlGame='Download game (~1.7 GB)'; dlRu='Download Russian pack (410 MB)'; dlCancel='Cancel';
+    gameReady='Game files ready · Manage'; ruReady='Russian pack installed';
+    readyHelp='Game files are ready. Open Game files to see the locations.';
+    filesTitle='Game files'; openGen='Open Generals'; openZh='Open Zero Hour';
+    removeGame='Remove downloaded files'; keepFiles='Imported or unverified files will not be removed.';
+    removeAsk='Move only the launcher-installed game files to the Recycle Bin? Saves and language packs will stay.';
+    removed='Downloaded game files moved to the Recycle Bin.'; removeFailed='Game files could not be moved to the Recycle Bin.';
+
     dlResolve='Contacting Yandex Disk…'; dlDownload='Downloading'; dlVerify='Verifying checksum…'; dlExtract='Extracting';
     dlDoneGame='Game installed. Choose the language and press Launch.'; dlDoneRu='Russian pack installed.';
     dlCancelled='Cancelled. The download will resume from this point.'; dlFail='Download failed';
@@ -559,6 +567,13 @@ $copy = @{
     help='Укажи папки обеих игр или нажми «Скачать игру». Русский пакет — кнопка ниже или автозагрузка при запуске.';
     missingPack='Русский пакет будет автоматически скачан при запуске.';
     dlGame='Скачать игру (~1,7 ГБ)'; dlRu='Скачать русский пакет (410 МБ)'; dlCancel='Отмена';
+    gameReady='Файлы игры готовы · Управление'; ruReady='Русский пакет установлен';
+    readyHelp='Файлы игры готовы. Открой «Файлы игры», чтобы посмотреть расположение.';
+    filesTitle='Файлы игры'; openGen='Открыть Generals'; openZh='Открыть Zero Hour';
+    removeGame='Удалить скачанные файлы'; keepFiles='Импортированные файлы и копии без подтверждения не удаляются.';
+    removeAsk='Переместить в корзину файлы, скачанные лаунчером? Сохранения и языковые пакеты останутся.';
+    removed='Скачанные файлы игры перемещены в корзину.'; removeFailed='Не удалось переместить файлы в корзину.';
+
     dlResolve='Подключение к Яндекс Диску…'; dlDownload='Загрузка'; dlVerify='Проверка контрольной суммы…'; dlExtract='Распаковка';
     dlDoneGame='Игра установлена. Выбери язык и нажми «Запустить».'; dlDoneRu='Русский пакет установлен.';
     dlCancelled='Отменено. Загрузка продолжится с этого места.'; dlFail='Ошибка загрузки';
@@ -595,6 +610,9 @@ $form.AutoScaleMode = 'Dpi'
 $form.Font = New-Object Drawing.Font('Segoe UI',10)
 $form.BackColor = [Drawing.ColorTranslator]::FromHtml('#141920')
 $form.ForeColor = [Drawing.ColorTranslator]::FromHtml('#EDF1F5')
+if ($env:IMPERIUM_LAUNCHER_EXE) {
+  try { $form.Icon = [Drawing.Icon]::ExtractAssociatedIcon($env:IMPERIUM_LAUNCHER_EXE) } catch {}
+}
 function New-Label([int]$x, [int]$y, [int]$w, [int]$h) {
   $c = New-Object Windows.Forms.Label
   $c.Location = New-Object Drawing.Point($x,$y)
@@ -660,13 +678,31 @@ $closeButton = New-Button 24 480 127
 $form.AcceptButton = $playButton
 $form.CancelButton = $closeButton
 
+function Game-Ready {
+  return ((Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big'))
+}
+function Paint-Status([Windows.Forms.Button]$button, [bool]$ready) {
+  $button.BackColor = [Drawing.ColorTranslator]::FromHtml($(if ($ready) {'#224B36'} else {'#202832'}))
+  $button.ForeColor = [Drawing.ColorTranslator]::FromHtml($(if ($ready) {'#95FFB5'} else {'#EDF1F5'}))
+  $button.FlatAppearance.BorderColor = [Drawing.ColorTranslator]::FromHtml($(if ($ready) {'#53D381'} else {'#46546A'}))
+}
 function Refresh-Paths {
   $t = $copy[$prefs.UILanguage]
   $genPath.Text = if ($prefs.Generals) { $prefs.Generals } else { $t.missing }
   $zhPath.Text = if ($prefs.ZeroHour) { $prefs.ZeroHour } else { $t.missing }
   $packPath.Text = if ($prefs.Pack) { $prefs.Pack } else { $t.missing }
-  $playButton.Enabled = (-not $script:dlProc) -and (Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big')
-  $help.Text = if ($prefs.GameLanguage -eq 'ru' -and -not (Is-Pack $prefs.Pack)) { $t.missingPack } else { $t.help }
+  $gameReady = Game-Ready
+  $packReady = Is-Pack $prefs.Pack
+  $idle = -not $script:dlProc
+  $playButton.Enabled = $idle -and $gameReady
+  $genButton.Enabled = $zhButton.Enabled = $packButton.Enabled = $idle
+  $dlGameButton.Text = if ($gameReady) { $t.gameReady } else { $t.dlGame }
+  $dlRuButton.Text = if ($packReady) { $t.ruReady } else { $t.dlRu }
+  $dlGameButton.Enabled = $idle -and ($gameReady -or [bool]$env:IMPERIUM_LAUNCHER_EXE)
+  $dlRuButton.Enabled = $idle -and ($packReady -or [bool]$env:IMPERIUM_LAUNCHER_EXE)
+  Paint-Status $dlGameButton $gameReady
+  Paint-Status $dlRuButton $packReady
+  $help.Text = if ($prefs.GameLanguage -eq 'ru' -and -not $packReady) { $t.missingPack } elseif ($gameReady) { $t.readyHelp } else { $t.help }
 }
 function Translate {
   $t = $copy[$prefs.UILanguage]
@@ -753,9 +789,6 @@ $script:dlCancelled = $false
 $dlTimer = New-Object Windows.Forms.Timer
 $dlTimer.Interval = 200
 function Set-DlBusy([bool]$busy) {
-  $have = [bool]$env:IMPERIUM_LAUNCHER_EXE
-  $dlGameButton.Enabled = $have -and (-not $busy)
-  $dlRuButton.Enabled = $have -and (-not $busy)
   $dlCancelButton.Enabled = $busy
   Refresh-Paths
 }
@@ -764,6 +797,8 @@ function Read-Status {
 }
 function Start-Download([string]$kind) {
   if ($script:dlProc -or -not $env:IMPERIUM_LAUNCHER_EXE) { return }
+  if (($kind -eq '--download-game' -and (Game-Ready)) -or
+      ($kind -eq '--download-russian' -and (Is-Pack $prefs.Pack))) { return }
   try { Remove-Item $env:IMPERIUM_STATUS_FILE -EA SilentlyContinue } catch {}
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $env:IMPERIUM_LAUNCHER_EXE
@@ -832,8 +867,90 @@ $dlTimer.Add_Tick({
     [void][Windows.Forms.MessageBox]::Show($form, $t.dlFail + ': ' + $msg, $form.Text)
   }
 })
-$dlGameButton.Add_Click({ Start-Download '--download-game' })
-$dlRuButton.Add_Click({ Start-Download '--download-russian' })
+function Show-GameFiles {
+  $t = $copy[$prefs.UILanguage]
+  $details = New-Object Windows.Forms.Form
+  $details.Text = $t.filesTitle
+  $details.StartPosition = 'CenterParent'
+  $details.ClientSize = New-Object Drawing.Size(620,195)
+  $details.FormBorderStyle = 'FixedDialog'
+  $details.MaximizeBox = $false
+  $details.MinimizeBox = $false
+  $details.Font = $form.Font
+  $details.ForeColor = $form.ForeColor
+  $details.BackColor = $form.BackColor
+  function Add-FilesButton([string]$label, [int]$x, [int]$y, [int]$width) {
+    $b = New-Object Windows.Forms.Button
+    $b.Text = $label
+    $b.Location = New-Object Drawing.Point($x,$y)
+    $b.Size = New-Object Drawing.Size($width,34)
+    $b.FlatStyle = 'Flat'
+    $details.Controls.Add($b)
+    return $b
+  }
+  $pathBox = New-Object Windows.Forms.TextBox
+  $pathBox.Multiline = $true
+  $pathBox.ReadOnly = $true
+  $pathBox.WordWrap = $false
+  $pathBox.ScrollBars = 'Horizontal'
+  $pathBox.Location = New-Object Drawing.Point(16,16)
+  $pathBox.Size = New-Object Drawing.Size(587,67)
+  $pathBox.Lines = @(('Generals: ' + $prefs.Generals), ('Zero Hour: ' + $prefs.ZeroHour))
+  $details.Controls.Add($pathBox)
+  $openGen = Add-FilesButton $t.openGen 16 93 170
+  $openZh = Add-FilesButton $t.openZh 198 93 170
+  $openGen.Add_Click({ try { [void][Diagnostics.Process]::Start($prefs.Generals) } catch {} })
+  $openZh.Add_Click({ try { [void][Diagnostics.Process]::Start($prefs.ZeroHour) } catch {} })
+  $canRemove = $false
+  if ($env:IMPERIUM_LAUNCHER_EXE) {
+    try {
+      $null = & $env:IMPERIUM_LAUNCHER_EXE '--managed-game-files' $prefs.Generals $prefs.ZeroHour 2>$null
+      $canRemove = $LASTEXITCODE -eq 0
+    } catch {}
+  }
+  if ($canRemove) {
+    $remove = Add-FilesButton $t.removeGame 16 145 300
+    $remove.Add_Click({
+      $answer = [Windows.Forms.MessageBox]::Show($details, $t.removeAsk, $t.filesTitle,
+        [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Warning,
+        [Windows.Forms.MessageBoxDefaultButton]::Button2)
+      if ($answer -ne [Windows.Forms.DialogResult]::Yes) { return }
+      $trashed = $false
+      try {
+        $null = & $env:IMPERIUM_LAUNCHER_EXE '--trash-game-files' $prefs.Generals $prefs.ZeroHour 2>$null
+        $trashed = $LASTEXITCODE -eq 0
+      } catch {}
+      if (-not $trashed) {
+        [void][Windows.Forms.MessageBox]::Show($details, $t.removeFailed, $t.filesTitle)
+        return
+      }
+      $prefs.Generals = ''
+      $prefs.ZeroHour = ''
+      $dlStatus.Text = $t.removed
+      $details.Close()
+      Refresh-Paths
+    })
+  } else {
+    $protected = New-Object Windows.Forms.Label
+    $protected.Text = $t.keepFiles
+    $protected.Location = New-Object Drawing.Point(16,145)
+    $protected.Size = New-Object Drawing.Size(420,38)
+    $details.Controls.Add($protected)
+  }
+  $dismiss = Add-FilesButton $t.cancel 476 145 127
+  $dismiss.DialogResult = [Windows.Forms.DialogResult]::Cancel
+  $details.CancelButton = $dismiss
+  try { [void]$details.ShowDialog($form) } finally { $details.Dispose() }
+}
+$dlGameButton.Add_Click({
+  if (Game-Ready) { Show-GameFiles } else { Start-Download '--download-game' }
+})
+$dlRuButton.Add_Click({
+  if (Is-Pack $prefs.Pack) {
+    $t = $copy[$prefs.UILanguage]
+    [void][Windows.Forms.MessageBox]::Show($form, $prefs.Pack, $t.ruReady)
+  } else { Start-Download '--download-russian' }
+})
 $dlCancelButton.Add_Click({
   if ($script:dlProc) { $script:dlCancelled = $true; try { $script:dlProc.Kill() } catch {} }
 })
@@ -1353,14 +1470,216 @@ func detectGameDirs(root string) (generals, zeroHour string) {
 	return pick(gen), pick(zh)
 }
 
-func runGameDownload(st *statusWriter) error {
-	root := os.Getenv("IMPERIUM_GAME_DATA_DIR")
-	if root == "" {
-		cacheDir, err := os.UserCacheDir()
+const managedGameReceiptName = ".imperium-managed-game.json"
+
+type managedGameFile struct {
+	Size     int64
+	Modified int64
+	CRC32    uint32
+}
+type managedGameReceipt struct {
+	Generals    string
+	ZeroHour    string
+	Files       map[string]managedGameFile
+	Directories map[string]bool
+}
+
+func gameDownloadRoot() (string, error) {
+	if root := os.Getenv("IMPERIUM_GAME_DATA_DIR"); root != "" {
+		return filepath.Abs(root)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cache, "Imperium Zero Hour", "Game"), nil
+}
+
+func sameGamePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func managedRelative(root, entry string) (string, bool) {
+	if !filepath.IsAbs(entry) {
+		return "", false
+	}
+	rel, err := filepath.Rel(root, entry)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+func writeManagedGameReceipt(root, archive, generals, zeroHour string) error {
+	z, err := zip.OpenReader(archive)
+	if err != nil {
+		return err
+	}
+	defer z.Close()
+	receipt := managedGameReceipt{Files: make(map[string]managedGameFile), Directories: map[string]bool{".": true}}
+	var ok bool
+	if receipt.Generals, ok = managedRelative(root, generals); !ok {
+		return errors.New("Generals location is not managed")
+	}
+	if receipt.ZeroHour, ok = managedRelative(root, zeroHour); !ok {
+		return errors.New("Zero Hour location is not managed")
+	}
+	for _, entry := range z.File {
+		if !safeZipPath(entry.Name) || entry.Name == managedGameReceiptName {
+			return errors.New("invalid managed file")
+		}
+		clean := strings.TrimSuffix(entry.Name, "/")
+		if entry.FileInfo().IsDir() {
+			receipt.Directories[clean] = true
+		}
+		for dir := path.Dir(clean); dir != "."; dir = path.Dir(dir) {
+			receipt.Directories[dir] = true
+		}
+		if entry.FileInfo().IsDir() {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(entry.Name)))
+		if err != nil || !info.Mode().IsRegular() || uint64(info.Size()) != entry.UncompressedSize64 {
+			return errors.New("managed file does not match installation")
+		}
+		// The extractor can retain an existing same-size file. Verify that
+		// it actually came from this archive before claiming ownership.
+		if !managedChecksumMatches(filepath.Join(root, filepath.FromSlash(entry.Name)), entry.CRC32) {
+			return errors.New("managed file differs from the archive")
+		}
+		receipt.Files[entry.Name] = managedGameFile{Size: info.Size(), Modified: info.ModTime().UnixNano(), CRC32: entry.CRC32}
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil || len(data) > 4<<20 {
+		return errors.New("could not write ownership receipt")
+	}
+	tmp, err := os.CreateTemp(root, ".imperium-ownership-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), filepath.Join(root, managedGameReceiptName))
+}
+
+func managedChecksumMatches(p string, expected uint32) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	crc := crc32.NewIEEE()
+	_, err = io.Copy(crc, f)
+	return err == nil && crc.Sum32() == expected
+}
+
+func validateManagedGame(root, generals, zeroHour string, verifyContents bool) error {
+	// Reject links/junctions anywhere in the cache root's pathname, and never
+	// follow links within it. Refuse mixed or modified content rather than
+	// guessing that unidentified files are expendable.
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil || !sameGamePath(real, root) {
+		return errors.New("game directory is redirected")
+	}
+	receiptPath := filepath.Join(root, managedGameReceiptName)
+	info, err := os.Lstat(receiptPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4<<20 {
+		return errors.New("ownership of the downloaded game files is unverified")
+	}
+	data, err := os.ReadFile(receiptPath)
+	if err != nil {
+		return err
+	}
+	var receipt managedGameReceipt
+	if json.Unmarshal(data, &receipt) != nil || len(receipt.Files) < 2 {
+		return errors.New("invalid game ownership receipt")
+	}
+	g, gok := managedRelative(root, generals)
+	z, zok := managedRelative(root, zeroHour)
+	if !gok || !zok || !sameGamePath(g, receipt.Generals) || !sameGamePath(z, receipt.ZeroHour) {
+		return errors.New("selected game was not installed by this launcher")
+	}
+	if !exists(generals, "INI.big") || !exists(zeroHour, "INIZH.big") {
+		return errors.New("selected game files are no longer available")
+	}
+	files := 0
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		root = filepath.Join(cacheDir, "Imperium Zero Hour", "Game")
+		if d.IsDir() {
+			rel, ok := managedRelative(root, p)
+			resolved, err := filepath.EvalSymlinks(p)
+			if !ok || !receipt.Directories[rel] || err != nil || !sameGamePath(resolved, p) {
+				return errors.New("unexpected redirection in game directory")
+			}
+			return nil
+		}
+		if p == receiptPath {
+			return nil
+		}
+		name, _ := managedRelative(root, p)
+		want, known := receipt.Files[name]
+		info, err := d.Info()
+		if err != nil || !known || !info.Mode().IsRegular() ||
+			want.Size != info.Size() || want.Modified != info.ModTime().UnixNano() ||
+			(verifyContents && !managedChecksumMatches(p, want.CRC32)) {
+			return errors.New("game directory contains unknown or modified files")
+		}
+		files++
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if files != len(receipt.Files) {
+		return errors.New("the game directory has changed since installation")
+	}
+	return nil
+}
+
+func manageDownloadedGame(mode, generals, zeroHour string) error {
+	if runtime.GOOS != "windows" || os.Getenv("IMPERIUM_GAME_DATA_DIR") != "" {
+		return errors.New("game removal is supported only in the standard Windows launcher cache")
+	}
+	root, err := gameDownloadRoot()
+	if err != nil {
+		return err
+	}
+	if err = validateManagedGame(root, generals, zeroHour, mode == "--trash-game-files"); err != nil || mode == "--managed-game-files" {
+		return err
+	}
+	const script = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName Microsoft.VisualBasic
+[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:IMPERIUM_TRASH_PATH,
+  [Microsoft.VisualBasic.FileIO.UIOption]::OnlyErrorDialogs,
+  [Microsoft.VisualBasic.FileIO.RecycleOption]::SendToRecycleBin,
+  [Microsoft.VisualBasic.FileIO.UICancelOption]::ThrowException)`
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", encodedPowerShell(script))
+	cmd.Env = append(os.Environ(), "IMPERIUM_TRASH_PATH="+root)
+	if err := cmd.Run(); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		return errors.New("launcher game directory remains in place")
+	}
+	return nil
+}
+
+func runGameDownload(st *statusWriter) error {
+	root, err := gameDownloadRoot()
+	if err != nil {
+		return err
 	}
 	if e := os.MkdirAll(root, 0755); e != nil {
 		return e
@@ -1385,6 +1704,9 @@ func runGameDownload(st *statusWriter) error {
 	if gen == "" || zh == "" {
 		return errors.New("INI.big or INIZH.big was not found in the downloaded archive")
 	}
+	// If we cannot record ownership, the installation is still usable but
+	// the launcher must not offer to remove it automatically.
+	_ = writeManagedGameReceipt(root, archive, gen, zh)
 	_ = os.Remove(archive) // reclaim ~1.7 GB after a successful install
 	st.emit(downloadStatus{Type: "done", Generals: gen, ZeroHour: zh})
 	return nil
@@ -1485,6 +1807,9 @@ func packedLauncherCommand(script string) (string, error) {
 }
 
 func run() error {
+	if len(os.Args) == 4 && (os.Args[1] == "--managed-game-files" || os.Args[1] == "--trash-game-files") {
+		return manageDownloadedGame(os.Args[1], os.Args[2], os.Args[3])
+	}
 	if len(os.Args) == 2 && (os.Args[1] == "--download-game" || os.Args[1] == "--download-russian") {
 		return runDownloadMode(os.Args[1])
 	}
@@ -1576,7 +1901,10 @@ func run() error {
 }
 func main() {
 	if e := run(); e != nil {
-		fmt.Fprintln(os.Stderr, e)
+		// The WinForms parent expects only an exit status for this read-only probe.
+		if len(os.Args) != 4 || os.Args[1] != "--managed-game-files" {
+			fmt.Fprintln(os.Stderr, e)
+		}
 		os.Exit(1)
 	}
 }

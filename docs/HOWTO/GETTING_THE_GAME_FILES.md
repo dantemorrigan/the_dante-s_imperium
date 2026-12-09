@@ -23,3 +23,19 @@ Windows stores the files under `%LOCALAPPDATA%\Imperium Zero Hour\Game`. macOS
 uses `~/Library/Application Support/Imperium Zero Hour/Game`. Android keeps the
 files in the app’s private storage. Desktop builds can override the share using
 `IMPERIUM_GAME_SHARE_URL`. Use a legitimate copy of the original games.
+
+## Manage existing game files
+
+Once both editions are found, the launcher replaces **Download Game** with a
+green **Game files ready** action. It shows the two currently selected paths.
+An installed Russian pack has its own green status and does not change this
+game-data selection.
+
+**Remove downloaded files** is offered only for a copy the launcher can verify
+it owns. This requires a completed installer record and an unmodified download.
+Manually selected or imported data is not deleted. If an older download has no
+ownership record, the launcher shows
+its location without removing it. Desktop launchers refuse to remove a changed
+copy; Android preserves added or changed files in its private retained folder.
+Saves, user profiles, and the Russian language
+pack are stored separately and are not affected.

@@ -13,6 +13,7 @@ import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.view.WindowInsets;
 import android.widget.ScrollView;
+import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -62,7 +63,7 @@ public final class SetupActivity extends Activity {
                 () -> choose(ZERO_HOUR), () -> choose(ZERO_HOUR_MOVIES),
                 this::chooseLauncherLanguage, this::chooseGameLanguage,
                 () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE),
-                this::downloadGame, this::cancelGameDownload);
+                this::downloadGame, this::cancelGameDownload, this::showGameFiles);
         ScrollView scroll = screen.view();
         getWindow().getDecorView().setSystemUiVisibility(0); // light icons on the dark launcher
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -142,6 +143,7 @@ public final class SetupActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 importing = false;
+                preferences.invalidateLanguageArchive();
                 refresh(messageKey, hasError, messageArgs);
                 screen.revealStatus();
             });
@@ -149,8 +151,8 @@ public final class SetupActivity extends Activity {
     }
 
     private void downloadGame() {
-        if (importing || launching) return;
-        File root = new File(getFilesDir(), "DownloadedGame");
+        if (importing || launching || (ready(GENERALS) && ready(ZERO_HOUR))) return;
+        File root = LauncherGameFiles.downloadFolder(getFilesDir());
         File status = new File(getCacheDir(), "game-download-status.json");
         File executable = new File(getApplicationInfo().nativeLibraryDir, "libimperium_game_download.so");
         ProcessBuilder command = new ProcessBuilder(executable.getAbsolutePath(), "--download-game");
@@ -159,6 +161,7 @@ public final class SetupActivity extends Activity {
         command.redirectOutput(new File("/dev/null"));
         command.redirectError(new File("/dev/null"));
         try {
+            if (Files.isSymbolicLink(root.toPath())) throw new IOException("Download folder is a symbolic link");
             Files.deleteIfExists(status.toPath());
             gameDownload = command.start();
         } catch (IOException e) {
@@ -205,8 +208,10 @@ public final class SetupActivity extends Activity {
             if (process.exitValue() == 0) {
                 JSONObject result = readDownloadStatus(status);
                 if (!"done".equals(result.getString("type"))) throw new IOException("Missing download result");
-                generals = downloadedFolder(root, result.getString("generals"), GENERALS_ARCHIVES);
-                zeroHour = downloadedFolder(root, result.getString("zeroHour"), ZERO_HOUR_ARCHIVES);
+                generals = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
+                        result.getString("generals"), GENERALS_ARCHIVES);
+                zeroHour = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
+                        result.getString("zeroHour"), ZERO_HOUR_ARCHIVES);
             }
         } catch (Exception e) {
             android.util.Log.w("Imperium", "Game archive download failed", e);
@@ -235,26 +240,70 @@ public final class SetupActivity extends Activity {
                 java.nio.charset.StandardCharsets.UTF_8));
     }
 
-    private static File downloadedFolder(File root, String path, String... required) throws IOException {
-        File directory = new File(path).getCanonicalFile();
-        if (path.isEmpty() || !directory.toPath().startsWith(root.getCanonicalFile().toPath())) {
-            throw new IOException("Downloaded game folder is outside the installation directory");
+    private void showGameFiles() {
+        if (importing || launching) return;
+        File privateFiles = getFilesDir();
+        boolean managed = LauncherGameFiles.hasDownloadedCopy(privateFiles);
+        boolean removable = managed && LauncherGameFiles.hasOwnershipReceipt(privateFiles);
+        String paths = strings.tr(GAME_FILES_PATHS,
+                ready(GENERALS) ? dir(GENERALS).getAbsolutePath() : strings.tr(GAME_FILES_MISSING),
+                ready(ZERO_HOUR) ? dir(ZERO_HOUR).getAbsolutePath() : strings.tr(GAME_FILES_MISSING));
+        if (managed) {
+            paths += "\n\n" + strings.tr(GAME_FILES_MANAGED_PATH,
+                    LauncherGameFiles.downloadFolder(privateFiles).getAbsolutePath());
+            if (!removable) paths += "\n" + strings.tr(GAME_FILES_LEGACY);
         }
-        if (!hasArchives(directory, required)) throw new IOException("Downloaded game files are incomplete");
-        return directory;
+        if (LauncherGameFiles.hasPreservedFiles(privateFiles)) {
+            paths += "\n\n" + strings.tr(GAME_FILES_PRESERVED_PATH,
+                    LauncherGameFiles.preservedFolder(privateFiles).getAbsolutePath());
+        }
+        TextView message = new TextView(this);
+        message.setText(strings.tr(GAME_FILES_ANDROID_PRIVATE) + "\n\n" + paths);
+        message.setTextIsSelectable(true);
+        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+        message.setPadding(padding, padding / 2, padding, padding / 2);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(message);
+        AlertDialog.Builder details = new AlertDialog.Builder(this)
+                .setTitle(strings.tr(GAME_FILES)).setView(scroll).setNegativeButton(strings.tr(CLOSE), null);
+        if (removable) details.setNeutralButton(strings.tr(REMOVE_GAME_FILES), (dialog, button) -> confirmRemoveGame());
+        details.show();
     }
 
-    private static boolean hasArchives(File directory, String[] required) {
-        File[] files = directory.listFiles(File::isFile);
-        if (files == null) return false;
-        for (String archive : required) {
-            int matches = 0;
-            for (File file : files) {
-                if (archive.equalsIgnoreCase(file.getName())) matches++;
+    private void confirmRemoveGame() {
+        if (importing || launching || !LauncherGameFiles.hasOwnershipReceipt(getFilesDir())) return;
+        String path = LauncherGameFiles.downloadFolder(getFilesDir()).getAbsolutePath();
+        new AlertDialog.Builder(this)
+                .setTitle(strings.tr(REMOVE_GAME_FILES)).setMessage(strings.tr(REMOVE_GAME_CONFIRM, path))
+                .setNegativeButton(strings.tr(CANCEL), null)
+                .setPositiveButton(strings.tr(REMOVE_GAME_FILES), (dialog, button) -> removeDownloadedGame())
+                .show();
+    }
+
+    private void removeDownloadedGame() {
+        if (importing || launching || !LauncherGameFiles.hasDownloadedCopy(getFilesDir())) return;
+        importing = true;
+        refresh(REMOVING_GAME_FILES, false);
+        screen.revealStatus();
+        new Thread(() -> {
+            Key result;
+            File retained = null;
+            try {
+                retained = LauncherGameFiles.removeDownloadedCopy(getFilesDir());
+                result = retained == null ? GAME_FILES_REMOVED : GAME_FILES_REMOVED_KEEP;
+            } catch (IOException failure) {
+                android.util.Log.w("Imperium", "Could not remove downloaded game copy", failure);
+                result = GAME_FILES_REMOVE_FAILED;
             }
-            if (matches != 1) return false;
-        }
-        return true;
+            if (!LauncherGameFiles.hasDownloadedCopy(getFilesDir())) preferences.clearDownloadedGame();
+            final Key message = result;
+            final String retainedPath = retained == null ? null : retained.getAbsolutePath();
+            runOnUiThread(() -> {
+                importing = false;
+                if (retainedPath == null) refresh(message, message == GAME_FILES_REMOVE_FAILED);
+                else refresh(message, false, retainedPath);
+            });
+        }, "Imperium remove downloaded game").start();
     }
 
     private void cancelGameDownload() {
@@ -302,6 +351,8 @@ public final class SetupActivity extends Activity {
             engineStarted = false;
             launching = false;
             refresh(null, false);
+        } else {
+            updateScreen();
         }
     }
 
@@ -328,10 +379,16 @@ public final class SetupActivity extends Activity {
     private File dir(int request) { return preferences.gameFolder(edition(request)); }
     private boolean ready(int request) {
         File folder = dir(request);
+        String[] required = request == GENERALS ? GENERALS_ARCHIVES : ZERO_HOUR_ARCHIVES;
         if (folder.equals(preferences.importedGameFolder(edition(request)))) {
-            return new File(folder, COMPLETE).isFile();
+            return new File(folder, COMPLETE).isFile() && LauncherGameFiles.missingArchive(folder, required) == null;
         }
-        return hasArchives(folder, request == GENERALS ? GENERALS_ARCHIVES : ZERO_HOUR_ARCHIVES);
+        try {
+            LauncherGameFiles.checkedDownloadEdition(getFilesDir(), folder.getAbsolutePath(), required);
+            return true;
+        } catch (IOException failure) {
+            return false;
+        }
     }
 
     private static boolean containsMovies(File folder) {
@@ -366,7 +423,9 @@ public final class SetupActivity extends Activity {
                 importing || launching, launching, detailFailed,
                 detail == null ? null : strings.tr(detail, detailArgs),
                 preferences.launcherLanguage(), preferences.russianGame(), preferences.hasLanguageArchive(),
-                gameDownload != null, gameDownloadPercent);
+                gameDownload != null, gameDownloadPercent,
+                LauncherGameFiles.hasDownloadedCopy(getFilesDir())
+                        || LauncherGameFiles.hasPreservedFiles(getFilesDir()));
     }
 
     private void choose(int request) {
@@ -426,7 +485,11 @@ public final class SetupActivity extends Activity {
             final Key resultMessage = resultKey;
             final boolean importFailed = foundError;
             final Object[] shownArgs = resultArgs;
-            runOnUiThread(() -> { importing = false; refresh(resultMessage, importFailed, shownArgs); });
+            runOnUiThread(() -> {
+                importing = false;
+                if (request == LANGUAGE_ARCHIVE) preferences.invalidateLanguageArchive();
+                refresh(resultMessage, importFailed, shownArgs);
+            });
         }, "Imperium asset import").start();
     }
 
@@ -463,8 +526,6 @@ public final class SetupActivity extends Activity {
         if (!tmp.mkdir()) throw new LanguageArchive.Problem(IMPORT_STAGING);
         try {
             String id = DocumentsContract.getTreeDocumentId(tree);
-            String needed = request == GENERALS ? "ini.big" : "inizh.big";
-            boolean found = false;
             java.util.Set<String> names = new java.util.HashSet<>();
             try (Cursor c = children(tree, id)) {
                 while (c.moveToNext()) {
@@ -478,10 +539,11 @@ public final class SetupActivity extends Activity {
                     try (InputStream in = getContentResolver().openInputStream(file)) {
                         copy(in, new File(tmp, name));
                     }
-                    found |= lower.equals(needed);
                 }
             }
-            if (!found) throw new LanguageArchive.Problem(IMPORT_MISSING, needed);
+            String missing = LauncherGameFiles.missingArchive(tmp,
+                    request == GENERALS ? GENERALS_ARCHIVES : ZERO_HOUR_ARCHIVES);
+            if (missing != null) throw new LanguageArchive.Problem(IMPORT_MISSING, missing);
             if (request == ZERO_HOUR) {
                 importMovies(tree, tmp);
                 importScripts(tree, tmp);

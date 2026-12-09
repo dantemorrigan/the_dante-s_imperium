@@ -12,3 +12,8 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "${GO:-go}" build -trimpath \
     -o "$dst/ImperiumGameDownloader" "$release_dir/imperium-launch.go"
 go_root="$("${GO:-go}" env GOROOT)"
 cp "$go_root/LICENSE" "$dst/../Resources/LICENSE-Go.txt"
+# Private local builds only. Do not redistribute an EA-branded variant.
+if [[ -n "${IMPERIUM_PRIVATE_ZH_ICON:-}" ]]; then
+    python3 "$script_dir/../../tooling/prepare-private-zh-icon.py" macos \
+        "$IMPERIUM_PRIVATE_ZH_ICON" "$dst/../Resources/imperium-zh.icns"
+fi

@@ -25,7 +25,30 @@ with zipfile.ZipFile(sys.argv[1]) as z:
 PY
 test "$(tr -d '\r\n' < "$stage/SOURCE_SHA.txt")" = "$(git -C "$repo" rev-parse --verify "${expected_source}^{commit}")"
 export GOTOOLCHAIN=local CGO_ENABLED=0
-if [[ -n "${IMPERIUM_VERIFIED_WINDOWS_LAUNCHER:-}" ]]; then
+if [[ -n "${IMPERIUM_PRIVATE_ZH_ICON:-}" ]]; then
+    # Go ignores .syso inputs in named-file mode. Build a temporary package
+    # containing the launcher and its resource object for local use only.
+    if [[ -n "${IMPERIUM_VERIFIED_WINDOWS_LAUNCHER:-}" ]]; then
+        echo "Choose either a private EA icon or the verified public launcher, not both." >&2
+        exit 1
+    fi
+    rsrc="${IMPERIUM_ICON_RSRC:-rsrc}"
+    if ! command -v "$rsrc" >/dev/null 2>&1; then
+        echo "The private Windows icon needs rsrc; see docs/HOWTO/PRIVATE_LAUNCHER_ICON.md." >&2
+        exit 1
+    fi
+    icon_work="$(mktemp -d)"
+    trap 'rm -rf -- "$icon_work"' EXIT
+    python3 "$repo/scripts/tooling/prepare-private-zh-icon.py" windows \
+        "$IMPERIUM_PRIVATE_ZH_ICON" "$icon_work/stock.ico"
+    "$rsrc" -arch amd64 -ico "$icon_work/stock.ico" -o "$icon_work/launcher_windows_amd64.syso"
+    cp "$repo/scripts/build/release/imperium-launch.go" "$icon_work/"
+    # Resolve before changing directories, including when output is relative.
+    launcher="$(cd "$stage" && pwd)/Play Imperium.exe"
+    go_cmd="$(cd "$goroot/bin" && pwd)/go"
+    (cd "$icon_work" && GO111MODULE=off GOOS=windows GOARCH=amd64 \
+        "$go_cmd" build -p 2 -trimpath -o "$launcher" .)
+elif [[ -n "${IMPERIUM_VERIFIED_WINDOWS_LAUNCHER:-}" ]]; then
     cp "$IMPERIUM_VERIFIED_WINDOWS_LAUNCHER" "$stage/Play Imperium.exe"
 else
     GOOS=windows GOARCH=amd64 "$goroot/bin/go" build -p 2 -trimpath -o "$stage/Play Imperium.exe" "$repo/scripts/build/release/imperium-launch.go"
@@ -46,6 +69,9 @@ For friends, use Multiplayer > Online > Custom Match on both platforms.
 Experimental pre-release: Internet crossplay between Mac and Windows is not yet playtested.
 EON
 archive="$out/Imperium-Zero-Hour-Windows-x64.zip"
+if [[ -n "${IMPERIUM_PRIVATE_ZH_ICON:-}" ]]; then
+    archive="$out/Imperium-Zero-Hour-Windows-x64-PRIVATE.zip"
+fi
 test ! -e "$archive"
 (cd "$stage" && /usr/bin/zip -q -r "$archive" .)
 unzip -tq "$archive"

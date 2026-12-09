@@ -365,3 +365,128 @@ if ($script:smokeOffset -lt 8MB) { throw 'No partial data was retained after can
 		t.Fatalf("archive should be removed after extraction, stat returned %v", err)
 	}
 }
+
+func TestManagedGameRemovalOwnership(t *testing.T) {
+	work, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(work, "Game")
+	archive := filepath.Join(work, "source.zip")
+	var contents bytes.Buffer
+	zw := zip.NewWriter(&contents)
+	for name, data := range map[string]string{"Generals/INI.big": "test-generals", "Zero Hour/INIZH.big": "test-zero-hour"} {
+		f, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(archive, contents.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractGameZip(archive, root, nil); err != nil {
+		t.Fatal(err)
+	}
+	gen, zh := detectGameDirs(root)
+	if gen == "" || zh == "" {
+		t.Fatal("missing test game directories")
+	}
+	if err := validateManagedGame(root, gen, zh, true); err == nil {
+		t.Fatal("missing receipt must not grant removal")
+	}
+	if err := writeManagedGameReceipt(root, archive, gen, zh); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateManagedGame(root, gen, zh, true); err != nil {
+		t.Fatalf("managed game refused: %v", err)
+	}
+	if err := validateManagedGame(root, filepath.Join(work, "external"), zh, true); err == nil {
+		t.Fatal("external selection granted removal")
+	}
+	extra := filepath.Join(root, "unrelated.dat")
+	if err := os.WriteFile(extra, []byte("user files"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateManagedGame(root, gen, zh, true); err == nil {
+		t.Fatal("mixed game folder granted removal")
+	}
+	if err := os.Remove(extra); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(zh, "INIZH.big")
+	before, err := os.Stat(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte("test-frag-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeManagedGameReceipt(root, archive, gen, zh); err == nil {
+		t.Fatal("same-size unrelated file was claimed")
+	}
+	if err := os.Chtimes(marker, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateManagedGame(root, gen, zh, true); err == nil {
+		t.Fatal("modified game file granted removal despite same length and timestamps")
+	}
+}
+
+func TestWindowsLauncherImportedFilesUseManageAction(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires WinForms")
+	}
+	root := t.TempDir()
+	gen := filepath.Join(root, "Generals")
+	zh := filepath.Join(root, "Zero Hour")
+	for dir, marker := range map[string]string{gen: "INI.big", zh: "INIZH.big"} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, marker), []byte("synthetic"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const actions = `
+$script:managedClicked = $false
+function Show-GameFiles { $script:managedClicked = $true }
+function Start-Download([string]$kind) { throw 'Installed files must not be downloaded again' }
+$form.Add_Shown({
+  if (-not $playButton.Enabled -or -not $dlGameButton.Enabled -or $dlGameButton.Text -ne $copy.en.gameReady) {
+    $form.Close()
+    return
+  }
+  $dlGameButton.PerformClick()
+  $form.Close()
+})
+Translate
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+if (-not $script:managedClicked) { throw 'The ready state did not route to Manage' }
+`
+	const show = "Translate\ntry { [void]$form.ShowDialog() } finally { $form.Dispose() }"
+	script := strings.Replace(windowsLauncherForm, show, actions, 1)
+	if script == windowsLauncherForm {
+		t.Fatal("failed to attach the launcher test")
+	}
+	packed, err := packedLauncherCommand(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(launcherSettings{UILanguage: "en", GameLanguage: "en", Generals: gen, ZeroHour: zh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
+	cmd.Stdin = bytes.NewReader(data)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("launcher: %v: %s", err, output)
+	}
+}

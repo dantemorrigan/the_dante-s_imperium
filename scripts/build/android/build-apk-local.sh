@@ -20,7 +20,15 @@ while IFS= read -r -d '' file; do sources+=("$file"); done < <(find "$apk_src/ja
 javac --release 8 -classpath "$platform" -d "$work/classes" "${sources[@]}"
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$tools/d8" --min-api 29 --lib "$platform" --output "$work/dex" "$work/classes.jar"
-"$tools/aapt2" compile --dir "$apk_src/res" -o "$work/resources.zip"
+res="$apk_src/res"
+# Override only the private staging copy, never the tracked public resources.
+if [[ -n "${IMPERIUM_PRIVATE_ZH_ICON:-}" ]]; then
+    cp -R "$res" "$work/res"
+    res="$work/res"
+    python3 "$apk_src/../../../tooling/prepare-private-zh-icon.py" android \
+        "$IMPERIUM_PRIVATE_ZH_ICON" "$res"
+fi
+"$tools/aapt2" compile --dir "$res" -o "$work/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest "$apk_src/AndroidManifest.xml" \
     --min-sdk-version 29 --target-sdk-version 36 -o "$work/base.apk" "$work/resources.zip"
 if [[ "${1:-}" == "--java-smoke" ]]; then
@@ -72,6 +80,9 @@ if [[ ! -e "$key" ]]; then
         -alias imperium -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=Imperium Local Test")
 fi
 apk="$IMPERIUM_APK_WORK/Imperium-Zero-Hour-Android-LAN-test.apk"
+if [[ -n "${IMPERIUM_PRIVATE_ZH_ICON:-}" ]]; then
+    apk="$IMPERIUM_APK_WORK/Imperium-Zero-Hour-Android-LAN-test-PRIVATE.apk"
+fi
 "$tools/apksigner" sign --ks "$key" --ks-pass pass:android --key-pass pass:android --out "$apk" "$work/aligned.apk"
 "$tools/apksigner" verify --verbose "$apk"
 "$tools/zipalign" -c -P 16 4 "$apk"

@@ -10,10 +10,16 @@ private let defaultRussianPackSize: Int64 = 430_087_084
 private let defaultRussianPackSHA256 = "db758b0be7017ba03c4d96c7fc8028aee163ec5d9525d72e0ca7a27f49b96684"
 private let defaultRussianPackFilename = "Imperium Zero Hour Russian.big"
 
-private func defaultLanguagePackLocation() -> URL {
+private var launcherSupport: URL {
     fm.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/Imperium Zero Hour", isDirectory: true)
-        .appendingPathComponent(defaultRussianPackFilename)
+}
+
+private var gameDownloadLocation: URL { launcherSupport.appendingPathComponent("Game", isDirectory: true) }
+private var gameDownloadReceipt: URL { launcherSupport.appendingPathComponent("game-download-status.json") }
+
+private func defaultLanguagePackLocation() -> URL {
+    launcherSupport.appendingPathComponent(defaultRussianPackFilename)
 }
 
 private func allowedGitHubAssetHost(_ url: URL?) -> Bool {
@@ -236,7 +242,7 @@ private enum Notice {
     case initial, ready, oneFolder, missingInstall, invalidFolder(Edition, DataProblem)
     case invalidPack, packUnavailable, packSelected, packRemoved
     case downloadingPack(Int), packDownloaded, packDownloadFailed
-    case gameDownloadFailed, gameDownloadCancelled
+    case gameDownloadFailed, gameDownloadCancelled, gameFilesRemoved, gameFilesRemovalFailed
     case runtimeUnavailable, ended(Int32), launchError(String)
     func text(_ ui: Language) -> String {
         switch self {
@@ -267,6 +273,12 @@ private enum Notice {
         case .gameDownloadCancelled:
             return ui.t("Download cancelled. Press Download Game to continue.",
                         "Загрузка отменена. Нажмите «Скачать игру», чтобы продолжить.")
+        case .gameFilesRemoved:
+            return ui.t("Downloaded game files moved to Trash. Saves and language pack were not changed.",
+                        "Скачанные файлы перемещены в Корзину. Сохранения и языковой пакет не изменены.")
+        case .gameFilesRemovalFailed:
+            return ui.t("Could not move all downloaded files to Trash. No other folders were removed.",
+                        "Не удалось переместить все скачанные файлы в Корзину. Другие папки не удалены.")
         case .packDownloadFailed: return ui.t("Could not download the Russian language pack. Check your connection or choose a local BIG file.",
                                                "Не удалось скачать русский пакет. Проверьте интернет или выберите локальный файл BIG.")
         case .runtimeUnavailable: return ui.t("This application bundle is missing the game launcher.",
@@ -308,17 +320,80 @@ private struct GameDownloadStatus: Decodable {
     }
 }
 
+// A saved picker path is never proof of ownership. Only a completed downloader
+// receipt inside the dedicated download location can enable removal.
+private struct ManagedGameCopy: Equatable {
+    let folders: [URL]
+    let receiptDate: Date
+
+    static func locate(root: URL, receipt: URL) -> Self? {
+        let root = root.standardizedFileURL
+        let receipt = receipt.standardizedFileURL
+        guard root.resolvingSymlinksInPath().path == root.path,
+              receipt.resolvingSymlinksInPath().path == receipt.path,
+              let info = try? receipt.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+              info.isRegularFile == true, let size = info.fileSize, (1...65_536).contains(size),
+              let receiptDate = info.contentModificationDate, let data = try? Data(contentsOf: receipt),
+              let status = try? JSONDecoder().decode(GameDownloadStatus.self, from: data),
+              status.type == "done",
+              let generals = status.generals, let zeroHour = status.zeroHour else { return nil }
+
+        func owned(_ path: String, edition: Edition) -> URL? {
+            guard path.hasPrefix("/") else { return nil }
+            let folder = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            // Path components prevent prefix siblings like Game-backup from qualifying.
+            guard folder.pathComponents.count > root.pathComponents.count,
+                  folder.pathComponents.starts(with: root.pathComponents),
+                  folder.resolvingSymlinksInPath().path == folder.path,
+                  inspect(folder, for: edition).directory?.path == folder.path else { return nil }
+            return folder
+        }
+
+        guard let g = owned(generals, edition: .generals), let z = owned(zeroHour, edition: .zeroHour) else { return nil }
+        if g.path == z.path { return Self(folders: [g], receiptDate: receiptDate) }
+        guard !g.pathComponents.starts(with: z.pathComponents),
+              !z.pathComponents.starts(with: g.pathComponents) else { return nil }
+        return Self(folders: [g, z], receiptDate: receiptDate)
+    }
+
+    // Do not move a download if links, unusual items, or later user edits
+    // are present. These files can still be managed manually in Finder.
+    func containsOnlyOriginalFiles(_ folder: URL) -> Bool {
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+        var failed = false
+        guard let directory = try? folder.resourceValues(forKeys: Set(keys)),
+              directory.isDirectory == true, directory.isSymbolicLink != true,
+              let listing = fm.enumerator(at: folder, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in
+                  failed = true
+                  return false
+              }) else { return false }
+        for case let file as URL in listing {
+            guard let item = try? file.resourceValues(forKeys: Set(keys)), item.isSymbolicLink != true,
+                  let changed = item.contentModificationDate, changed <= receiptDate,
+                  item.isRegularFile == true || item.isDirectory == true else { return false }
+        }
+        // A later rename/move into the directory can preserve a file's mtime,
+        // but the containing directory's own mtime still changes.
+        guard let changed = directory.contentModificationDate, changed <= receiptDate else { return false }
+        return !failed
+    }
+}
+
 private enum Tone {
     static let base = Color(red: 0.045, green: 0.057, blue: 0.072)
     static let panel = Color(red: 0.079, green: 0.098, blue: 0.124)
     static let line = Color(red: 0.18, green: 0.22, blue: 0.27)
     static let fog = Color(red: 0.66, green: 0.72, blue: 0.77)
     static let amber = Color(red: 1.0, green: 0.69, blue: 0.36)
-    static let mint = Color(red: 0.54, green: 0.89, blue: 0.73)
+    static let mint = Color(red: 0.42, green: 1.0, blue: 0.66)
+    static let readyPanel = Color(red: 0.075, green: 0.21, blue: 0.15)
     static let red = Color(red: 1.0, green: 0.62, blue: 0.54)
 }
 
 @MainActor private final class Launcher: ObservableObject {
+    @Published var showGameFiles = false
+    @Published var pendingGameRemoval: ManagedGameCopy?
+    @Published var confirmGameRemoval = false
     @Published var checks: [Edition: DataCheck] = [:]
     @Published private var notice = Notice.initial
     @Published private(set) var launchFailed = false
@@ -378,10 +453,80 @@ private enum Tone {
                 checks[edition] = .unselected
             }
         }
+        // The default copy is also discoverable if the launcher preferences were reset.
+        if let result = completedDownloadReceipt() {
+            if checks[.generals]?.directory == nil, let path = result.generals {
+                set(URL(fileURLWithPath: path), for: .generals)
+            }
+            if checks[.zeroHour]?.directory == nil, let path = result.zeroHour {
+                set(URL(fileURLWithPath: path), for: .zeroHour)
+            }
+        }
+        locate(reportMissing: false)
     }
     var message: String { notice.text(uiLanguage) }
     var canPlay: Bool { ready == 2 && !busy && (gameLanguage == .english || currentPack != nil) }
     var ready: Int { Edition.allCases.filter { checks[$0]?.directory != nil }.count }
+    var managedGameCopy: ManagedGameCopy? {
+        ManagedGameCopy.locate(root: gameDownloadLocation, receipt: gameDownloadReceipt)
+    }
+
+    private func completedDownloadReceipt() -> GameDownloadStatus? {
+        guard managedGameCopy != nil,
+              let data = try? Data(contentsOf: gameDownloadReceipt),
+              let status = try? JSONDecoder().decode(GameDownloadStatus.self, from: data) else { return nil }
+        return status
+    }
+
+    func refreshGameFiles() {
+        for edition in Edition.allCases {
+            if let path = prefs.string(forKey: setting(edition)) {
+                checks[edition] = inspect(URL(fileURLWithPath: path), for: edition)
+            }
+        }
+        if let pack = savedPack { currentPack = validLanguagePack(pack) }
+    }
+
+    func showInFinder(_ url: URL) {
+        guard fm.fileExists(atPath: url.path) else { refreshGameFiles(); return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    func removeDownloadedGame(expected: ManagedGameCopy) {
+        guard !busy, managedGameCopy == expected,
+              expected.folders.allSatisfy(expected.containsOnlyOriginalFiles) else {
+            launchFailed = true
+            notice = .gameFilesRemovalFailed
+            refreshGameFiles()
+            return
+        }
+
+        var removed: [URL] = []
+        var allRemoved = true
+        for folder in expected.folders {
+            do {
+                try fm.trashItem(at: folder, resultingItemURL: nil)
+                removed.append(folder)
+            } catch {
+                allRemoved = false
+                break
+            }
+        }
+        for edition in Edition.allCases {
+            if let folder = checks[edition]?.directory,
+               removed.contains(where: { folder.pathComponents.starts(with: $0.pathComponents) }) {
+                checks[edition] = .unselected
+                prefs.removeObject(forKey: setting(edition))
+            }
+        }
+        // A stale receipt must not recover deleted data on the next launch.
+        if allRemoved { try? fm.removeItem(at: gameDownloadReceipt) }
+        refreshGameFiles()
+        locate(reportMissing: false)
+        launchFailed = !allRemoved
+        notice = allRemoved ? .gameFilesRemoved : .gameFilesRemovalFailed
+    }
+
     private func setting(_ edition: Edition) -> String { "originalGameFolder." + edition.rawValue }
 
     private func set(_ url: URL?, for edition: Edition) {
@@ -431,7 +576,7 @@ private enum Tone {
         }
     }
 
-    func locate() {
+    func locate(reportMissing: Bool = true) {
         let home = fm.homeDirectoryForCurrentUser
         let steam = home.appendingPathComponent("Library/Application Support/Steam/steamapps/common")
         let roots = [home.appendingPathComponent("GeneralsX"), steam,
@@ -450,7 +595,7 @@ private enum Tone {
                 }
             }
         }
-        if added == 0 && ready < 2 {
+        if reportMissing && added == 0 && ready < 2 {
             launchFailed = false
             notice = .missingInstall
         }
@@ -529,16 +674,18 @@ private enum Tone {
 
     func downloadGame() {
         guard !busy else { return }
+        refreshGameFiles()
+        locate(reportMissing: false)
+        guard ready < 2 else { return }
         let process = Process()
         process.executableURL = Bundle.main.bundleURL
             .appendingPathComponent("Contents/MacOS/ImperiumGameDownloader")
         process.arguments = ["--download-game"]
         process.standardError = FileHandle.nullDevice
-        let support = fm.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Imperium Zero Hour", isDirectory: true)
-        let status = support.appendingPathComponent("game-download-status.json")
+        let support = launcherSupport
+        let status = gameDownloadReceipt
         var environment = ProcessInfo.processInfo.environment
-        environment["IMPERIUM_GAME_DATA_DIR"] = support.appendingPathComponent("Game").path
+        environment["IMPERIUM_GAME_DATA_DIR"] = gameDownloadLocation.path
         environment["IMPERIUM_STATUS_FILE"] = status.path
         process.environment = environment
         do {
@@ -734,6 +881,15 @@ private struct LauncherView: View {
                         }
                         Button(ui.t("Cancel", "Отмена")) { launcher.cancelGameDownload() }
                             .buttonStyle(TacticalButton(prominent: false))
+                    } else if launcher.ready == 2 {
+                        readyBlock(ui.t("Game files ready", "Файлы игры готовы"),
+                                   subtitle: ui.t("Both game folders verified", "Обе игровые папки проверены")) {
+                            Button { launcher.showGameFiles = true } label: {
+                                Label(ui.t("Game Files", "Файлы игры"), systemImage: "folder")
+                            }
+                            .buttonStyle(TacticalButton(prominent: false))
+                            .disabled(launcher.busy)
+                        }
                     } else {
                         Button { launcher.downloadGame() } label: {
                             Label(ui.t("Download Game (1.7 GB)", "Скачать игру (1,7 ГБ)"),
@@ -769,8 +925,93 @@ private struct LauncherView: View {
                 .frame(minHeight: 28, alignment: .topLeading)
                 .accessibilityElement(children: .combine)
             }.padding(.horizontal, 34).padding(.vertical, 26)
-        }.frame(width: 782, height: 625)
+        }.frame(width: 782, height: 655)
             .preferredColorScheme(.dark)
+            .sheet(isPresented: $launcher.showGameFiles) { filesSheet }
+    }
+
+    private func readyBlock<Actions: View>(_ title: String, subtitle: String,
+                                          @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 18, weight: .semibold)).foregroundStyle(Tone.mint)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 13, weight: .bold)).foregroundStyle(Tone.mint)
+                Text(subtitle).font(.system(size: 11)).foregroundStyle(Color.white)
+                    .lineLimit(1).truncationMode(.middle).help(subtitle)
+            }
+            Spacer(minLength: 8)
+            actions()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(Tone.readyPanel, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Tone.mint.opacity(0.65)))
+    }
+
+    private var filesSheet: some View {
+        let managed = launcher.managedGameCopy
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(ui.t("Game Files", "Файлы игры")).font(.title2.bold())
+            ForEach(Edition.allCases) { edition in
+                if let path = launcher.checks[edition]?.directory {
+                    filePath(edition.title, path: path)
+                }
+            }
+            if let managed {
+                Divider()
+                ForEach(managed.folders, id: \.path) { path in
+                    filePath(ui.t("Launcher download", "Скачано лаунчером"), path: path)
+                }
+                Text(ui.t("Only the downloaded folders can be moved to Trash. Manually selected originals, saves and language files are kept.",
+                          "В Корзину можно переместить только скачанные папки. Папки оригиналов, выбранные вручную, сохранения и языковые файлы не затрагиваются."))
+                    .font(.footnote).foregroundStyle(Tone.fog)
+            } else {
+                Text(ui.t("The launcher cannot safely remove these folders. Your existing files stay in place.",
+                          "Лаунчер не может безопасно удалить эти папки. Существующие файлы остаются на месте."))
+                    .font(.footnote).foregroundStyle(Tone.fog)
+            }
+            if launcher.launchFailed {
+                Text(launcher.message).font(.footnote).foregroundStyle(Tone.red)
+            }
+            HStack {
+                if let managed {
+                    Button(ui.t("Move Download to Trash…", "Переместить скачанное в Корзину…"), role: .destructive) {
+                        launcher.pendingGameRemoval = managed
+                        launcher.confirmGameRemoval = true
+                    }
+                    .disabled(launcher.busy)
+                }
+                Spacer()
+                Button(ui.t("Done", "Готово")) { launcher.showGameFiles = false }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22).frame(width: 630)
+        .background(Tone.base)
+        .onAppear { launcher.refreshGameFiles() }
+        .alert(ui.t("Move downloaded folders to Trash?", "Переместить скачанные папки в Корзину?"),
+               isPresented: $launcher.confirmGameRemoval, presenting: launcher.pendingGameRemoval) { copy in
+            Button(ui.t("Cancel", "Отмена"), role: .cancel) {}
+            Button(ui.t("Move to Trash", "В Корзину"), role: .destructive) {
+                launcher.removeDownloadedGame(expected: copy)
+                if !launcher.launchFailed { launcher.showGameFiles = false }
+            }
+        } message: { copy in
+            Text(copy.folders.map(\.path).joined(separator: "\n"))
+        }
+    }
+
+    private func filePath(_ title: String, path: URL) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 12, weight: .semibold))
+                Text(path.path).font(.system(size: 11, design: .monospaced))
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Button(ui.t("Show in Finder", "Показать в Finder")) { launcher.showInFinder(path) }
+        }
     }
 
     private var languageSection: some View {
@@ -787,38 +1028,46 @@ private struct LauncherView: View {
                 .help(ui.t("Selecting Russian uses your local pack or downloads it automatically from GitHub.",
                            "При выборе русского языка используется локальный пакет или выполняется автозагрузка с GitHub."))
             }
-            HStack(spacing: 9) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(ui.t("Russian game files", "Файлы русского языка"))
-                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    if launcher.downloadingPack {
-                        Text(ui.t("Downloading from GitHub Release…", "Скачивание из GitHub Release…"))
-                            .foregroundStyle(Tone.amber).lineLimit(1)
-                    } else if let file = launcher.savedPack {
-                        Text(launcher.currentPack == nil ? ui.t("Unavailable: ", "Недоступен: ") + file.lastPathComponent
-                                                           : file.lastPathComponent)
-                            .foregroundStyle(launcher.currentPack == nil ? Tone.red : Tone.fog)
-                            .lineLimit(1).truncationMode(.middle).help(file.path)
-                    } else {
-                        Text(ui.t("Auto-downloads when Russian is selected, or choose a local BIG file.",
-                                  "Скачивается автоматически при выборе русского, либо выберите локальный BIG."))
-                            .foregroundStyle(Tone.fog).lineLimit(2)
-                    }
-                }
-                Spacer()
-                if launcher.currentPack == nil {
-                    Button(ui.t("Download Pack", "Скачать пакет")) { launcher.downloadPack(enableRussian: true) }
-                        .buttonStyle(TacticalButton(prominent: false))
-                        .disabled(launcher.downloadingPack || launcher.playing)
-                }
-                if launcher.savedPack != nil {
+            if let pack = launcher.currentPack, !launcher.downloadingPack {
+                readyBlock(ui.t("Russian pack installed", "Русский пакет установлен"), subtitle: pack.lastPathComponent) {
                     Button(ui.t("Unlink", "Отвязать")) { launcher.removePack() }
                         .buttonStyle(TacticalButton(prominent: false))
-                        .disabled(launcher.downloadingPack || launcher.playing)
+                        .disabled(launcher.busy)
+                    Button(ui.t("Choose BIG Pack", "Выбрать архив BIG")) { launcher.choosePack() }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.busy)
                 }
-                Button(ui.t("Choose BIG Pack", "Выбрать архив BIG")) { launcher.choosePack() }
-                    .buttonStyle(TacticalButton(prominent: false))
-                    .disabled(launcher.downloadingPack || launcher.playing)
+                .help(pack.path)
+            } else {
+                HStack(spacing: 9) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(ui.t("Russian game files", "Файлы русского языка"))
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                        if launcher.downloadingPack {
+                            Text(ui.t("Downloading from GitHub Release…", "Скачивание из GitHub Release…"))
+                                .foregroundStyle(Tone.amber).lineLimit(1)
+                        } else if let file = launcher.savedPack {
+                            Text(ui.t("Unavailable: ", "Недоступен: ") + file.lastPathComponent)
+                                .foregroundStyle(Tone.red).lineLimit(1).truncationMode(.middle).help(file.path)
+                        } else {
+                            Text(ui.t("Auto-downloads when Russian is selected, or choose a local BIG file.",
+                                      "Скачивается автоматически при выборе русского, либо выберите локальный BIG."))
+                                .foregroundStyle(Tone.fog).lineLimit(2)
+                        }
+                    }
+                    Spacer()
+                    Button(ui.t("Download Pack", "Скачать пакет")) { launcher.downloadPack(enableRussian: true) }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.busy)
+                    if launcher.savedPack != nil {
+                        Button(ui.t("Unlink", "Отвязать")) { launcher.removePack() }
+                            .buttonStyle(TacticalButton(prominent: false))
+                            .disabled(launcher.busy)
+                    }
+                    Button(ui.t("Choose BIG Pack", "Выбрать архив BIG")) { launcher.choosePack() }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.busy)
+                }
             }
         }.font(.system(size: 11)).padding(12)
             .background(Tone.panel, in: RoundedRectangle(cornerRadius: 9))
@@ -864,7 +1113,7 @@ private struct LauncherView: View {
     private let launcher: Launcher
     init(_ extras: [String]) { launcher = Launcher(extras: extras) }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 782, height: 625),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 782, height: 655),
                               styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "Imperium Zero Hour"
@@ -877,6 +1126,7 @@ private struct LauncherView: View {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
+    func applicationDidBecomeActive(_ notification: Notification) { launcher.refreshGameFiles() }
     func applicationWillTerminate(_ notification: Notification) { launcher.cancelGameDownload() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !launcher.playing }
 }
@@ -884,6 +1134,17 @@ private struct LauncherView: View {
 @main private struct EntryPoint {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        // Used by smoke QA to exercise the exact read-only ownership check used before moving data.
+        if args.first == "--verify-managed-game-copy" {
+            guard args.count == 3 else {
+                fputs("Usage: --verify-managed-game-copy GAME_ROOT DOWNLOAD_STATUS\n", stderr); exit(2)
+            }
+            guard let copy = ManagedGameCopy.locate(root: URL(fileURLWithPath: args[1]),
+                                                   receipt: URL(fileURLWithPath: args[2])),
+                  copy.folders.allSatisfy(copy.containsOnlyOriginalFiles) else { exit(1) }
+            for path in copy.folders { print(path.path) }
+            return
+        }
         // Used by smoke QA to exercise exactly the validation and argv builders the UI uses.
         if args.first == "--verify-folders" {
             guard args.count == 3 || args.count == 4 else {

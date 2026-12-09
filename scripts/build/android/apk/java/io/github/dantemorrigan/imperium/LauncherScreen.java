@@ -33,7 +33,9 @@ final class LauncherScreen {
     private static final int INK = 0xfff0f3f4;
     private static final int MUTED = 0xffb7c1c8;
     private static final int AMBER = 0xfff1b556;
-    private static final int READY_TINT = 0xffb3d3bd;
+    private static final int READY_TINT = 0xff82edaa;
+    private static final int READY_PANEL = 0xff152d21;
+    private static final int READY_EDGE = 0xff4c9f69;
     private static final int ERROR = 0xffffb3a5;
     private static final int FULL = LinearLayout.LayoutParams.MATCH_PARENT;
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
@@ -53,12 +55,16 @@ final class LauncherScreen {
     private final AssetCard movies;
     private final Button launcherLanguage, gameLanguage, downloadPack, importPack;
     private final TextView archiveStatus;
-    private final Button downloadGame, cancelDownload;
+    private final TextView archiveBadge;
+    private final LinearLayout archivePanel;
+    private final Button downloadGame, cancelDownload, manageGameFiles;
+    private final LinearLayout gameFilesPanel;
+    private final TextView gameFilesBadge;
 
     LauncherScreen(Context context, LauncherStrings strings, Runnable start, Runnable importGenerals,
             Runnable importZeroHour, Runnable importMovies, Runnable chooseLauncherLanguage,
             Runnable chooseGameLanguage, Runnable downloadLanguageArchive, Runnable chooseLanguageArchive,
-            Runnable startGameDownload, Runnable cancelGameDownload) {
+            Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles) {
         this.context = context;
         this.strings = strings;
         scroll = new ScrollView(context);
@@ -125,6 +131,14 @@ final class LauncherScreen {
         add(body, downloadGame, 8);
         cancelDownload = button(strings.tr(CANCEL), cancelGameDownload, false);
         add(body, cancelDownload, 8);
+        gameFilesPanel = column();
+        gameFilesPanel.setPadding(dp(13), dp(10), dp(13), dp(10));
+        gameFilesBadge = text(strings.tr(GAME_FILES_READY), 17, READY_TINT, DISPLAY);
+        gameFilesBadge.setAccessibilityHeading(true);
+        gameFilesPanel.addView(gameFilesBadge);
+        manageGameFiles = button(strings.tr(GAME_FILES), showGameFiles, false);
+        add(gameFilesPanel, manageGameFiles, 4);
+        add(body, gameFilesPanel, 8);
 
         TextView files = tag(strings.tr(ORIGINAL_FILES), AMBER);
         files.setAccessibilityHeading(true);
@@ -146,10 +160,16 @@ final class LauncherScreen {
         gameLanguage = button("", chooseGameLanguage, false);
         downloadPack = button("", downloadLanguageArchive, false);
         importPack = button("", chooseLanguageArchive, false);
+        archivePanel = column();
+        archivePanel.setPadding(dp(10), dp(9), dp(10), dp(9));
+        archiveBadge = text(strings.tr(LANGUAGE_PACK_READY), 16, READY_TINT, DISPLAY);
+        archiveBadge.setAccessibilityHeading(true);
+        archivePanel.addView(archiveBadge);
         archiveStatus = text("", 13, MUTED, Typeface.DEFAULT);
+        add(archivePanel, archiveStatus, 2);
         add(region, launcherLanguage, 8);
         add(region, gameLanguage, 8);
-        add(region, archiveStatus, 8);
+        add(region, archivePanel, 8);
         add(region, downloadPack, 8);
         add(region, importPack, 8);
         add(region, text(strings.tr(PACK_VOICE_FALLBACK), 12, MUTED, Typeface.DEFAULT), 6);
@@ -163,7 +183,7 @@ final class LauncherScreen {
     void update(boolean generalsReady, boolean zhReady, boolean moviesReady,
                 boolean busy, boolean starting, boolean failed, String message,
                 String launcherLocale, boolean russianGame, boolean hasPack,
-                boolean downloadingGame, int downloadPercent) {
+                boolean downloadingGame, int downloadPercent, boolean hasManagedFiles) {
         final boolean canPlay = generalsReady && zhReady;
         readiness.setText(strings.tr(failed ? NEEDS_ATTENTION : starting ? PREPARING
                 : busy ? IN_PROGRESS : canPlay ? READY : SETUP_REQUIRED));
@@ -177,9 +197,13 @@ final class LauncherScreen {
         activity.setVisibility(busy ? View.VISIBLE : View.GONE);
         activity.setIndeterminate(downloadPercent < 0);
         if (downloadPercent >= 0) activity.setProgress(downloadPercent);
-        downloadGame.setVisibility(downloadingGame ? View.GONE : View.VISIBLE);
-        downloadGame.setEnabled(!busy);
+        downloadGame.setVisibility(downloadingGame || canPlay ? View.GONE : View.VISIBLE);
+        downloadGame.setEnabled(!busy && !canPlay);
         cancelDownload.setVisibility(downloadingGame ? View.VISIBLE : View.GONE);
+        gameFilesPanel.setVisibility(!downloadingGame && (canPlay || hasManagedFiles) ? View.VISIBLE : View.GONE);
+        gameFilesBadge.setVisibility(canPlay ? View.VISIBLE : View.GONE);
+        gameFilesPanel.setBackground(plate(canPlay ? READY_PANEL : PANEL, canPlay ? READY_EDGE : LINE, 10));
+        manageGameFiles.setEnabled(!busy);
         play.setEnabled(!busy && canPlay);
         play.setText(strings.tr(starting ? LAUNCHING : PLAY));
         generals.update(strings.tr(generalsReady ? IMPORTED : REQUIRED), generalsReady ? READY_TINT : AMBER,
@@ -195,6 +219,8 @@ final class LauncherScreen {
                         : LauncherPreferences.RU.equals(launcherLocale) ? "Русский" : "English"));
         gameLanguage.setEnabled(!busy);
         gameLanguage.setText(strings.tr(CHOOSE_GAME, russianGame ? "Русский" : "English"));
+        archiveBadge.setVisibility(hasPack ? View.VISIBLE : View.GONE);
+        archivePanel.setBackground(plate(hasPack ? READY_PANEL : PANEL_DARK, hasPack ? READY_EDGE : LINE, 8));
         archiveStatus.setText(strings.tr(hasPack ? GAME_PACK_READY : GAME_PACK_NONE));
         downloadPack.setText(strings.tr(DOWNLOAD_PACK));
         downloadPack.setVisibility(hasPack ? View.GONE : View.VISIBLE);
