@@ -3,6 +3,8 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
@@ -12,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +24,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 )
@@ -398,7 +402,7 @@ func supportedLanguagePackHeader(header [16]byte, size int64) bool {
 		count >= 1 && count <= 20000 && start > 16 && start <= size && start <= 8<<20
 }
 
-func downloadRussianPackFrom(cl *http.Client, rawURL string, expectedSize int64, expectedSHA string, destination string) error {
+func downloadRussianPackFrom(cl *http.Client, rawURL string, expectedSize int64, expectedSHA string, destination string, progress ...func(done, total int64)) error {
 	req, err := http.NewRequest("GET", rawURL, nil)
 	if err != nil {
 		return err
@@ -421,7 +425,11 @@ func downloadRussianPackFrom(cl *http.Client, rawURL string, expectedSize int64,
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, expectedSize+1))
+	var body io.Reader = io.LimitReader(resp.Body, expectedSize+1)
+	if len(progress) > 0 && progress[0] != nil {
+		body = &progressReader{r: body, total: expectedSize, cb: progress[0]}
+	}
+	written, err := io.Copy(io.MultiWriter(tmp, hasher), body)
 	closeErr := tmp.Close()
 	if err != nil {
 		return err
@@ -454,19 +462,7 @@ func ensureRussianPack(configDir string, uiLanguage string) (string, error) {
 	} else {
 		fmt.Fprintln(os.Stderr, "Downloading Russian language pack (410 MB)…")
 	}
-	cl := &http.Client{
-		Timeout: 15 * time.Minute,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) > 5 || !githubAssetHost(r.URL) {
-				return errors.New("unexpected download redirect")
-			}
-			return nil
-		},
-	}
-	if err := downloadRussianPackFrom(cl, russianPackURL, russianPackSize, russianPackSHA, destination); err != nil {
-		return "", err
-	}
-	return destination, nil
+	return ensureRussianPackProgress(configDir, nil)
 }
 
 func launcherArgs(settings launcherSettings) ([]string, error) {
@@ -494,9 +490,20 @@ func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
 	if err != nil {
 		return settings, err
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		return settings, err
+	}
+	packed, err := packedLauncherCommand(windowsLauncherForm)
+	if err != nil {
+		return settings, err
+	}
 	// The command is entirely static. Only the JSON data travels through stdin,
 	// so paths including quotes, Unicode and metacharacters aren't interpreted.
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", encodedPowerShell(windowsLauncherForm))
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
+	cmd.Env = append(os.Environ(),
+		"IMPERIUM_LAUNCHER_EXE="+exe,
+		"IMPERIUM_STATUS_FILE="+downloadStatusPath())
 	cmd.Stdin = bytes.NewReader(input)
 	output, err := cmd.Output()
 	if err != nil {
@@ -532,8 +539,13 @@ $copy = @{
     zhPick='Choose the original Zero Hour folder containing INIZH.big.';
     packPick='Choose your Russian language pack for Zero Hour'; badGen='The selected folder does not contain INI.big.';
     badZh='The selected folder does not contain INIZH.big.'; badPack='Choose a readable Zero Hour BIGF archive with Russian text.';
-    help='Select both original games. Russian language pack auto-downloads on launch if not chosen.';
-    missingPack='Russian language pack will be downloaded automatically on launch.'
+    help='Select both original games or press Download game. Russian pack: button below or auto-download on launch.';
+    missingPack='Russian language pack will be downloaded automatically on launch.';
+    dlGame='Download game (~1.7 GB)'; dlRu='Download Russian pack (410 MB)'; dlCancel='Cancel';
+    dlResolve='Contacting Yandex Disk…'; dlDownload='Downloading'; dlVerify='Verifying checksum…'; dlExtract='Extracting';
+    dlDoneGame='Game installed. Choose the language and press Launch.'; dlDoneRu='Russian pack installed.';
+    dlCancelled='Cancelled. The download will resume from this point.'; dlFail='Download failed';
+    dlNoGen='Zero Hour installed, but base Generals (INI.big) was not found — select its folder manually.'
   };
   ru = @{
     browser='Язык лаунчера'; game='Язык игры'; heading='Файлы оригинальной игры';
@@ -544,8 +556,13 @@ $copy = @{
     zhPick='Выбери папку оригинальной Zero Hour с файлом INIZH.big.';
     packPick='Выбор русского пакета для Zero Hour'; badGen='В выбранной папке нет INI.big.';
     badZh='В выбранной папке нет INIZH.big.'; badPack='Нужен читаемый архив Zero Hour в формате BIGF с русским текстом.';
-    help='Выбери папки обеих игр. Русский пакет скачается автоматически при запуске, если не выбран вручную.';
-    missingPack='Русский пакет будет автоматически скачан при запуске.'
+    help='Укажи папки обеих игр или нажми «Скачать игру». Русский пакет — кнопка ниже или автозагрузка при запуске.';
+    missingPack='Русский пакет будет автоматически скачан при запуске.';
+    dlGame='Скачать игру (~1,7 ГБ)'; dlRu='Скачать русский пакет (410 МБ)'; dlCancel='Отмена';
+    dlResolve='Подключение к Яндекс Диску…'; dlDownload='Загрузка'; dlVerify='Проверка контрольной суммы…'; dlExtract='Распаковка';
+    dlDoneGame='Игра установлена. Выбери язык и нажми «Запустить».'; dlDoneRu='Русский пакет установлен.';
+    dlCancelled='Отменено. Загрузка продолжится с этого места.'; dlFail='Ошибка загрузки';
+    dlNoGen='Zero Hour установлен, но базовая Generals (INI.big) не найдена — укажи её папку вручную.'
   }
 }
 
@@ -571,7 +588,7 @@ function Is-Pack([string]$path) {
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Imperium Zero Hour'
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = New-Object Drawing.Size(690,442)
+$form.ClientSize = New-Object Drawing.Size(690,540)
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.AutoScaleMode = 'Dpi'
@@ -625,11 +642,21 @@ $packLabel = New-Label 24 279 490 20
 $packPath = New-Label 24 300 505 27
 $packPath.AutoEllipsis = $true
 $packButton = New-Button 552 285 114
-$help = New-Label 24 337 646 41
-$playButton = New-Button 452 385 214
+$dlGameButton = New-Button 24 337 300
+$dlRuButton = New-Button 340 337 326
+$dlProgress = New-Object Windows.Forms.ProgressBar
+$dlProgress.Location = New-Object Drawing.Point(24,385)
+$dlProgress.Size = New-Object Drawing.Size(505,16)
+$form.Controls.Add($dlProgress)
+$dlStatus = New-Label 24 405 505 20
+$dlCancelButton = New-Button 552 381 114
+$dlCancelButton.Enabled = $false
+if (-not $env:IMPERIUM_LAUNCHER_EXE) { $dlGameButton.Enabled = $false; $dlRuButton.Enabled = $false }
+$help = New-Label 24 432 646 41
+$playButton = New-Button 452 480 214
 $playButton.BackColor = [Drawing.ColorTranslator]::FromHtml('#FFAD5C')
 $playButton.ForeColor = [Drawing.ColorTranslator]::FromHtml('#10151A')
-$closeButton = New-Button 24 385 127
+$closeButton = New-Button 24 480 127
 $form.AcceptButton = $playButton
 $form.CancelButton = $closeButton
 
@@ -638,7 +665,7 @@ function Refresh-Paths {
   $genPath.Text = if ($prefs.Generals) { $prefs.Generals } else { $t.missing }
   $zhPath.Text = if ($prefs.ZeroHour) { $prefs.ZeroHour } else { $t.missing }
   $packPath.Text = if ($prefs.Pack) { $prefs.Pack } else { $t.missing }
-  $playButton.Enabled = (Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big')
+  $playButton.Enabled = (-not $script:dlProc) -and (Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big')
   $help.Text = if ($prefs.GameLanguage -eq 'ru' -and -not (Is-Pack $prefs.Pack)) { $t.missingPack } else { $t.help }
 }
 function Translate {
@@ -652,6 +679,9 @@ function Translate {
   $genButton.Text = $zhButton.Text = $packButton.Text = $t.browse
   $closeButton.Text = $t.cancel
   $playButton.Text = $t.play
+  $dlGameButton.Text = $t.dlGame
+  $dlRuButton.Text = $t.dlRu
+  $dlCancelButton.Text = $t.dlCancel
   $selectedGame = [int]($prefs.GameLanguage -eq 'ru')
   $gameCombo.Items.Clear()
   [void]$gameCombo.Items.AddRange(@($t.en,$t.ru))
@@ -718,6 +748,96 @@ $playButton.Add_Click({
     $form.Close()
   }
 })
+$script:dlProc = $null
+$script:dlCancelled = $false
+$dlTimer = New-Object Windows.Forms.Timer
+$dlTimer.Interval = 200
+function Set-DlBusy([bool]$busy) {
+  $have = [bool]$env:IMPERIUM_LAUNCHER_EXE
+  $dlGameButton.Enabled = $have -and (-not $busy)
+  $dlRuButton.Enabled = $have -and (-not $busy)
+  $dlCancelButton.Enabled = $busy
+  Refresh-Paths
+}
+function Read-Status {
+  try { return (Get-Content $env:IMPERIUM_STATUS_FILE -Raw -EA Stop | ConvertFrom-Json) } catch { return $null }
+}
+function Start-Download([string]$kind) {
+  if ($script:dlProc -or -not $env:IMPERIUM_LAUNCHER_EXE) { return }
+  try { Remove-Item $env:IMPERIUM_STATUS_FILE -EA SilentlyContinue } catch {}
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $env:IMPERIUM_LAUNCHER_EXE
+  $psi.Arguments = $kind
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $script:dlCancelled = $false
+  $script:dlProc = [Diagnostics.Process]::Start($psi)
+  $dlStatus.Text = $copy[$prefs.UILanguage].dlResolve
+  $dlProgress.Style = 'Marquee'; $dlProgress.Value = 0
+  Set-DlBusy $true
+  $dlTimer.Start()
+}
+function Show-Progress($s) {
+  $t = $copy[$prefs.UILanguage]
+  if ($s.type -eq 'progress' -and $s.total -gt 0) {
+    $dlProgress.Style = 'Continuous'
+    $pct = [int](100 * $s.done / $s.total); if ($pct -gt 100) { $pct = 100 }
+    $dlProgress.Value = $pct
+    if ($s.stage -eq 'extract') {
+      $dlStatus.Text = '{0} {1}% ({2}/{3})' -f $t.dlExtract,$pct,$s.done,$s.total
+    } else {
+      $label = if ($s.stage -eq 'verify') { $t.dlVerify } else { $t.dlDownload }
+      $mb = '{0:N0} / {1:N0} MB' -f ($s.done/1MB), ($s.total/1MB)
+      $speed = if ($s.bps -gt 0) { ' - {0:N1} MB/s' -f ($s.bps/1MB) } else { '' }
+      $dlStatus.Text = "$label $mb$speed ($pct%)"
+    }
+  } elseif ($s.type -eq 'stage') {
+    $dlProgress.Style = 'Marquee'
+    $dlStatus.Text = switch ($s.stage) {
+      'verify' { $t.dlVerify } 'extract' { $t.dlExtract } 'resolve' { $t.dlResolve } default { $t.dlDownload }
+    }
+  }
+}
+$dlTimer.Add_Tick({
+  if (-not $script:dlProc) { $dlTimer.Stop(); return }
+  $s = Read-Status
+  if ($s) { Show-Progress $s }
+  if (-not $script:dlProc.HasExited) { return }
+  $code = $script:dlProc.ExitCode
+  $script:dlProc.Dispose(); $script:dlProc = $null
+  $dlTimer.Stop()
+  $s = Read-Status
+  $t = $copy[$prefs.UILanguage]
+  $dlProgress.Style = 'Continuous'
+  Set-DlBusy $false
+  if ($s -and $s.type -eq 'done') {
+    $dlProgress.Value = 100
+    if ($s.zeroHour) {
+      $prefs.ZeroHour = $s.zeroHour
+      if ($s.generals) { $prefs.Generals = $s.generals }
+      $dlStatus.Text = if ($s.generals) { $t.dlDoneGame } else { $t.dlNoGen }
+    }
+    if ($s.pack) {
+      $prefs.Pack = $s.pack
+      $gameCombo.SelectedIndex = 1
+      $dlStatus.Text = $t.dlDoneRu
+    }
+    Refresh-Paths
+  } elseif ($script:dlCancelled) {
+    $dlStatus.Text = $t.dlCancelled
+    $script:dlCancelled = $false
+  } else {
+    $msg = if ($s -and $s.message) { $s.message } else { "exit $code" }
+    $dlStatus.Text = $t.dlFail
+    [void][Windows.Forms.MessageBox]::Show($form, $t.dlFail + ': ' + $msg, $form.Text)
+  }
+})
+$dlGameButton.Add_Click({ Start-Download '--download-game' })
+$dlRuButton.Add_Click({ Start-Download '--download-russian' })
+$dlCancelButton.Add_Click({
+  if ($script:dlProc) { $script:dlCancelled = $true; try { $script:dlProc.Kill() } catch {} }
+})
+$form.Add_FormClosing({ if ($script:dlProc) { try { $script:dlProc.Kill() } catch {} } })
 Translate
 try { [void]$form.ShowDialog() } finally { $form.Dispose() }
 [Console]::WriteLine(($prefs | ConvertTo-Json -Compress))
@@ -767,7 +887,604 @@ func windowsMapsDir(profile string) (string, error) {
 	return filepath.Join(settings.Documents, leaf, "Maps"), nil
 }
 
+// --- Game data download from a public Yandex Disk share ---------------------
+// Pinned by exact size + SHA-256 advertised by the public API. Override the
+// source without a rebuild via IMPERIUM_GAME_SHARE_URL (custom shares are
+// verified against their own advertised metadata).
+
+const gamePackName = "cnc.zip"
+const gamePackSize int64 = 1820917523
+const gamePackSHA = "7cc46b5ba7fecedbfd34ba4b9f0a4177e75a3af696f0f4cb36d74719de471113"
+const gamePackShareURL = "https://disk.yandex.ru/d/fCwgj7L-153EYQ"
+
+var errRangeReset = errors.New("stale partial download")
+
+func yandexAPIHost(u *url.URL) bool {
+	return u.Scheme == "https" && u.User == nil && strings.EqualFold(u.Hostname(), "cloud-api.yandex.net")
+}
+
+func yandexCDNHost(u *url.URL) bool {
+	h := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && u.User == nil &&
+		(h == "yandex.ru" || strings.HasSuffix(h, ".yandex.ru") ||
+			h == "yadi.sk" || strings.HasSuffix(h, ".yadi.sk"))
+}
+
+func yandexClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			IdleConnTimeout:       90 * time.Second,
+		},
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) > 5 || !(yandexCDNHost(r.URL) || yandexAPIHost(r.URL)) {
+				return errors.New("unexpected download redirect")
+			}
+			return nil
+		},
+	}
+}
+
+type downloadStatus struct {
+	Type     string `json:"type"` // stage | progress | done | error
+	Stage    string `json:"stage,omitempty"`
+	Done     int64  `json:"done,omitempty"`
+	Total    int64  `json:"total,omitempty"`
+	Bps      int64  `json:"bps,omitempty"`
+	Generals string `json:"generals,omitempty"`
+	ZeroHour string `json:"zeroHour,omitempty"`
+	Pack     string `json:"pack,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
+type statusWriter struct {
+	path string
+	last time.Time
+}
+
+func (s *statusWriter) emit(st downloadStatus) {
+	if s == nil || s.path == "" {
+		return
+	}
+	if st.Type != "done" && st.Type != "error" && time.Since(s.last) < 150*time.Millisecond {
+		return
+	}
+	s.last = time.Now()
+	data, e := json.Marshal(st)
+	if e != nil {
+		return
+	}
+	if e := os.MkdirAll(filepath.Dir(s.path), 0700); e != nil {
+		return
+	}
+	tmp, e := os.CreateTemp(filepath.Dir(s.path), "imperium-status-*.json")
+	if e != nil {
+		return
+	}
+	name := tmp.Name()
+	_, e = tmp.Write(data)
+	if closeErr := tmp.Close(); e == nil {
+		e = closeErr
+	}
+	if e != nil || os.Rename(name, s.path) != nil {
+		os.Remove(name)
+	}
+}
+
+func downloadStatusPath() string {
+	if p := os.Getenv("IMPERIUM_STATUS_FILE"); p != "" {
+		return p
+	}
+	if configDir, e := os.UserConfigDir(); e == nil {
+		return filepath.Join(configDir, "Imperium Zero Hour", "download-status.json")
+	}
+	return filepath.Join(os.TempDir(), "imperium-download-status.json")
+}
+
+func gameShareURL() string {
+	if v := strings.TrimSpace(os.Getenv("IMPERIUM_GAME_SHARE_URL")); v != "" {
+		return v
+	}
+	return gamePackShareURL
+}
+
+func yandexGet(cl *http.Client, apiURL string, limit int64, out any) error {
+	req, e := http.NewRequest("GET", apiURL, nil)
+	if e != nil {
+		return e
+	}
+	resp, e := cl.Do(req)
+	if e != nil {
+		return e
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("Yandex Disk API HTTP %d", resp.StatusCode)
+	}
+	data, e := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if e != nil {
+		return e
+	}
+	return json.Unmarshal(data, out)
+}
+
+func resolveGamePack(cl *http.Client, share string) (int64, string, error) {
+	var meta struct {
+		Name   string `json:"name"`
+		Type   string `json:"type"`
+		Size   int64  `json:"size"`
+		SHA256 string `json:"sha256"`
+	}
+	u := "https://cloud-api.yandex.net/v1/disk/public/resources?public_key=" + url.QueryEscape(share)
+	if e := yandexGet(cl, u, 1<<20, &meta); e != nil {
+		return 0, "", e
+	}
+	if meta.Type != "file" || !strings.EqualFold(meta.Name, gamePackName) {
+		return 0, "", errors.New("game source changed: expected a cnc.zip file")
+	}
+	if share == gamePackShareURL {
+		if meta.Size != gamePackSize || !strings.EqualFold(meta.SHA256, gamePackSHA) {
+			return 0, "", errors.New("game pack pin mismatch (size/sha256)")
+		}
+		return gamePackSize, gamePackSHA, nil
+	}
+	if meta.Size <= 0 || len(meta.SHA256) != 64 {
+		return 0, "", errors.New("share metadata has no size/sha256")
+	}
+	return meta.Size, strings.ToLower(meta.SHA256), nil
+}
+
+func yandexDirectLink(cl *http.Client, share string) (string, error) {
+	var out struct {
+		Href string `json:"href"`
+	}
+	u := "https://cloud-api.yandex.net/v1/disk/public/resources/download?public_key=" + url.QueryEscape(share)
+	if e := yandexGet(cl, u, 1<<16, &out); e != nil {
+		return "", e
+	}
+	link, e := url.Parse(out.Href)
+	if e != nil || !yandexCDNHost(link) {
+		return "", errors.New("invalid Yandex download URL")
+	}
+	return link.String(), nil
+}
+
+func fetchGameRange(cl *http.Client, link func() (string, error), part string, off, size int64, st *statusWriter) error {
+	st.emit(downloadStatus{Type: "stage", Stage: "resolve"})
+	href, e := link()
+	if e != nil {
+		return e
+	}
+	req, e := http.NewRequest("GET", href, nil)
+	if e != nil {
+		return e
+	}
+	if off > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resp, e := cl.Do(req.WithContext(ctx))
+	if e != nil {
+		return e
+	}
+	defer resp.Body.Close()
+	resume := off > 0 && resp.StatusCode == http.StatusPartialContent
+	switch {
+	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
+		return errRangeReset
+	case resp.StatusCode == http.StatusOK:
+		off = 0 // server ignored Range: restart from the beginning
+	case resume:
+	default:
+		return fmt.Errorf("download HTTP %d", resp.StatusCode)
+	}
+	f, e := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0644)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if resume {
+		if _, e = f.Seek(off, io.SeekStart); e != nil {
+			return e
+		}
+	} else if e = f.Truncate(0); e != nil {
+		return e
+	}
+	var mu sync.Mutex
+	lastRx := time.Now()
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() { // stall watchdog: cancel a connection silent for 90s
+		t := time.NewTicker(5 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				mu.Lock()
+				idle := time.Since(lastRx)
+				mu.Unlock()
+				if idle > 90*time.Second {
+					cancel()
+				}
+			}
+		}
+	}()
+	st.emit(downloadStatus{Type: "stage", Stage: "download", Done: off, Total: size})
+	buf := make([]byte, 256<<10)
+	total, windowBytes := off, int64(0)
+	windowStart := time.Now()
+	var bps int64
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, e := f.Write(buf[:n]); e != nil {
+				return e
+			}
+			mu.Lock()
+			lastRx = time.Now()
+			mu.Unlock()
+			total += int64(n)
+			windowBytes += int64(n)
+			if el := time.Since(windowStart); el >= time.Second {
+				bps = int64(float64(windowBytes) / el.Seconds())
+				windowStart, windowBytes = time.Now(), 0
+			}
+			st.emit(downloadStatus{Type: "progress", Stage: "download", Done: total, Total: size, Bps: bps})
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	if total != size {
+		return io.ErrUnexpectedEOF
+	}
+	return f.Sync()
+}
+
+func verifyFileSHA(path string, size int64, sha string, st *statusWriter) error {
+	f, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	h := sha256.New()
+	buf := make([]byte, 1<<20)
+	var done int64
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+			done += int64(n)
+			st.emit(downloadStatus{Type: "progress", Stage: "verify", Done: done, Total: size})
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
+	if done != size {
+		return fmt.Errorf("unexpected game archive size: got %d, want %d", done, size)
+	}
+	if got := fmt.Sprintf("%x", h.Sum(nil)); !strings.EqualFold(got, sha) {
+		return errors.New("game archive checksum mismatch")
+	}
+	return nil
+}
+
+func downloadGameArchiveWith(cl *http.Client, link func() (string, error), size int64, sha, dst string, st *statusWriter) error {
+	if info, e := os.Stat(dst); e == nil && info.Size() == size {
+		return nil
+	}
+	part := dst + ".part"
+	if info, e := os.Stat(part); e == nil && info.Size() > size {
+		_ = os.Remove(part)
+	}
+	var e error
+	for attempt := 0; attempt < 4; attempt++ {
+		var off int64
+		if info, statErr := os.Stat(part); statErr == nil {
+			off = info.Size()
+		}
+		if off == size {
+			e = nil
+			break
+		}
+		e = fetchGameRange(cl, link, part, off, size, st)
+		if e == nil {
+			break
+		}
+		if errors.Is(e, errRangeReset) {
+			_ = os.Remove(part)
+		}
+	}
+	if e != nil {
+		return e
+	}
+	st.emit(downloadStatus{Type: "stage", Stage: "verify", Total: size})
+	if e := verifyFileSHA(part, size, sha, st); e != nil {
+		_ = os.Remove(part)
+		return e
+	}
+	return os.Rename(part, dst)
+}
+
+func safeZipPath(name string) bool {
+	if name == "" || strings.ContainsAny(name, "\\:") || strings.HasPrefix(name, "/") {
+		return false
+	}
+	clean := path.Clean(name)
+	if clean != name && clean+"/" != name {
+		return false
+	}
+	for _, seg := range strings.Split(name, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func extractZipFile(f *zip.File, dst string) error {
+	src, e := f.Open()
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	tmp, e := os.CreateTemp(filepath.Dir(dst), ".imperium-extract-*")
+	if e != nil {
+		return e
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	n, e := io.Copy(tmp, io.LimitReader(src, int64(f.UncompressedSize64)+1))
+	closeErr := tmp.Close()
+	if e != nil {
+		return e
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if uint64(n) != f.UncompressedSize64 {
+		return errors.New("archive entry length mismatch")
+	}
+	return os.Rename(name, dst)
+}
+
+func extractGameZip(zipPath, root string, st *statusWriter) error {
+	r, e := zip.OpenReader(zipPath)
+	if e != nil {
+		return e
+	}
+	defer r.Close()
+	if e := os.MkdirAll(root, 0755); e != nil {
+		return e
+	}
+	total := int64(len(r.File))
+	for i, f := range r.File {
+		if !safeZipPath(f.Name) {
+			return fmt.Errorf("unsafe archive entry %q", f.Name)
+		}
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink archive entry %q", f.Name)
+		}
+		dst := filepath.Join(root, filepath.FromSlash(f.Name))
+		if f.FileInfo().IsDir() {
+			if e := os.MkdirAll(dst, 0755); e != nil {
+				return e
+			}
+		} else {
+			if !f.Mode().IsRegular() {
+				return fmt.Errorf("irregular archive entry %q", f.Name)
+			}
+			if info, e := os.Stat(dst); e != nil || info.Size() != int64(f.UncompressedSize64) {
+				if e := os.MkdirAll(filepath.Dir(dst), 0755); e != nil {
+					return e
+				}
+				if e := extractZipFile(f, dst); e != nil {
+					return e
+				}
+			}
+		}
+		st.emit(downloadStatus{Type: "progress", Stage: "extract", Done: int64(i + 1), Total: total})
+	}
+	return nil
+}
+
+func detectGameDirs(root string) (generals, zeroHour string) {
+	type cand struct {
+		path  string
+		depth int
+	}
+	var gen, zh []cand
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		depth := strings.Count(strings.TrimPrefix(p, root), string(filepath.Separator))
+		if depth > 4 {
+			return filepath.SkipDir
+		}
+		entries, e := os.ReadDir(p)
+		if e != nil {
+			return nil
+		}
+		hasINI, hasINIZH := false, false
+		for _, en := range entries {
+			if en.IsDir() {
+				continue
+			}
+			switch strings.ToLower(en.Name()) {
+			case "ini.big":
+				hasINI = true
+			case "inizh.big":
+				hasINIZH = true
+			}
+		}
+		if hasINI {
+			gen = append(gen, cand{p, depth})
+		}
+		if hasINIZH {
+			zh = append(zh, cand{p, depth})
+		}
+		return nil
+	})
+	pick := func(c []cand) string {
+		if len(c) == 0 {
+			return ""
+		}
+		sort.Slice(c, func(i, j int) bool {
+			if c[i].depth != c[j].depth {
+				return c[i].depth < c[j].depth
+			}
+			return c[i].path < c[j].path
+		})
+		return c[0].path
+	}
+	return pick(gen), pick(zh)
+}
+
+func runGameDownload(st *statusWriter) error {
+	cacheDir, e := os.UserCacheDir()
+	if e != nil {
+		return e
+	}
+	root := filepath.Join(cacheDir, "Imperium Zero Hour", "Game")
+	if e := os.MkdirAll(root, 0755); e != nil {
+		return e
+	}
+	cl := yandexClient()
+	share := gameShareURL()
+	st.emit(downloadStatus{Type: "stage", Stage: "resolve"})
+	size, sha, e := resolveGamePack(cl, share)
+	if e != nil {
+		return e
+	}
+	archive := filepath.Join(root, gamePackName)
+	link := func() (string, error) { return yandexDirectLink(cl, share) }
+	if e := downloadGameArchiveWith(cl, link, size, sha, archive, st); e != nil {
+		return e
+	}
+	st.emit(downloadStatus{Type: "stage", Stage: "extract"})
+	if e := extractGameZip(archive, root, st); e != nil {
+		return e
+	}
+	gen, zh := detectGameDirs(root)
+	if zh == "" {
+		return errors.New("INIZH.big was not found in the downloaded archive")
+	}
+	_ = os.Remove(archive) // reclaim ~1.7 GB after a successful install
+	st.emit(downloadStatus{Type: "done", Generals: gen, ZeroHour: zh})
+	return nil
+}
+
+type progressReader struct {
+	r           io.Reader
+	done, total int64
+	cb          func(done, total int64)
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, e := p.r.Read(b)
+	if n > 0 {
+		p.done += int64(n)
+		p.cb(p.done, p.total)
+	}
+	return n, e
+}
+
+func ensureRussianPackProgress(configDir string, st *statusWriter) (string, error) {
+	if configDir == "" {
+		return "", errors.New("configuration folder unavailable")
+	}
+	destination := filepath.Join(configDir, russianPackName)
+	if languagePackValid(destination) {
+		return destination, nil
+	}
+	if stale, _ := filepath.Glob(filepath.Join(configDir, "imperium-pack-*.big")); len(stale) > 0 {
+		for _, p := range stale {
+			_ = os.Remove(p)
+		}
+	}
+	st.emit(downloadStatus{Type: "stage", Stage: "download", Total: russianPackSize})
+	cl := &http.Client{
+		Timeout: 15 * time.Minute,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) > 5 || !githubAssetHost(r.URL) {
+				return errors.New("unexpected download redirect")
+			}
+			return nil
+		},
+	}
+	progress := func(done, total int64) {
+		st.emit(downloadStatus{Type: "progress", Stage: "download", Done: done, Total: total})
+	}
+	if err := downloadRussianPackFrom(cl, russianPackURL, russianPackSize, russianPackSHA, destination, progress); err != nil {
+		return "", err
+	}
+	return destination, nil
+}
+
+func runDownloadMode(mode string) error {
+	st := &statusWriter{path: downloadStatusPath()}
+	var e error
+	switch mode {
+	case "--download-game":
+		e = runGameDownload(st)
+	case "--download-russian":
+		configDir, _ := os.UserConfigDir()
+		if configDir != "" {
+			configDir = filepath.Join(configDir, "Imperium Zero Hour")
+		}
+		var pack string
+		pack, e = ensureRussianPackProgress(configDir, st)
+		if e == nil {
+			st.emit(downloadStatus{Type: "done", Pack: pack})
+		}
+	default:
+		e = fmt.Errorf("unknown download mode %q", mode)
+	}
+	if e != nil {
+		st.emit(downloadStatus{Type: "error", Message: e.Error()})
+	}
+	return e
+}
+
+// packedLauncherCommand gzips the static form so the UTF-16 EncodedCommand
+// stays far below the 32767-char Windows limit even as the form grows.
+func packedLauncherCommand(script string) (string, error) {
+	var buf bytes.Buffer
+	zw, e := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if e != nil {
+		return "", e
+	}
+	if _, e := zw.Write([]byte(script)); e != nil {
+		return "", e
+	}
+	if e := zw.Close(); e != nil {
+		return "", e
+	}
+	stub := "$b=[Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString(buf.Bytes()) + "');" +
+		"$m=New-Object IO.MemoryStream(,$b);" +
+		"$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress);" +
+		"$r=New-Object IO.StreamReader($g,[Text.Encoding]::UTF8);" +
+		"Invoke-Expression $r.ReadToEnd()"
+	return encodedPowerShell(stub), nil
+}
+
 func run() error {
+	if len(os.Args) == 2 && (os.Args[1] == "--download-game" || os.Args[1] == "--download-russian") {
+		return runDownloadMode(os.Args[1])
+	}
 	home, e := os.UserHomeDir()
 	if e != nil {
 		return e

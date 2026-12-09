@@ -1,6 +1,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -123,8 +126,120 @@ func TestLauncherSettingsPersistChoiceAndNotLaunchIntent(t *testing.T) {
 
 func TestLauncherScriptFitsWindowsCommandLine(t *testing.T) {
 	const overhead = 100
-	if got := len(encodedPowerShell(windowsLauncherForm)) + overhead; got >= 32767 {
+	cmd, err := packedLauncherCommand(windowsLauncherForm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(cmd) + overhead; got >= 32767 {
 		t.Fatalf("encoded launcher too long for Windows: %d", got)
+	}
+}
+
+func TestSafeZipPathRejectsTraversal(t *testing.T) {
+	for _, n := range []string{"../evil", "a/../../evil", "/abs", "C:\\x", "a\\b", "", "./x", "a/./b"} {
+		if safeZipPath(n) {
+			t.Fatalf("accepted %q", n)
+		}
+	}
+	for _, n := range []string{"Generals/INI.big", "Zero Hour/Data/INIZH.big", "dir/", "a/b/c.txt"} {
+		if !safeZipPath(n) {
+			t.Fatalf("rejected %q", n)
+		}
+	}
+}
+
+func TestExtractGameZipAndDetectDirs(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, data := range map[string]string{
+		"CNC/Generals/INI.big":              "gen",
+		"CNC/Zero Hour/INIZH.big":           "zh",
+		"CNC/Zero Hour/Data/Scripts/AI.ini": "x",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	archive := filepath.Join(dir, gamePackName)
+	if err := os.WriteFile(archive, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "Game")
+	if err := extractGameZip(archive, root, nil); err != nil {
+		t.Fatalf("extract: %v", err)
+	}
+	gen, zh := detectGameDirs(root)
+	if gen != filepath.Join(root, "CNC", "Generals") || zh != filepath.Join(root, "CNC", "Zero Hour") {
+		t.Fatalf("detect got %q / %q", gen, zh)
+	}
+}
+
+func TestExtractGameZipRejectsTraversalEntry(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("../evil.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	archive := filepath.Join(dir, gamePackName)
+	if err := os.WriteFile(archive, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := extractGameZip(archive, filepath.Join(dir, "Game"), nil); err == nil {
+		t.Fatal("traversal entry was accepted")
+	}
+}
+
+func TestGameDownloadResumesPartialFile(t *testing.T) {
+	payload := make([]byte, 8192)
+	for i := range payload {
+		payload[i] = byte(i * 7)
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	var sawRange string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rng := r.Header.Get("Range"); strings.HasPrefix(rng, "bytes=") {
+			var off int64
+			fmt.Sscanf(rng, "bytes=%d-", &off)
+			sawRange = rng
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", off, len(payload)-1, len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(payload[off:])
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	dst := filepath.Join(dir, gamePackName)
+	if err := os.WriteFile(dst+".part", payload[:1000], 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := func() (string, error) { return srv.URL, nil }
+	if err := downloadGameArchiveWith(srv.Client(), link, int64(len(payload)), sum, dst, nil); err != nil {
+		t.Fatalf("resume download failed: %v", err)
+	}
+	if sawRange != "bytes=1000-" {
+		t.Fatalf("expected resume Range, got %q", sawRange)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatal("resumed archive bytes differ")
 	}
 }
 
