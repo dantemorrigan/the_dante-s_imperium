@@ -2702,20 +2702,20 @@ namespace
 				std::fprintf(stderr, "[ImperiumBattleCamera] tick=%u x=%.2f y=%.2f local_hits=%u\n",
 					frame, center.x, center.y, localHits);
 			}
-			unsigned alive = 0, near = 0;
+			unsigned alive = 0, nearCamera = 0;
 			for (const auto id : units)
 			{
 				const Object* unit = TheGameLogic->findObjectByID(id);
 				if (!unit || unit->isEffectivelyDead())
 					continue;
 				++alive;
-				near += isNear(*unit->getPosition(), center);
+				nearCamera += isNear(*unit->getPosition(), center);
 			}
 			using Seconds = std::chrono::duration<double>;
 			const double wall = Seconds(std::chrono::steady_clock::now().time_since_epoch()).count();
 			const Coord3D& camera = TheTacticalView->getPosition();
 			std::fprintf(stderr, "[ImperiumBattle] tick=%u wall=%.6f enemy_hits=%u alive=%u near_camera=%u x=%.2f y=%.2f zoom=%.3f\n",
-				frame, wall, hits, alive, near, camera.x, camera.y, TheTacticalView->getZoom());
+				frame, wall, hits, alive, nearCamera, camera.x, camera.y, TheTacticalView->getZoom());
 			hits = 0;
 			localHits = 0;
 		}
