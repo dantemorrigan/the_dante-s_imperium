@@ -118,9 +118,13 @@ struct FrameTrace
 	unsigned resizeFailures = 0;
 	unsigned presentFailures = 0;
 	PresentClock::time_point lastPresent{};
+	double lastFramePresentMs = 0.0;
 
 	void record(PresentClock::time_point start, PresentClock::time_point end, bool success)
 	{
+		using Milliseconds = std::chrono::duration<double, std::milli>;
+		const double presentMs = Milliseconds(end - start).count();
+		lastFramePresentMs += presentMs;
 		if (!success) {
 			++presentFailures;
 			return;
@@ -129,9 +133,8 @@ struct FrameTrace
 			lastPresent = end;
 			return;
 		}
-		using Milliseconds = std::chrono::duration<double, std::milli>;
 		intervals[used] = Milliseconds(end - lastPresent).count();
-		present[used] = Milliseconds(end - start).count();
+		present[used] = presentMs;
 		lastPresent = end;
 		if (++used != sampleCount)
 			return;
@@ -147,11 +150,11 @@ struct FrameTrace
 		const auto missed = countOver(25.0);
 		std::fprintf(stderr,
 			"[ImperiumFrame] n=%zu frame_ms p50=%.2f p95=%.2f p99=%.2f max=%.2f "
-			"present_call_ms p50=%.2f p95=%.2f p99=%.2f over25=%u resize=%u resizeFail=%u presentFail=%u elapsed_ms=%.3f over60=%u over45=%u\n",
+			"present_call_ms p50=%.2f p95=%.2f p99=%.2f over25=%u resize=%u resizeFail=%u presentFail=%u elapsed_ms=%.3f over60=%u over45=%u over100=%u\n",
 			used, intervals[119], intervals[227], intervals[237], intervals.back(),
 			present[119], present[227], present[237], static_cast<unsigned>(missed),
 			resizeAttempts, resizeFailures, presentFailures, elapsedMs,
-			countOver(1000.0 / 60.0), countOver(1000.0 / 45.0));
+			countOver(1000.0 / 60.0), countOver(1000.0 / 45.0), countOver(100.0));
 		// GeneralsX @feature Codex 08/12/2026 Save full interval samples for a pooled combat percentile.
 		static const bool saveSamples = std::getenv("IMPERIUM_FRAME_TRACE_SAMPLES") != nullptr;
 		if (saveSamples)
@@ -189,6 +192,18 @@ FrameTrace* getFrameTrace()
 	return &trace;
 }
 } // namespace
+
+// GeneralsX @feature Antigravity 09/12/2026 Expose Present() API call duration for opt-in frame phase breakdown.
+extern "C" double Imperium_TakeLastPresentCallMs()
+{
+	if (auto* trace = getFrameTrace())
+	{
+		const double ms = trace->lastFramePresentMs;
+		trace->lastFramePresentMs = 0.0;
+		return ms;
+	}
+	return 0.0;
+}
 
 const int DEFAULT_RESOLUTION_WIDTH = 640;
 const int DEFAULT_RESOLUTION_HEIGHT = 480;

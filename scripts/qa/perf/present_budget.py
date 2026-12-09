@@ -8,8 +8,8 @@ from pathlib import Path
 
 TRACE = re.compile(
     r"\[ImperiumFrame\]\s+n=(\d+)\s+frame_ms\s+"
-    r"p50=[\d.]+\s+p95=[\d.]+\s+p99=([\d.]+)\s+max=([\d.]+)"
-    r".*?presentFail=(\d+)\s+elapsed_ms=([\d.]+)\s+over60=(\d+)\s+over45=(\d+)\s*$"
+    r"p50=[\d.]+\s+p95=([\d.]+)\s+p99=([\d.]+)\s+max=([\d.]+)"
+    r".*?presentFail=(\d+)\s+elapsed_ms=([\d.]+)\s+over60=(\d+)\s+over45=(\d+)(?:\s+over100=(\d+))?\s*$"
 )
 
 
@@ -21,30 +21,39 @@ def summarize(lines, discard=0):
         match = TRACE.search(line)
         if not match:
             raise ValueError("incompatible frame trace; use the build with elapsed_ms/over60/over45")
-        count, p99, maximum, failures, elapsed, over60, over45 = (
-            conv(value) for conv, value in zip(
-                (int, float, float, int, float, int, int), match.groups()
-            )
-        )
+        g = match.groups()
+        count = int(g[0])
+        p95 = float(g[1])
+        p99 = float(g[2])
+        maximum = float(g[3])
+        failures = int(g[4])
+        elapsed = float(g[5])
+        over60 = int(g[6])
+        over45 = int(g[7])
+        over100 = int(g[8]) if g[8] is not None else 0
         if not (count > 0 and math.isfinite(elapsed) and elapsed > 0
-                and 0 <= p99 <= maximum and math.isfinite(maximum)
-                and 0 <= over45 <= over60 <= count):
+                and 0 <= p95 <= p99 <= maximum and math.isfinite(maximum)
+                and 0 <= over100 <= over45 <= over60 <= count):
             raise ValueError("invalid present interval data")
-        rows.append((count, p99, maximum, failures, elapsed, over60, over45))
+        rows.append((count, p95, p99, maximum, failures, elapsed, over60, over45, over100))
     rows = rows[discard:]
     if not rows:
         raise ValueError("no complete combat blocks after discarding warm-up")
     frames = sum(row[0] for row in rows)
-    failures = sum(row[3] for row in rows)
+    failures = sum(row[4] for row in rows)
+    over45_total = sum(row[7] for row in rows)
     return {
         "blocks": len(rows),
         "intervals": frames,
-        "present_fps_wall": frames * 1000 / sum(row[4] for row in rows),
-        "worst_block_p99_ms": max(row[1] for row in rows),
-        "longest_interval_ms": max(row[2] for row in rows),
+        "present_fps_wall": frames * 1000 / sum(row[5] for row in rows),
+        "worst_block_p95_ms": max(row[1] for row in rows),
+        "worst_block_p99_ms": max(row[2] for row in rows),
+        "longest_interval_ms": max(row[3] for row in rows),
         "failed_presents": failures,
-        "intervals_over_60_fps_budget": sum(row[5] for row in rows),
-        "intervals_over_45_fps_budget": sum(row[6] for row in rows),
+        "intervals_over_60_fps_budget": sum(row[6] for row in rows),
+        "intervals_over_45_fps_budget": over45_total,
+        "share_over_45_fps_budget_pct": round(over45_total * 100.0 / frames, 3),
+        "stalls_100ms": sum(row[8] for row in rows),
     }
 
 

@@ -93,6 +93,11 @@
 #include "GameClient/ClientInstance.h"
 #include "GameClient/FXList.h"
 #include "GameClient/GameClient.h"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
 
 #ifdef SAGE_USE_NGMP
 #include "GameNetwork/GeneralsOnline/OnlineServices_Manager.h"
@@ -482,6 +487,12 @@ void GameEngine::init()
 	{
 		static const char *const USER_GAME_DATA_INI_PATH = "Data\\INI\\GameData.ini";
 
+		// GeneralsX @bugfix Antigravity 09/12/2026 Apply 60 FPS render cap default in memory before loading
+		// SagePatch.ini so non-writable or non-ASCII user data directories never silently fall back to 30 FPS.
+		// Explicit SagePatch.ini or loose Data/INI/GameData.ini overrides still take precedence below.
+		TheWritableGlobalData->m_useFpsLimit = true;
+		TheWritableGlobalData->m_framesPerSecondLimit = 60;
+
 		AsciiString sagePatchPath = TheWritableGlobalData->getPath_UserData();
 		sagePatchPath.concat("SagePatch.ini");
 
@@ -551,15 +562,15 @@ void GameEngine::init()
 			}
 
 			ini.load(sagePatchPath, INI_LOAD_OVERWRITE, nullptr);
+		}
 
-			// GeneralsX @bugfix kumait 13/08/2026 SagePatch defaults must not clobber a user-authored
-			// Data/INI/GameData.ini. That loose file shadows the BIG-archived one when the engine loads
-			// GameData above, so replaying it here restores user precedence over SagePatch. Installs
-			// without a loose GameData.ini are unaffected, and the archived original is never reloaded.
-			if (TheLocalFileSystem->doesFileExist(USER_GAME_DATA_INI_PATH))
-			{
-				ini.load(USER_GAME_DATA_INI_PATH, INI_LOAD_OVERWRITE, nullptr);
-			}
+		// GeneralsX @bugfix kumait 13/08/2026 SagePatch defaults must not clobber a user-authored
+		// Data/INI/GameData.ini. That loose file shadows the BIG-archived one when the engine loads
+		// GameData above, so replaying it here restores user precedence over SagePatch. Installs
+		// without a loose GameData.ini are unaffected, and the archived original is never reloaded.
+		if (TheLocalFileSystem->doesFileExist(USER_GAME_DATA_INI_PATH))
+		{
+			ini.load(USER_GAME_DATA_INI_PATH, INI_LOAD_OVERWRITE, nullptr);
 		}
 	}
 
@@ -1158,6 +1169,125 @@ Int GameEngine::getPendingOfflineLogicFrames(MAYBE_UNUSED UnsignedInt logicTimeQ
 }
 
 /// -----------------------------------------------------------------------------------------------
+// GeneralsX @feature Antigravity 09/12/2026 Opt-in per-phase frame timing diagnostics (IMPERIUM_FRAME_TRACE=1).
+extern "C" double Imperium_TakeLastPresentCallMs();
+
+namespace {
+using PhaseClock = std::chrono::steady_clock;
+
+struct PhaseTrace
+{
+	static constexpr std::size_t sampleCount = 240;
+	std::array<double, sampleCount> sim{};
+	std::array<double, sampleCount> audio{};
+	std::array<double, sampleCount> renderPrep{};
+	std::array<double, sampleCount> presentCall{};
+	std::array<double, sampleCount> limiterWait{};
+	std::array<double, sampleCount> total{};
+	std::size_t used = 0;
+	unsigned stalls100 = 0;
+
+	double curSim = 0.0;
+	double curAudio = 0.0;
+	double curRenderPrep = 0.0;
+	double curPresentCall = 0.0;
+	double curLimiterWait = 0.0;
+	int curLogicTicks = 0;
+	PhaseClock::time_point lastFrameEnd{};
+
+	void beginFrame()
+	{
+		curSim = 0.0;
+		curAudio = 0.0;
+		curRenderPrep = 0.0;
+		curPresentCall = 0.0;
+		curLimiterWait = 0.0;
+		curLogicTicks = 0;
+		Imperium_TakeLastPresentCallMs();
+	}
+
+	void finishFrame(UnsignedInt logicFrame)
+	{
+		const auto now = PhaseClock::now();
+		if (lastFrameEnd == PhaseClock::time_point{})
+		{
+			lastFrameEnd = now;
+			return;
+		}
+		using Milliseconds = std::chrono::duration<double, std::milli>;
+		const double frameMs = Milliseconds(now - lastFrameEnd).count();
+		lastFrameEnd = now;
+
+		if (frameMs >= 100.0)
+		{
+			++stalls100;
+			std::fprintf(stderr,
+				"[ImperiumStall] logic_frame=%u total_ms=%.2f sim_ms=%.2f audio_ms=%.2f "
+				"render_prep_ms=%.2f present_call_ms=%.2f limiter_wait_ms=%.2f logic_ticks=%d\n",
+				logicFrame, frameMs, curSim, curAudio, curRenderPrep, curPresentCall, curLimiterWait, curLogicTicks);
+		}
+
+		sim[used] = curSim;
+		audio[used] = curAudio;
+		renderPrep[used] = curRenderPrep;
+		presentCall[used] = curPresentCall;
+		limiterWait[used] = curLimiterWait;
+		total[used] = frameMs;
+		if (++used != sampleCount)
+			return;
+
+		auto summarize = [](std::array<double, sampleCount>& arr, double& avg, double& p95, double& p99, double& mx) {
+			double sum = 0.0;
+			for (double v : arr)
+				sum += v;
+			std::sort(arr.begin(), arr.end());
+			avg = sum / static_cast<double>(sampleCount);
+			p95 = arr[227];
+			p99 = arr[237];
+			mx = arr.back();
+		};
+		double simAvg, simP95, simP99, simMax;
+		double audAvg, audP95, audP99, audMax;
+		double renAvg, renP95, renP99, renMax;
+		double preAvg, preP95, preP99, preMax;
+		double limAvg, limP95, limP99, limMax;
+		summarize(sim, simAvg, simP95, simP99, simMax);
+		summarize(audio, audAvg, audP95, audP99, audMax);
+		summarize(renderPrep, renAvg, renP95, renP99, renMax);
+		summarize(presentCall, preAvg, preP95, preP99, preMax);
+		summarize(limiterWait, limAvg, limP95, limP99, limMax);
+
+		std::fprintf(stderr,
+			"[ImperiumPhases] n=%zu sim_ms avg=%.2f p95=%.2f p99=%.2f max=%.2f "
+			"audio_ms avg=%.2f p95=%.2f max=%.2f "
+			"render_prep_ms avg=%.2f p95=%.2f p99=%.2f max=%.2f "
+			"present_call_ms avg=%.2f p95=%.2f max=%.2f "
+			"limiter_wait_ms avg=%.2f p95=%.2f max=%.2f stalls100=%u\n",
+			used,
+			simAvg, simP95, simP99, simMax,
+			audAvg, audP95, audMax,
+			renAvg, renP95, renP99, renMax,
+			preAvg, preP95, preMax,
+			limAvg, limP95, limMax,
+			stalls100);
+		used = 0;
+		stalls100 = 0;
+	}
+};
+
+PhaseTrace* getPhaseTrace()
+{
+	static const bool enabled = [] {
+		const char* value = std::getenv("IMPERIUM_FRAME_TRACE");
+		return value && std::strcmp(value, "1") == 0;
+	}();
+	if (!enabled)
+		return nullptr;
+	static PhaseTrace trace;
+	return &trace;
+}
+} // namespace
+
 DECLARE_PERF_TIMER(GameEngine_update)
 
 /** -----------------------------------------------------------------------------------------------
@@ -1166,34 +1296,56 @@ DECLARE_PERF_TIMER(GameEngine_update)
 void GameEngine::update()
 {
 	USE_PERF_TIMER(GameEngine_update)
+	PhaseTrace* const phaseTrace = getPhaseTrace();
+	using Milliseconds = std::chrono::duration<double, std::milli>;
 	{
 		{
 			// VERIFY CRC needs to be in this code block.  Please to not pull TheGameLogic->update() inside this block.
 			VERIFY_CRC
 
+			const auto tRadarStart = phaseTrace ? PhaseClock::now() : PhaseClock::time_point{};
 			TheRadar->UPDATE();
+			if (phaseTrace)
+				phaseTrace->curRenderPrep += Milliseconds(PhaseClock::now() - tRadarStart).count();
 
 			/// @todo Move audio init, update, etc, into GameClient update
 
 #if defined(__ANDROID__)
 			androidMatchObserveStage(AndroidMatchStage::Audio);
 #endif
+			const auto tAudioStart = phaseTrace ? PhaseClock::now() : PhaseClock::time_point{};
 			TheAudio->UPDATE();
+			if (phaseTrace)
+				phaseTrace->curAudio += Milliseconds(PhaseClock::now() - tAudioStart).count();
 #if defined(__ANDROID__)
 			androidMatchObserveStage(AndroidMatchStage::Client);
 #endif
+			const auto tClientStart = phaseTrace ? PhaseClock::now() : PhaseClock::time_point{};
 			TheGameClient->UPDATE();
+			if (phaseTrace)
+			{
+				const double clientMs = Milliseconds(PhaseClock::now() - tClientStart).count();
+				const double presentMs = Imperium_TakeLastPresentCallMs();
+				phaseTrace->curPresentCall += presentMs;
+				phaseTrace->curRenderPrep += std::max(0.0, clientMs - presentMs);
+			}
 #if defined(__ANDROID__)
 			androidMatchObserveStage(AndroidMatchStage::Messages);
 #endif
+			const auto tMsgStart = phaseTrace ? PhaseClock::now() : PhaseClock::time_point{};
 			TheMessageStream->propagateMessages();
+			if (phaseTrace)
+				phaseTrace->curRenderPrep += Milliseconds(PhaseClock::now() - tMsgStart).count();
 
 			if (TheNetwork != nullptr)
 			{
 #if defined(__ANDROID__)
 				androidMatchObserveStage(AndroidMatchStage::Network);
 #endif
+				const auto tNetStart = phaseTrace ? PhaseClock::now() : PhaseClock::time_point{};
 				TheNetwork->UPDATE();
+				if (phaseTrace)
+					phaseTrace->curSim += Milliseconds(PhaseClock::now() - tNetStart).count();
 			}
 
 #ifdef SAGE_USE_NGMP
@@ -1206,6 +1358,7 @@ void GameEngine::update()
 
 		// TheSuperHackers @info Ignores frozen time because the script engine needs updating in the logic update regardless.
 		// GeneralsX @feature Codex 26/11/2026 Service each offline tick due between renders; lockstep grants one at a time.
+		const auto tSimStart = phaseTrace ? PhaseClock::now() : PhaseClock::time_point{};
 		const Int pendingFrames = getPendingLogicFrames(FramePacer::IgnoreFrozenTime);
 		const GameMode mode = TheGameLogic->getGameMode();
 		for (Int i = 0; i < pendingFrames; ++i)
@@ -1225,6 +1378,8 @@ void GameEngine::update()
 			androidMatchObserveStage(AndroidMatchStage::Logic);
 #endif
 			TheGameLogic->UPDATE();
+			if (phaseTrace)
+				++phaseTrace->curLogicTicks;
 
 			if (!TheFramePacer->isTimeFrozen())
 			{
@@ -1234,6 +1389,8 @@ void GameEngine::update()
 				(!TheGameLogic->hasUpdated() && !TheFramePacer->isTimeFrozen())))
 				break;
 		}
+		if (phaseTrace)
+			phaseTrace->curSim += Milliseconds(PhaseClock::now() - tSimStart).count();
 	}
 }
 
@@ -1281,6 +1438,10 @@ void GameEngine::executeFrame()
 		}
 #endif
 
+		PhaseTrace* const phaseTrace = getPhaseTrace();
+		if (phaseTrace)
+			phaseTrace->beginFrame();
+
 		{
 			try
 			{
@@ -1319,7 +1480,14 @@ void GameEngine::executeFrame()
 #if defined(__ANDROID__)
 		androidMatchObserveStage(AndroidMatchStage::Pacing);
 #endif
+		const auto tLimiterStart = phaseTrace ? PhaseClock::now() : PhaseClock::time_point{};
 		TheFramePacer->update();
+		if (phaseTrace)
+		{
+			using Milliseconds = std::chrono::duration<double, std::milli>;
+			phaseTrace->curLimiterWait += Milliseconds(PhaseClock::now() - tLimiterStart).count();
+			phaseTrace->finishFrame(TheGameLogic ? TheGameLogic->getFrame() : 0u);
+		}
 
 		// NOTE: TheDisplay->draw() is called via TheGameClient->UPDATE() above.
 		// GameClient::update() dispatches TheDisplay->DRAW() each frame.
