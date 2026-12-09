@@ -53,10 +53,12 @@ final class LauncherScreen {
     private final AssetCard movies;
     private final Button launcherLanguage, gameLanguage, downloadPack, importPack;
     private final TextView archiveStatus;
+    private final Button downloadGame, cancelDownload;
 
     LauncherScreen(Context context, LauncherStrings strings, Runnable start, Runnable importGenerals,
             Runnable importZeroHour, Runnable importMovies, Runnable chooseLauncherLanguage,
-            Runnable chooseGameLanguage, Runnable downloadLanguageArchive, Runnable chooseLanguageArchive) {
+            Runnable chooseGameLanguage, Runnable downloadLanguageArchive, Runnable chooseLanguageArchive,
+            Runnable startGameDownload, Runnable cancelGameDownload) {
         this.context = context;
         this.strings = strings;
         scroll = new ScrollView(context);
@@ -119,6 +121,10 @@ final class LauncherScreen {
 
         play = button(strings.tr(PLAY), start, true);
         add(body, play, 10);
+        downloadGame = button(strings.tr(DOWNLOAD_GAME), startGameDownload, false);
+        add(body, downloadGame, 8);
+        cancelDownload = button(strings.tr(CANCEL), cancelGameDownload, false);
+        add(body, cancelDownload, 8);
 
         TextView files = tag(strings.tr(ORIGINAL_FILES), AMBER);
         files.setAccessibilityHeading(true);
@@ -156,13 +162,24 @@ final class LauncherScreen {
 
     void update(boolean generalsReady, boolean zhReady, boolean moviesReady,
                 boolean busy, boolean starting, boolean failed, String message,
-                String launcherLocale, boolean russianGame, boolean hasPack) {
+                String launcherLocale, boolean russianGame, boolean hasPack,
+                boolean downloadingGame, int downloadPercent) {
         final boolean canPlay = generalsReady && zhReady;
         readiness.setText(strings.tr(failed ? NEEDS_ATTENTION : starting ? PREPARING
                 : busy ? IN_PROGRESS : canPlay ? READY : SETUP_REQUIRED));
         readiness.setTextColor(failed ? ERROR : busy || !canPlay ? AMBER : READY_TINT);
-        detail.setText(message != null ? message : strings.tr(canPlay ? READY_DETAIL : SETUP_DETAIL));
+        String shownMessage = message != null ? message : strings.tr(canPlay ? READY_DETAIL : SETUP_DETAIL);
+        if (downloadPercent >= 0) {
+            shownMessage += " " + java.text.NumberFormat.getPercentInstance(
+                    context.getResources().getConfiguration().getLocales().get(0)).format(downloadPercent / 100.0);
+        }
+        detail.setText(shownMessage);
         activity.setVisibility(busy ? View.VISIBLE : View.GONE);
+        activity.setIndeterminate(downloadPercent < 0);
+        if (downloadPercent >= 0) activity.setProgress(downloadPercent);
+        downloadGame.setVisibility(downloadingGame ? View.GONE : View.VISIBLE);
+        downloadGame.setEnabled(!busy);
+        cancelDownload.setVisibility(downloadingGame ? View.VISIBLE : View.GONE);
         play.setEnabled(!busy && canPlay);
         play.setText(strings.tr(starting ? LAUNCHING : PLAY));
         generals.update(strings.tr(generalsReady ? IMPORTED : REQUIRED), generalsReady ? READY_TINT : AMBER,

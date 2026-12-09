@@ -9,7 +9,9 @@ unversioned SONAME and an activity surface; unpatched Linux libraries will not w
 Build the native runtime with `VK_USE_PLATFORM_ANDROID_KHR`,
 `VK_ENABLE_BETA_EXTENSIONS`, SDK API 29+, and 16 KiB ELF segment alignment.
 Use `configure-arm64.sh` and `build-apk-local.sh` for the engine and packaging.
-Import the original archives on-device; no EA game data belongs in the APK.
+The APK packager uses Go 1.23 or later for the asset downloader. Set `GO` to
+the compiler path when it is installed outside `PATH`. Use **Download game**
+or import the original archives on-device.
 
 The Android CMake build applies the SDL3 Vulkan surface lifetime backport.
 If you supply SDL 3.4.2 via `FETCHCONTENT_SOURCE_DIR_SDL3`, apply

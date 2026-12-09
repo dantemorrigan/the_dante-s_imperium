@@ -20,6 +20,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
+import org.json.JSONObject;
 
 import io.github.dantemorrigan.imperium.LauncherStrings.Key;
 
@@ -33,6 +34,8 @@ public final class SetupActivity extends Activity {
     private static final String[] DOCUMENT_COLUMNS = {Document.COLUMN_DOCUMENT_ID,
             Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
     private static final String COMPLETE = ".import-complete";
+    private static final String[] GENERALS_ARCHIVES = {"INI.big", "W3D.big", "Textures.big", "Maps.big"};
+    private static final String[] ZERO_HOUR_ARCHIVES = {"INIZH.big", "W3DZH.big", "TexturesZH.big", "MapsZH.big"};
     private LauncherScreen screen;
     private LauncherPreferences preferences;
     private LauncherStrings strings;
@@ -42,6 +45,9 @@ public final class SetupActivity extends Activity {
     private boolean importing;
     private boolean launching;
     private boolean engineStarted;
+    private Process gameDownload;
+    private boolean gameDownloadCancelled;
+    private int gameDownloadPercent = -1;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -55,7 +61,8 @@ public final class SetupActivity extends Activity {
         screen = new LauncherScreen(this, strings, this::launchGame, () -> choose(GENERALS),
                 () -> choose(ZERO_HOUR), () -> choose(ZERO_HOUR_MOVIES),
                 this::chooseLauncherLanguage, this::chooseGameLanguage,
-                () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE));
+                () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE),
+                this::downloadGame, this::cancelGameDownload);
         ScrollView scroll = screen.view();
         getWindow().getDecorView().setSystemUiVisibility(0); // light icons on the dark launcher
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -141,6 +148,126 @@ public final class SetupActivity extends Activity {
         }, "Imperium language download").start();
     }
 
+    private void downloadGame() {
+        if (importing || launching) return;
+        File root = new File(getFilesDir(), "DownloadedGame");
+        File status = new File(getCacheDir(), "game-download-status.json");
+        File executable = new File(getApplicationInfo().nativeLibraryDir, "libimperium_game_download.so");
+        ProcessBuilder command = new ProcessBuilder(executable.getAbsolutePath(), "--download-game");
+        command.environment().put("IMPERIUM_GAME_DATA_DIR", root.getAbsolutePath());
+        command.environment().put("IMPERIUM_STATUS_FILE", status.getAbsolutePath());
+        command.redirectOutput(new File("/dev/null"));
+        command.redirectError(new File("/dev/null"));
+        try {
+            Files.deleteIfExists(status.toPath());
+            gameDownload = command.start();
+        } catch (IOException e) {
+            android.util.Log.w("Imperium", "Could not start game downloader", e);
+            refresh(GAME_DOWNLOAD_FAILED, true);
+            screen.revealStatus();
+            return;
+        }
+        importing = true;
+        gameDownloadCancelled = false;
+        gameDownloadPercent = -1;
+        refresh(GAME_CONNECTING, false);
+        screen.revealStatus();
+        Process process = gameDownload;
+        new Thread(() -> monitorGameDownload(process, status, root), "Imperium game download").start();
+    }
+
+    private void monitorGameDownload(Process process, File status, File root) {
+        File generals = null;
+        File zeroHour = null;
+        try {
+            while (process.isAlive()) {
+                if (status.isFile()) {
+                    JSONObject update = readDownloadStatus(status);
+                    long total = update.optLong("total");
+                    int percent = total > 0 && update.has("done")
+                            ? (int) Math.min(100, 100 * update.getLong("done") / total) : -1;
+                    Key stage;
+                    switch (update.optString("stage")) {
+                        case "download": stage = GAME_DOWNLOADING; break;
+                        case "verify": stage = GAME_VERIFYING; break;
+                        case "extract": stage = GAME_EXTRACTING; break;
+                        default: stage = GAME_CONNECTING;
+                    }
+                    runOnUiThread(() -> {
+                        if (isDestroyed() || gameDownload != process || gameDownloadCancelled) return;
+                        if (detail == stage && gameDownloadPercent == percent) return;
+                        gameDownloadPercent = percent;
+                        refresh(stage, false);
+                    });
+                }
+                Thread.sleep(200);
+            }
+            if (process.exitValue() == 0) {
+                JSONObject result = readDownloadStatus(status);
+                if (!"done".equals(result.getString("type"))) throw new IOException("Missing download result");
+                generals = downloadedFolder(root, result.getString("generals"), GENERALS_ARCHIVES);
+                zeroHour = downloadedFolder(root, result.getString("zeroHour"), ZERO_HOUR_ARCHIVES);
+            }
+        } catch (Exception e) {
+            android.util.Log.w("Imperium", "Game archive download failed", e);
+            process.destroy();
+        }
+        File baseGame = generals;
+        File expansion = zeroHour;
+        runOnUiThread(() -> {
+            if (isDestroyed() || gameDownload != process) return;
+            gameDownload = null;
+            gameDownloadPercent = -1;
+            importing = false;
+            if (gameDownloadCancelled) {
+                refresh(GAME_DOWNLOAD_CANCELLED, false);
+            } else if (baseGame == null || expansion == null) {
+                refresh(GAME_DOWNLOAD_FAILED, true);
+            } else {
+                preferences.useDownloadedGame(baseGame, expansion);
+                refresh(null, false);
+            }
+        });
+    }
+
+    private static JSONObject readDownloadStatus(File status) throws Exception {
+        return new JSONObject(new String(Files.readAllBytes(status.toPath()),
+                java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static File downloadedFolder(File root, String path, String... required) throws IOException {
+        File directory = new File(path).getCanonicalFile();
+        if (path.isEmpty() || !directory.toPath().startsWith(root.getCanonicalFile().toPath())) {
+            throw new IOException("Downloaded game folder is outside the installation directory");
+        }
+        if (!hasArchives(directory, required)) throw new IOException("Downloaded game files are incomplete");
+        return directory;
+    }
+
+    private static boolean hasArchives(File directory, String[] required) {
+        File[] files = directory.listFiles(File::isFile);
+        if (files == null) return false;
+        for (String archive : required) {
+            int matches = 0;
+            for (File file : files) {
+                if (archive.equalsIgnoreCase(file.getName())) matches++;
+            }
+            if (matches != 1) return false;
+        }
+        return true;
+    }
+
+    private void cancelGameDownload() {
+        if (gameDownload == null || !gameDownload.isAlive()) return;
+        gameDownloadCancelled = true;
+        gameDownload.destroy();
+    }
+
+    @Override protected void onDestroy() {
+        cancelGameDownload();
+        super.onDestroy();
+    }
+
     private void launchGame() {
         if (importing || launching || !ready(GENERALS) || !ready(ZERO_HOUR)) return;
         launching = true;
@@ -197,8 +324,15 @@ public final class SetupActivity extends Activity {
         }
     }
 
-    private File dir(int request) { return new File(getFilesDir(), request == GENERALS ? "Generals" : "GeneralsZH"); }
-    private boolean ready(int request) { return new File(dir(request), COMPLETE).isFile(); }
+    private String edition(int request) { return request == GENERALS ? "Generals" : "GeneralsZH"; }
+    private File dir(int request) { return preferences.gameFolder(edition(request)); }
+    private boolean ready(int request) {
+        File folder = dir(request);
+        if (folder.equals(preferences.importedGameFolder(edition(request)))) {
+            return new File(folder, COMPLETE).isFile();
+        }
+        return hasArchives(folder, request == GENERALS ? GENERALS_ARCHIVES : ZERO_HOUR_ARCHIVES);
+    }
 
     private static boolean containsMovies(File folder) {
         String[] clips = folder.list((dir, name) -> {
@@ -231,7 +365,8 @@ public final class SetupActivity extends Activity {
         screen.update(ready(GENERALS), zhReady, zhReady && moviesReady(),
                 importing || launching, launching, detailFailed,
                 detail == null ? null : strings.tr(detail, detailArgs),
-                preferences.launcherLanguage(), preferences.russianGame(), preferences.hasLanguageArchive());
+                preferences.launcherLanguage(), preferences.russianGame(), preferences.hasLanguageArchive(),
+                gameDownload != null, gameDownloadPercent);
     }
 
     private void choose(int request) {
@@ -276,6 +411,7 @@ public final class SetupActivity extends Activity {
                     resultArgs = new Object[]{count};
                 } else {
                     importArchives(source, request);
+                    preferences.useImportedGame(edition(request));
                     resultKey = request == GENERALS ? GENERALS_IMPORTED : ZH_IMPORTED;
                 }
             } catch (LanguageArchive.Problem e) {
@@ -321,7 +457,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void importArchives(Uri tree, int request) throws IOException {
-        File target = dir(request);
+        File target = preferences.importedGameFolder(edition(request));
         File tmp = new File(target.getParentFile(), target.getName() + ".staging");
         clearDirectory(tmp);
         if (!tmp.mkdir()) throw new LanguageArchive.Problem(IMPORT_STAGING);

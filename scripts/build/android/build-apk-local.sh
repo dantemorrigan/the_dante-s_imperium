@@ -39,6 +39,25 @@ for lib in "$IMPERIUM_ARM64_LIBS"/lib*.so; do
 done
 cp "$IMPERIUM_OVERLAY" "$work/assets/generalsx.big"
 repo="$(cd "$apk_src/../../../.." && pwd)"
+# Package the downloader as an extracted native executable so Android can
+# launch it from its read-only native library directory.
+ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
+if [[ -z "$ndk" ]]; then
+    for candidate in "$sdk"/ndk/*; do
+        [[ -d "$candidate" ]] && ndk="$candidate"
+    done
+fi
+android_cc=""
+for candidate in "$ndk"/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android29-clang; do
+    [[ -x "$candidate" ]] && android_cc="$candidate"
+done
+: "${android_cc:?Set ANDROID_NDK_HOME to an Android NDK with the arm64 API 29 compiler}"
+CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$android_cc" "${GO:-go}" build -trimpath \
+    -ldflags '-extldflags=-Wl,-z,max-page-size=16384' \
+    -o "$work/lib/arm64-v8a/libimperium_game_download.so" \
+    "$repo/scripts/build/release/imperium-launch.go"
+go_root="$("${GO:-go}" env GOROOT)"
+cp "$go_root/LICENSE" "$work/assets/LICENSE-Go.txt"
 mkdir -p "$work/assets/fonts"
 cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$work/assets/fonts/"
 cp "$work/dex/classes.dex" "$work/"

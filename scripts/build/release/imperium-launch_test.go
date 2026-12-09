@@ -3,15 +3,19 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPackMarkerRequiresAllMapFiles(t *testing.T) {
@@ -266,5 +270,98 @@ func TestDownloadRussianPackVerifiesSizeHashAndHeader(t *testing.T) {
 	loaded := loadLauncherSettings(t.TempDir(), dir)
 	if loaded.Pack != dest {
 		t.Fatalf("expected auto-detected default pack %q, got %q", dest, loaded.Pack)
+	}
+}
+
+func TestYandexStorageRedirectRequiresTrustedHTTPSHost(t *testing.T) {
+	for _, test := range []struct {
+		url     string
+		allowed bool
+	}{
+		{"https://mds.storage.yandex.net/rdisk/archive", true},
+		{"http://mds.storage.yandex.net/rdisk/archive", false},
+		{"https://mds.storage.yandex.net.example.org/rdisk/archive", false},
+		{"https://user@mds.storage.yandex.net/rdisk/archive", false},
+	} {
+		req, err := http.NewRequest(http.MethodGet, test.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := yandexClient().CheckRedirect(req, nil) == nil
+		if got != test.allowed {
+			t.Errorf("redirect to %s allowed = %v, want %v", test.url, got, test.allowed)
+		}
+	}
+}
+
+func TestWindowsLauncherDownloadSmoke(t *testing.T) {
+	launcher := os.Getenv("IMPERIUM_SMOKE_LAUNCHER")
+	if runtime.GOOS != "windows" || launcher == "" {
+		t.Skip("requires the Windows release launcher and network")
+	}
+	root := t.TempDir()
+	t.Setenv("IMPERIUM_LAUNCHER_EXE", launcher)
+	t.Setenv("IMPERIUM_GAME_DATA_DIR", filepath.Join(root, "Game"))
+	t.Setenv("IMPERIUM_STATUS_FILE", filepath.Join(root, "status.json"))
+	t.Setenv("APPDATA", root)
+
+	const actions = `
+$script:smokeCancelled = $false
+$script:smokeResumed = $false
+$script:smokeOffset = 0
+$smokeTimer = New-Object Windows.Forms.Timer
+$smokeTimer.Interval = 200
+$smokeTimer.Add_Tick({
+  $status = Read-Status
+  if (-not $script:smokeCancelled -and $status.stage -eq 'download' -and $status.done -ge 8MB) {
+    $script:smokeCancelled = $true
+    $dlCancelButton.PerformClick()
+  } elseif ($script:smokeCancelled -and -not $script:smokeResumed -and $dlGameButton.Enabled) {
+    $part = Join-Path $env:IMPERIUM_GAME_DATA_DIR 'cnc.zip.part'
+    if (Test-Path -LiteralPath $part) { $script:smokeOffset = (Get-Item -LiteralPath $part).Length }
+    $script:smokeResumed = $true
+    $dlGameButton.PerformClick()
+  } elseif ($script:smokeResumed -and $status.type -eq 'done' -and $playButton.Enabled) {
+    $smokeTimer.Stop()
+    $playButton.PerformClick()
+  }
+})
+$form.Add_Shown({
+  if ($playButton.Enabled -or -not $dlGameButton.Enabled) { $form.Close(); return }
+  $dlGameButton.PerformClick()
+  $smokeTimer.Start()
+})
+Translate
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+if ($script:smokeOffset -lt 8MB) { throw 'No partial data was retained after cancellation' }
+`
+	const show = "Translate\ntry { [void]$form.ShowDialog() } finally { $form.Dispose() }"
+	script := strings.Replace(windowsLauncherForm, show, actions, 1)
+	if script == windowsLauncherForm {
+		t.Fatal("could not attach smoke actions to the launcher window")
+	}
+	packed, err := packedLauncherCommand(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
+	cmd.Stdin = strings.NewReader(`{"UILanguage":"en","GameLanguage":"en","Generals":"","ZeroHour":"","Pack":"","Launch":false}`)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("launcher smoke failed: %v (%v): %s", err, ctx.Err(), stderr.String())
+	}
+	var result launcherSettings
+	if err := json.Unmarshal(bytes.TrimSpace(output), &result); err != nil {
+		t.Fatal(err)
+	}
+	if !result.Launch || !exists(result.Generals, "INI.big") || !exists(result.ZeroHour, "INIZH.big") {
+		t.Fatalf("downloaded game folders were not accepted: %+v", result)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Game", "cnc.zip")); !os.IsNotExist(err) {
+		t.Fatalf("archive should be removed after extraction, stat returned %v", err)
 	}
 }

@@ -236,12 +236,13 @@ private enum Notice {
     case initial, ready, oneFolder, missingInstall, invalidFolder(Edition, DataProblem)
     case invalidPack, packUnavailable, packSelected, packRemoved
     case downloadingPack(Int), packDownloaded, packDownloadFailed
+    case gameDownloadFailed, gameDownloadCancelled
     case runtimeUnavailable, ended(Int32), launchError(String)
     func text(_ ui: Language) -> String {
         switch self {
         case .initial:
-            return ui.t("Use your own game files. Nothing is copied by this launcher.",
-                        "Укажите свои файлы игры. Лаунчер ничего не копирует.")
+            return ui.t("Download the game files or select your existing folders.",
+                        "Скачайте файлы игры или укажите существующие папки.")
         case .ready: return ui.t("Both game folders passed the archive check.", "Архивы в обеих папках прошли проверку.")
         case .oneFolder: return ui.t("One folder saved. Select the remaining game folder.",
                                      "Одна папка сохранена. Выберите папку второй игры.")
@@ -260,6 +261,12 @@ private enum Notice {
                                                     "Загружается пакет русского языка (\(pct)%)…")
         case .packDownloaded: return ui.t("Russian language pack downloaded and ready.",
                                            "Пакет русского языка загружен и готов к работе.")
+        case .gameDownloadFailed:
+            return ui.t("Could not install game files. Check your connection and free disk space, then retry.",
+                        "Не удалось установить файлы игры. Проверьте подключение и свободное место, затем повторите.")
+        case .gameDownloadCancelled:
+            return ui.t("Download cancelled. Press Download Game to continue.",
+                        "Загрузка отменена. Нажмите «Скачать игру», чтобы продолжить.")
         case .packDownloadFailed: return ui.t("Could not download the Russian language pack. Check your connection or choose a local BIG file.",
                                                "Не удалось скачать русский пакет. Проверьте интернет или выберите локальный файл BIG.")
         case .runtimeUnavailable: return ui.t("This application bundle is missing the game launcher.",
@@ -270,6 +277,33 @@ private enum Notice {
                                     "Игра завершилась с ошибкой (код \(code)). Проверьте папки игры и языковой пакет.")
         case .launchError: return ui.t("Could not start the game. Check access to the application and game folders.",
                                        "Не удалось запустить игру. Проверьте доступ к приложению и игровым папкам.")
+        }
+    }
+}
+
+private struct GameDownloadStatus: Decodable {
+    let type: String
+    let stage: String?
+    let done: Int64?
+    let total: Int64?
+    let generals: String?
+    let zeroHour: String?
+
+    var fraction: Double? {
+        guard let done, let total, total > 0 else { return nil }
+        return min(1, Double(done) / Double(total))
+    }
+
+    func text(_ ui: Language) -> String {
+        switch stage {
+        case "download":
+            return ui.t("Downloading game files…", "Скачиваем файлы игры…")
+        case "verify":
+            return ui.t("Verifying archive…", "Проверяем архив…")
+        case "extract":
+            return ui.t("Extracting game files…", "Распаковываем файлы игры…")
+        default:
+            return ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
         }
     }
 }
@@ -310,7 +344,12 @@ private enum Tone {
     @Published private(set) var savedPack: URL?
     @Published private(set) var currentPack: URL?
     @Published private(set) var downloadingPack = false
+    @Published private(set) var downloadingGame = false
+    @Published private(set) var gameDownloadStatus: GameDownloadStatus?
     @Published var playing = false
+    private var gameDownload: Process?
+    private var gameDownloadCancelled = false
+    var busy: Bool { playing || downloadingPack || downloadingGame }
     var window: NSWindow?
     private var runningGame: Process?
     private let prefs: UserDefaults
@@ -341,7 +380,7 @@ private enum Tone {
         }
     }
     var message: String { notice.text(uiLanguage) }
-    var canPlay: Bool { ready == 2 && !playing && !downloadingPack && (gameLanguage == .english || currentPack != nil) }
+    var canPlay: Bool { ready == 2 && !busy && (gameLanguage == .english || currentPack != nil) }
     var ready: Int { Edition.allCases.filter { checks[$0]?.directory != nil }.count }
     private func setting(_ edition: Edition) -> String { "originalGameFolder." + edition.rawValue }
 
@@ -448,7 +487,7 @@ private enum Tone {
     }
 
     func downloadPack(enableRussian: Bool = true) {
-        guard !downloadingPack && !playing else { return }
+        guard !busy else { return }
         if let local = validLanguagePack(defaultLanguagePackLocation()) {
             savedPack = local
             currentPack = local
@@ -486,6 +525,73 @@ private enum Tone {
                 }
             }
         }
+    }
+
+    func downloadGame() {
+        guard !busy else { return }
+        let process = Process()
+        process.executableURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/MacOS/ImperiumGameDownloader")
+        process.arguments = ["--download-game"]
+        process.standardError = FileHandle.nullDevice
+        let support = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Imperium Zero Hour", isDirectory: true)
+        let status = support.appendingPathComponent("game-download-status.json")
+        var environment = ProcessInfo.processInfo.environment
+        environment["IMPERIUM_GAME_DATA_DIR"] = support.appendingPathComponent("Game").path
+        environment["IMPERIUM_STATUS_FILE"] = status.path
+        process.environment = environment
+        do {
+            try fm.createDirectory(at: support, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: status.path) { try fm.removeItem(at: status) }
+            try process.run()
+        } catch {
+            notice = .gameDownloadFailed
+            launchFailed = true
+            return
+        }
+        launchFailed = false
+        downloadingGame = true
+        gameDownloadStatus = nil
+        gameDownloadCancelled = false
+        gameDownload = process
+        Task {
+            let decoder = JSONDecoder()
+            while process.isRunning {
+                if let data = try? Data(contentsOf: status),
+                   let update = try? decoder.decode(GameDownloadStatus.self, from: data) {
+                    gameDownloadStatus = update
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            downloadingGame = false
+            gameDownload = nil
+            gameDownloadStatus = nil
+            if gameDownloadCancelled {
+                notice = .gameDownloadCancelled
+                return
+            }
+            guard process.terminationStatus == 0,
+                  let data = try? Data(contentsOf: status),
+                  let result = try? decoder.decode(GameDownloadStatus.self, from: data),
+                  result.type == "done",
+                  let generals = result.generals, !generals.isEmpty,
+                  let zeroHour = result.zeroHour, !zeroHour.isEmpty,
+                  let generalsFolder = verifiedFolder(URL(fileURLWithPath: generals), edition: .generals).directory,
+                  let zeroHourFolder = verifiedFolder(URL(fileURLWithPath: zeroHour), edition: .zeroHour).directory else {
+                notice = .gameDownloadFailed
+                launchFailed = true
+                return
+            }
+            set(generalsFolder, for: .generals)
+            set(zeroHourFolder, for: .zeroHour)
+        }
+    }
+
+    func cancelGameDownload() {
+        guard let gameDownload, gameDownload.isRunning else { return }
+        gameDownloadCancelled = true
+        gameDownload.terminate()
     }
 
     func removePack() {
@@ -616,10 +722,33 @@ private struct LauncherView: View {
                 VStack(spacing: 9) {
                     ForEach(Edition.allCases) { edition in row(edition) }
                 }
-                languageSection
+                .disabled(launcher.downloadingGame)
+                HStack(spacing: 12) {
+                    if launcher.downloadingGame {
+                        if let fraction = launcher.gameDownloadStatus?.fraction {
+                            ProgressView(value: fraction)
+                            Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                                .monospacedDigit().foregroundStyle(Tone.fog)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
+                        Button(ui.t("Cancel", "Отмена")) { launcher.cancelGameDownload() }
+                            .buttonStyle(TacticalButton(prominent: false))
+                    } else {
+                        Button { launcher.downloadGame() } label: {
+                            Label(ui.t("Download Game (1.7 GB)", "Скачать игру (1,7 ГБ)"),
+                                  systemImage: "arrow.down.circle")
+                        }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.busy)
+                    }
+                    Spacer()
+                }
+                languageSection.disabled(launcher.downloadingGame)
                 HStack(alignment: .center, spacing: 12) {
                     Button { launcher.locate() } label: { Label(ui.t("Find Installed Copies", "Найти установленную игру"), systemImage: "magnifyingglass") }
                         .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.downloadingGame)
                     Spacer()
                     Button { launcher.play() } label: { Label(ui.t("Launch Zero Hour", "Запустить Zero Hour"), systemImage: "play.fill") }
                         .buttonStyle(TacticalButton(prominent: true))
@@ -628,7 +757,9 @@ private struct LauncherView: View {
                 }
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: launcher.launchFailed ? "exclamationmark.triangle" : "lock.shield")
-                    Text(launcher.message).lineLimit(2)
+                    Text(launcher.downloadingGame
+                         ? launcher.gameDownloadStatus?.text(ui) ?? ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
+                         : launcher.message).lineLimit(2)
                     Spacer(minLength: 8)
                     Text("\(launcher.ready)/2 " + ui.t("READY", "ГОТОВО")).font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundStyle(launcher.ready == 2 ? Tone.mint : Tone.fog)
@@ -638,7 +769,7 @@ private struct LauncherView: View {
                 .frame(minHeight: 28, alignment: .topLeading)
                 .accessibilityElement(children: .combine)
             }.padding(.horizontal, 34).padding(.vertical, 26)
-        }.frame(width: 782, height: 580)
+        }.frame(width: 782, height: 625)
             .preferredColorScheme(.dark)
     }
 
@@ -733,7 +864,7 @@ private struct LauncherView: View {
     private let launcher: Launcher
     init(_ extras: [String]) { launcher = Launcher(extras: extras) }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 782, height: 580),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 782, height: 625),
                               styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "Imperium Zero Hour"
@@ -746,6 +877,7 @@ private struct LauncherView: View {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
+    func applicationWillTerminate(_ notification: Notification) { launcher.cancelGameDownload() }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !launcher.playing }
 }
 

@@ -29,6 +29,20 @@ final class LauncherPreferences {
         return context.getResources().getConfiguration().getLocales().get(0);
     }
 
+    File gameFolder(String edition) {
+        String path = preferences.getString("downloaded-" + edition, null);
+        return path == null ? importedGameFolder(edition) : new File(path);
+    }
+
+    File importedGameFolder(String edition) { return new File(context.getFilesDir(), edition); }
+
+    void useDownloadedGame(File generals, File zeroHour) {
+        preferences.edit().putString("downloaded-Generals", generals.getAbsolutePath())
+                .putString("downloaded-GeneralsZH", zeroHour.getAbsolutePath()).apply();
+    }
+
+    void useImportedGame(String edition) { preferences.edit().remove("downloaded-" + edition).apply(); }
+
     File languageArchive() { return new File(new File(context.getFilesDir(), "language"), "zh-ru.big"); }
     boolean hasLanguageArchive() { return languageArchive().isFile(); }
     boolean russianGame() { return RU.equals(preferences.getString(GAME_LANGUAGE, EN)) && hasLanguageArchive(); }

@@ -7,3 +7,8 @@ dst="$1/Contents/MacOS"
 test -x "$dst/run.sh"
 xcrun swiftc -parse-as-library -O -target arm64-apple-macos15.0 \
     "$script_dir/ImperiumLauncher.swift" -o "$dst/ImperiumLauncher"
+release_dir="$script_dir/../release"
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "${GO:-go}" build -trimpath \
+    -o "$dst/ImperiumGameDownloader" "$release_dir/imperium-launch.go"
+go_root="$("${GO:-go}" env GOROOT)"
+cp "$go_root/LICENSE" "$dst/../Resources/LICENSE-Go.txt"

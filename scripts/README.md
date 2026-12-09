@@ -21,7 +21,7 @@ Scripts for Linux native and Docker-based builds:
 #### `build/macos/` - macOS Build
 - `build-macos-zh.sh` - Configure + build GeneralsXZH
 - `build-macos-generals.sh` - Configure + build GeneralsX
-- `bundle-macos-zh.sh` - Bundle app
+- `bundle-macos-zh.sh` - Bundle app (uses Go 1.23+ for the game downloader)
 - `bundle-macos-generals.sh` - Bundle app
 - `deploy-macos-zh.sh` - Deploy binaries
 - `deploy-macos-generals.sh` - Deploy binaries

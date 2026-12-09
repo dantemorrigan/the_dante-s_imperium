@@ -4,23 +4,22 @@
 > Background and manual sources are on the project wiki:
 > 👉 **[Getting the Game Files](https://github.com/fbraz3/GeneralsX/wiki/Getting-the-Game-Files)**
 
-## In-launcher download (Windows release launcher)
+## Install from the launcher
 
-The Windows launcher (`Play Imperium.exe`) can fetch everything without leaving the window:
+1. Select **Download Game** in the Windows, macOS, or Android launcher. It downloads
+   the 1.7 GB `cnc.zip` from [Yandex Disk](https://disk.yandex.ru/d/fCwgj7L-153EYQ),
+   verifies its expected size and SHA-256, extracts the files, and selects the
+   Generals and Zero Hour folders. Allow about 6 GB of free space during installation.
+   The launcher removes the ZIP after extraction.
+2. To play in Russian, select **Russian** as the game language or use the
+   Russian pack download. The launcher fetches the overlay from GitHub Releases.
+3. Select **Launch Zero Hour** on desktop or **Play Zero Hour** on Android.
 
-1. **Скачать игру / Download game (~1.7 GB)** downloads `cnc.zip` from the pinned public
-   Yandex Disk share into `%LOCALAPPDATA%\Imperium Zero Hour\Game`, verifies its SHA-256,
-   extracts it, and auto-detects the Generals (`INI.big`) and Zero Hour (`INIZH.big`) folders.
-   Need ~6 GB free during install; the archive is removed after a successful install.
-2. **Скачать русский пакет / Download Russian pack (410 MB)** fetches the Russian overlay
-   from GitHub Releases and switches the game language to Russian.
-3. Press **Запустить Zero Hour / Launch**.
+If you cancel or lose your connection, select **Download Game** again. The launcher
+keeps the partial ZIP and requests a fresh download link before resuming.
+You can also select your own original game folders manually.
 
-Notes:
-
-- Cancel anytime: the partial download (`cnc.zip.part`) is kept and resumed via HTTP Range
-  on the next attempt; a fresh CDN link is requested each time.
-- The share is pinned by exact size + SHA-256; if the source changes, the launcher refuses
-  to install it. `IMPERIUM_GAME_SHARE_URL` overrides the source without a rebuild.
-- You are responsible for using a legitimate copy of the original games; EA game data is
-  not bundled with the launcher or this repository.
+Windows stores the files under `%LOCALAPPDATA%\Imperium Zero Hour\Game`. macOS
+uses `~/Library/Application Support/Imperium Zero Hour/Game`. Android keeps the
+files in the app’s private storage. Desktop builds can override the share using
+`IMPERIUM_GAME_SHARE_URL`. Use a legitimate copy of the original games.

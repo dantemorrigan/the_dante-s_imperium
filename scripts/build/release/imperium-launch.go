@@ -906,7 +906,7 @@ func yandexAPIHost(u *url.URL) bool {
 func yandexCDNHost(u *url.URL) bool {
 	h := strings.ToLower(u.Hostname())
 	return u.Scheme == "https" && u.User == nil &&
-		(h == "yandex.ru" || strings.HasSuffix(h, ".yandex.ru") ||
+		(h == "mds.storage.yandex.net" || h == "yandex.ru" || strings.HasSuffix(h, ".yandex.ru") ||
 			h == "yadi.sk" || strings.HasSuffix(h, ".yadi.sk"))
 }
 
@@ -1354,11 +1354,14 @@ func detectGameDirs(root string) (generals, zeroHour string) {
 }
 
 func runGameDownload(st *statusWriter) error {
-	cacheDir, e := os.UserCacheDir()
-	if e != nil {
-		return e
+	root := os.Getenv("IMPERIUM_GAME_DATA_DIR")
+	if root == "" {
+		cacheDir, err := os.UserCacheDir()
+		if err != nil {
+			return err
+		}
+		root = filepath.Join(cacheDir, "Imperium Zero Hour", "Game")
 	}
-	root := filepath.Join(cacheDir, "Imperium Zero Hour", "Game")
 	if e := os.MkdirAll(root, 0755); e != nil {
 		return e
 	}
@@ -1379,8 +1382,8 @@ func runGameDownload(st *statusWriter) error {
 		return e
 	}
 	gen, zh := detectGameDirs(root)
-	if zh == "" {
-		return errors.New("INIZH.big was not found in the downloaded archive")
+	if gen == "" || zh == "" {
+		return errors.New("INI.big or INIZH.big was not found in the downloaded archive")
 	}
 	_ = os.Remove(archive) // reclaim ~1.7 GB after a successful install
 	st.emit(downloadStatus{Type: "done", Generals: gen, ZeroHour: zh})
