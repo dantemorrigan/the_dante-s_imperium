@@ -27,6 +27,25 @@ to that source checkout before building its native library.
   open the game's pause menu. Choose Exit and confirm to return to the
   main menu without closing the app. In network play this leaves the match.
 
+## Experimental mobile interface branch
+
+The mobile drawer uses existing game commands. Select a unit, factory or
+builder to show the enlarged grid above the command bar. Use the chevron
+to lower or restore the HUD; the launcher groups manual imports and voice
+settings into expandable sections. Mods with nonstandard command layouts
+retain their original widgets.
+
+Before shipping, run a cold start and a skirmish on real Android Vulkan
+hardware. Check at least 16:9, a cutout-equipped wide phone in both
+landscape directions, and a 4:3 tablet. Check selection, pinch, minimap,
+a full production queue, drag away from a button, collapse/reopen,
+pause/back, background/resume and a second match after exiting. Verify
+English and Russian launcher access at large font size. Compare frame
+times on the same late-game replay with the bar open, folded, and with
+the previous build at identical resolution/settings and simulation speed.
+Report p95/p99, the share above 22.2 ms, and the number above 100 ms;
+the desktop simulation and network protocol are not changed here.
+
 ## Regression checks before a playable handoff
 
 - Press Home from the main menu and during Skirmish, then resume the game.

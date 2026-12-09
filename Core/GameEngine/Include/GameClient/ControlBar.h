@@ -880,6 +880,11 @@ protected:
 	void updateOCLTimerTextDisplay( UnsignedInt totalSeconds, Real percent );
 
 	void setUpDownImages();
+#if defined(__ANDROID__)
+	void initMobileHud();
+	void syncMobileHudVisibility();
+	GameWindow *m_mobileCommandDrawer = nullptr;
+#endif
 public:
 	// get method for list of commandbuttons
 	const CommandButton *getCommandButtons() { return m_commandButtons; }
@@ -887,7 +892,7 @@ public:
 protected:
 
 	ICoord2D m_defaultControlBarPosition;				///< Stored the original position of the control bar on the screen
-	ControlBarStages m_currentControlBarStage;
+	ControlBarStages m_currentControlBarStage = CONTROL_BAR_STAGE_DEFAULT;
 
 	Bool m_UIDirty;																///< the context UI must be re-evaluated
 

@@ -83,6 +83,9 @@
 #include "GameClient/HotKey.h"
 #include "GameClient/GameWindowTransitions.h"
 #include "GameClient/GUICallbacks.h"
+#if defined(__ANDROID__)
+#include "GameClient/MobileHudLayout.h"
+#endif
 
 #include "GameNetwork/GameInfo.h"
 
@@ -1157,6 +1160,10 @@ void ControlBar::init()
 		}
 
 
+#if defined(__ANDROID__)
+		initMobileHud();
+#endif
+
 		for( i = 0; i < MAX_PURCHASE_SCIENCE_RANK_1; i++ )
 		{
 			windowName.format( "GeneralsExpPoints.wnd:ButtonRank1Number%d", i );
@@ -1451,6 +1458,10 @@ void ControlBar::update()
 		}
 
 
+
+#if defined(__ANDROID__)
+	syncMobileHudVisibility();
+#endif
 
 	if( !m_buildToolTipLayout->isHidden())
 	{
@@ -3044,6 +3055,169 @@ void ControlBar::togglePurchaseScience()
 		hidePurchaseScience();
 }
 
+#if defined(__ANDROID__)
+namespace
+{
+MobileHudLayout::Rect screenBounds(GameWindow *window)
+{
+	MobileHudLayout::Rect r;
+	window->winGetScreenPosition(&r.x, &r.y);
+	window->winGetSize(&r.w, &r.h);
+	return r;
+}
+
+void mobileDrawerDraw(GameWindow *window, WinInstanceData *)
+{
+	const auto r = screenBounds(window);
+	const auto stroke = std::max(1, r.h / 64);
+	TheDisplay->drawFillRect(r.x, r.y, r.w, r.h, GameMakeColor(16, 25, 25, 241));
+	TheDisplay->drawOpenRect(r.x, r.y, r.w, r.h, stroke, GameMakeColor(128, 151, 106, 255));
+}
+
+void mobileFoldDraw(GameWindow *window, WinInstanceData *state, bool collapsed)
+{
+	const auto r = screenBounds(window);
+	const int unit = std::max(1, std::min(r.w, r.h) / 6);
+	const bool pressed = BitIsSet(state->getState(), WIN_STATE_SELECTED);
+	TheDisplay->drawFillRect(r.x, r.y, r.w, r.h,
+		pressed ? GameMakeColor(83, 110, 62, 255) : GameMakeColor(28, 44, 35, 255));
+	const auto tint = GameMakeColor(206, 227, 174, 255);
+	TheDisplay->drawOpenRect(r.x, r.y, r.w, r.h, std::max(1, unit / 4), tint);
+	const int x = r.x + r.w / 2, y = r.y + r.h / 2;
+	const int dy = collapsed ? unit : -unit;
+	TheDisplay->drawLine(x - unit, y + dy / 2, x, y - dy / 2, std::max(1, unit / 3), tint);
+	TheDisplay->drawLine(x, y - dy / 2, x + unit, y + dy / 2, std::max(1, unit / 3), tint);
+}
+
+void mobileFoldOpenDraw(GameWindow *window, WinInstanceData *state) { mobileFoldDraw(window, state, false); }
+void mobileFoldClosedDraw(GameWindow *window, WinInstanceData *state) { mobileFoldDraw(window, state, true); }
+
+void enlargeMobileFold(GameWindow *button, GameWindow *master)
+{
+	using namespace MobileHudLayout;
+	auto *parent = button->winGetParent();
+	if (!parent || !master->winIsChild(button))
+		return;
+	const auto r = screenBounds(button);
+	const auto parentRect = screenBounds(parent);
+	const Rect safe = intersection(parentRect, {0, 0, static_cast<int>(TheDisplay->getWidth()),
+		static_cast<int>(TheDisplay->getHeight())});
+	const int target = TheDisplay->getHeight() / 9;
+	const int w = std::max(target, r.w), h = std::max(target, r.h);
+	if (safe.w < w || safe.h < h || (w == r.w && h == r.h))
+		return;
+	const Rect candidate{std::clamp(r.x + (r.w - w) / 2, safe.x, safe.x + safe.w - w),
+		std::clamp(r.y + (r.h - h) / 2, safe.y, safe.y + safe.h - h), w, h};
+	for (auto *sibling = parent->winGetChild(); sibling; sibling = sibling->winGetNext()) {
+		if (sibling == button || BitIsSet(sibling->winGetStatus(), WIN_STATUS_NO_INPUT) ||
+			sibling->winGetInputFunc() == TheWindowManager->getDefaultInput())
+			continue;
+		const auto overlap = intersection(candidate, screenBounds(sibling));
+		if (overlap.w > 0 && overlap.h > 0)
+			return;
+	}
+	button->winSetPosition(candidate.x - parentRect.x, candidate.y - parentRect.y);
+	button->winSetSize(w, h);
+}
+
+WindowMsgHandledType mobileDrawerInput(GameWindow *, UnsignedInt msg, WindowMsgData, WindowMsgData)
+{
+	// A tap in the gutter must not issue a command on the map behind it.
+	switch (msg) {
+		case GWM_LEFT_DOWN: case GWM_LEFT_UP: case GWM_LEFT_DOUBLE_CLICK: case GWM_LEFT_DRAG:
+		case GWM_RIGHT_DOWN: case GWM_RIGHT_UP:
+			return MSG_HANDLED;
+		default:
+			return MSG_IGNORED;
+	}
+}
+}
+
+// GeneralsX @feature OpenAI 09/12/2026 Keep retail widgets and command IDs,
+// but allocate larger square touch targets in a separate, local-only drawer.
+void ControlBar::initMobileHud()
+{
+	using namespace MobileHudLayout;
+	auto *panel = m_contextParent[CP_COMMAND];
+	auto *master = m_contextParent[CP_MASTER];
+	if (!panel || !master || !TheDisplay)
+		return;
+
+	GameWindow *root = master;
+	while (root->winGetParent())
+		root = root->winGetParent();
+
+	const auto stock = screenBounds(panel);
+	const int height = TheDisplay->getHeight();
+	const Rect viewport{0, 0, static_cast<int>(TheDisplay->getWidth()), height};
+	const int margin = std::max(4, height / 48);
+	const Rect inner{margin, margin, viewport.w - margin * 2, height - margin * 2};
+	if (inner.w <= 0 || inner.h <= 0 || stock.w <= 0 || stock.h <= 0)
+		return;
+	int count = 0, largestStockTile = 0;
+	for (auto *child = panel->winGetChild(); child; child = child->winGetNext()) {
+		// Mods that supply a different interactive layout retain that layout.
+		if (std::find(std::begin(m_commandWindows), std::end(m_commandWindows), child) == std::end(m_commandWindows))
+			return;
+	}
+	for (auto *button : m_commandWindows) {
+		if (!button)
+			continue;
+		if (button->winGetParent() != panel)
+			return;
+		const auto bounds = screenBounds(button);
+		largestStockTile = std::max(largestStockTile, std::min(bounds.w, bounds.h));
+		++count;
+	}
+	if (!count)
+		return;
+
+	const auto constrained = intersection(inner, screenBounds(root));
+	const int bottom = std::min(constrained.y + constrained.h, stock.y - margin);
+	const Rect aboveBar{constrained.x, std::max(constrained.y, bottom - height / 3),
+		constrained.w, std::min(constrained.h, std::max(0, bottom - constrained.y))};
+	const auto drawer = commandGrid(aboveBar, count, height);
+	if (root->winIsChild(panel) && drawer.tile > largestStockTile) {
+		const auto rootRect = screenBounds(root);
+		const auto r = drawer.bounds;
+		m_mobileCommandDrawer = TheWindowManager->winCreate(root, WIN_STATUS_ENABLED | WIN_STATUS_HIDDEN | WIN_STATUS_NO_FLUSH,
+			r.x - rootRect.x, r.y - rootRect.y, r.w, r.h, nullptr);
+		if (m_mobileCommandDrawer) {
+			m_mobileCommandDrawer->winSetDrawFunc(mobileDrawerDraw);
+			m_mobileCommandDrawer->winSetInputFunc(mobileDrawerInput);
+			panel->winSetParent(m_mobileCommandDrawer);
+			panel->winSetPosition(0, 0);
+			panel->winSetSize(r.w, r.h);
+			panel->winSetStatus(WIN_STATUS_SEE_THRU);
+		}
+	}
+
+	const auto grid = m_mobileCommandDrawer ? drawer : commandGrid(intersection(stock, viewport), count, height);
+	if (!m_mobileCommandDrawer && grid.tile <= largestStockTile)
+		return;
+	const auto origin = screenBounds(panel);
+	int index = 0;
+	for (auto *button : m_commandWindows) {
+		if (!button)
+			continue;
+		const auto r = grid.button(index++);
+		button->winSetPosition(r.x - origin.x, r.y - origin.y);
+		button->winSetSize(r.w, r.h);
+	}
+}
+
+void ControlBar::syncMobileHudVisibility()
+{
+	if (!m_mobileCommandDrawer)
+		return;
+	const bool hidden = m_currentControlBarStage != CONTROL_BAR_STAGE_DEFAULT ||
+		m_contextParent[CP_MASTER]->winIsHidden() || m_contextParent[CP_COMMAND]->winIsHidden() ||
+		(TheInGameUI && TheInGameUI->isQuitMenuVisible());
+	if (m_mobileCommandDrawer->winIsHidden() != hidden)
+		m_mobileCommandDrawer->winHide(hidden);
+}
+#endif
+
 void ControlBar::toggleControlBarStage()
 {
 	if(m_currentControlBarStage == CONTROL_BAR_STAGE_DEFAULT )
@@ -3073,6 +3247,9 @@ void ControlBar::switchControlBarStage( ControlBarStages stage )
 	default:
 		DEBUG_CRASH(("ControlBar::switchControlBarStage we were passed in a stage that's not supported %d", stage));
 	}
+#if defined(__ANDROID__)
+	syncMobileHudVisibility();
+#endif
 
 }
 void ControlBar::setDefaultControlBarConfig()
@@ -3116,6 +3293,17 @@ void ControlBar::setLowControlBarConfig()
 	ICoord2D pos;
 	pos.x = m_defaultControlBarPosition.x;
 	pos.y = TheDisplay->getHeight() - .1 * TheDisplay->getHeight();
+#if defined(__ANDROID__)
+	// Keep the complete fold tab on screen, rather than clipping it at 90%.
+	if (auto *fold = TheWindowManager->winGetWindowFromId(nullptr, NAMEKEY("ControlBar.wnd:ButtonLarge"));
+		fold && m_contextParent[CP_MASTER]->winIsChild(fold)) {
+		Int currentX = 0, currentY = 0;
+		m_contextParent[CP_MASTER]->winGetPosition(&currentX, &currentY);
+		const auto r = screenBounds(fold);
+		const int lastVisibleY = static_cast<int>(TheDisplay->getHeight()) - r.y - r.h + currentY - 2;
+		pos.y = std::max(m_defaultControlBarPosition.y, std::min(pos.y, lastVisibleY));
+	}
+#endif
 	// GeneralsX @tweak ClaudeCode 22/11/2026 With the centred UI rect the world is already drawn at full height
 	// behind the bar, so lowering the bar only needs to move the bar. Keeping the camera framing avoids the
 	// picture jumping down. Without the centred UI rect the view grows as before.
@@ -3213,6 +3401,11 @@ void ControlBar::setUpDownImages()
 	GameWindow *win= TheWindowManager->winGetWindowFromId( nullptr, TheNameKeyGenerator->nameToKey( "ControlBar.wnd:ButtonLarge" ) );
 	if(!win)
 		return;
+#if defined(__ANDROID__)
+	if (m_currentControlBarStage == CONTROL_BAR_STAGE_DEFAULT && m_contextParent[CP_MASTER])
+		enlargeMobileFold(win, m_contextParent[CP_MASTER]);
+	win->winSetDrawFunc(m_currentControlBarStage == CONTROL_BAR_STAGE_LOW ? mobileFoldClosedDraw : mobileFoldOpenDraw);
+#endif
 	// we only care if it's in it's low state, else we put the default images up
 	if(m_currentControlBarStage == CONTROL_BAR_STAGE_LOW)
 	{

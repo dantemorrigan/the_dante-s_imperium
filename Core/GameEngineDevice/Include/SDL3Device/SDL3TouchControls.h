@@ -36,8 +36,21 @@ inline void clearPreview()
 	previewActive() = false;
 }
 
+struct TouchWidget
+{
+	TouchGestures::FingerKey finger{};
+	GameWindow *window = nullptr;
+};
+
+inline TouchWidget &touchWidget()
+{
+	static TouchWidget target;
+	return target;
+}
+
 inline void cancel()
 {
+	touchWidget() = {};
 	clearPreview();
 	recognizer().cancel();
 }
@@ -75,15 +88,15 @@ inline const char *cameraBlocked(SDL_Window *window)
 	return nullptr;
 }
 
-inline bool windowClaimsPointer(TouchGestures::Point pos, const SDL_WindowID id)
+inline GameWindow *interactiveWindowAt(TouchGestures::Point pos, const SDL_WindowID id)
 {
 	if (!TheWindowManager)
-		return false;
+		return nullptr;
 	int x = 0, y = 0;
 	SDL3Mouse::scaleMouseCoordinates(pos.x, pos.y, id, x, y);
-	auto *overlay = TheWindowManager->getWindowUnderCursor(x, y);
+	auto *overlay = TheWindowManager->getWindowUnderCursor(x, y, TRUE);
 	if (!overlay || BitIsSet(overlay->winGetStatus(), WIN_STATUS_NO_INPUT))
-		return false;
+		return nullptr;
 	const auto defaultInput = TheWindowManager->getDefaultInput();
 	for (; overlay; overlay = overlay->winGetParent()) {
 		const auto callback = overlay->winGetInputFunc();
@@ -91,12 +104,13 @@ inline bool windowClaimsPointer(TouchGestures::Point pos, const SDL_WindowID id)
 		// Real gadget handlers and the radar still own the gesture.
 		if (!BitIsSet(overlay->winGetStatus(), WIN_STATUS_NO_INPUT) && callback
 			&& callback != defaultInput && callback != ControlBarInput)
-			return true;
+			return overlay;
 	}
-	return false;
+	return nullptr;
 }
 
-inline const char *tacticalBlocked(SDL_Window *window, SDL_WindowID id, TouchGestures::Point pos)
+inline const char *tacticalBlocked(SDL_Window *window, SDL_WindowID id, TouchGestures::Point pos,
+	bool checkOverlay = true)
 {
 	if (const auto *reason = cameraBlocked(window))
 		return reason;
@@ -107,7 +121,7 @@ inline const char *tacticalBlocked(SDL_Window *window, SDL_WindowID id, TouchGes
 	if (gameX < x || gameY < y || gameX >= x + TheTacticalView->getWidth()
 		|| gameY >= y + TheTacticalView->getHeight())
 		return "outside-tactical-view";
-	return windowClaimsPointer(pos, id) ? "interactive-hud" : nullptr;
+	return checkOverlay && interactiveWindowAt(pos, id) ? "interactive-hud" : nullptr;
 }
 
 inline SDL_FRect pictureRect(int w, int h)
@@ -246,7 +260,10 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 		clearPreview();
 		// Track even contacts that start on a letterbox bar so they can never
 		// promote an existing tactical gesture into a fresh tap.
-		const auto *blocked = visible ? tacticalBlocked(window, id, p) : "outside-picture";
+		auto *widget = visible ? interactiveWindowAt(p, id) : nullptr;
+		touchWidget() = {key, widget};
+		const auto *blocked = !visible ? "outside-picture"
+			: widget ? "interactive-hud" : tacticalBlocked(window, id, p, false);
 		recognizer().begin(key, p, event.timestamp, !blocked, dragSlop(std::min(width, height), !blocked));
 #if defined(__ANDROID__)
 		static unsigned samples = 0;
@@ -257,7 +274,7 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 #endif
 		// A short tap still activates on release. Show the real widget hover
 		// immediately, without queueing a premature click.
-		if (visible && blocked && windowClaimsPointer(p, id))
+		if (widget && widget->winGetEnabled())
 			if (auto *mouse = dynamic_cast<SDL3Mouse *>(TheMouse))
 				emitMotion(*mouse, id, event.timestamp, p, {}, false);
 		return;
@@ -265,6 +282,12 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 
 	// Avoid truncating a selection into the HUD or an action from a black bar.
 	const bool up = event.type == SDL_EVENT_FINGER_UP;
+	GameWindow *pressedWidget = nullptr;
+	const bool trackedTap = up && touchWidget().finger == key;
+	if (trackedTap) {
+		pressedWidget = touchWidget().window;
+		touchWidget() = {};
+	}
 	const Result r = up ? recognizer().end(key, p, event.timestamp)
 		: recognizer().motion(key, p, event.timestamp);
 	if (up || !visible)
@@ -309,6 +332,14 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 		return;
 	if (r.action == Action::Tap && interceptTap && interceptTap())
 		return;
+	// GeneralsX @bugfix OpenAI 09/12/2026 A finger drifting across a menu
+	// button boundary may cancel, but must not trigger either neighbour.
+	if (r.action == Action::Tap && trackedTap) {
+		auto *releaseWidget = interactiveWindowAt(r.position, id);
+		if (releaseWidget != pressedWidget ||
+			(releaseWidget && (!releaseWidget->winGetEnabled() || interactiveWindowAt(r.start, id) != pressedWidget)))
+			return;
+	}
 	auto *mouse = dynamic_cast<SDL3Mouse *>(TheMouse);
 	if (!mouse)
 		return;

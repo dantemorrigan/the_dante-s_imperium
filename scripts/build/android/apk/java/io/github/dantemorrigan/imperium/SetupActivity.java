@@ -58,12 +58,15 @@ public final class SetupActivity extends Activity {
     }
 
     private void showLauncher(int scrollPosition) {
+        final boolean importsExpanded = screen != null && screen.importsExpanded();
+        final boolean languageExpanded = screen != null && screen.languageExpanded();
         strings = new LauncherStrings(preferences.launcherLocale());
         screen = new LauncherScreen(this, strings, this::launchGame, () -> choose(GENERALS),
                 () -> choose(ZERO_HOUR), () -> choose(ZERO_HOUR_MOVIES),
                 this::chooseLauncherLanguage, this::chooseGameLanguage,
                 () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE),
-                this::downloadGame, this::cancelGameDownload, this::showGameFiles);
+                this::downloadGame, this::cancelGameDownload, this::showGameFiles,
+                importsExpanded, languageExpanded);
         ScrollView scroll = screen.view();
         getWindow().getDecorView().setSystemUiVisibility(0); // light icons on the dark launcher
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

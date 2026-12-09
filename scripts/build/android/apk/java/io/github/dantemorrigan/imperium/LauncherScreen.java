@@ -60,11 +60,13 @@ final class LauncherScreen {
     private final Button downloadGame, cancelDownload, manageGameFiles;
     private final LinearLayout gameFilesPanel;
     private final TextView gameFilesBadge;
+    private final FoldSection importSection, languageSection;
 
     LauncherScreen(Context context, LauncherStrings strings, Runnable start, Runnable importGenerals,
             Runnable importZeroHour, Runnable importMovies, Runnable chooseLauncherLanguage,
             Runnable chooseGameLanguage, Runnable downloadLanguageArchive, Runnable chooseLanguageArchive,
-            Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles) {
+            Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles,
+            boolean importsExpanded, boolean languageExpanded) {
         this.context = context;
         this.strings = strings;
         scroll = new ScrollView(context);
@@ -140,18 +142,15 @@ final class LauncherScreen {
         add(gameFilesPanel, manageGameFiles, 4);
         add(body, gameFilesPanel, 8);
 
-        TextView files = tag(strings.tr(ORIGINAL_FILES), AMBER);
-        files.setAccessibilityHeading(true);
-        add(body, files, 22);
-        generals = asset("01", "Command & Conquer: Generals", strings.tr(GENERALS_SOURCE), importGenerals);
-        zeroHour = asset("02", "Zero Hour 1.04", strings.tr(ZH_SOURCE), importZeroHour);
-        movies = asset("03", strings.tr(MOVIES), strings.tr(MOVIES_SOURCE), importMovies);
-        TextView footer = text(strings.tr(FOOTER), 12, MUTED, Typeface.DEFAULT);
-        add(body, footer, 14);
-
-        TextView language = tag(strings.tr(LANGUAGE_SETTINGS), AMBER);
-        language.setAccessibilityHeading(true);
-        add(body, language, 22);
+        // GeneralsX @feature OpenAI 09/12/2026 Keep Play and setup status
+        // above the fold, with manual import and localization one tap away.
+        importSection = new FoldSection(strings.tr(ORIGINAL_FILES), importsExpanded);
+        generals = asset(importSection.content, "01", "Command & Conquer: Generals",
+                strings.tr(GENERALS_SOURCE), importGenerals);
+        zeroHour = asset(importSection.content, "02", "Zero Hour 1.04", strings.tr(ZH_SOURCE), importZeroHour);
+        movies = asset(importSection.content, "03", strings.tr(MOVIES), strings.tr(MOVIES_SOURCE), importMovies);
+        add(importSection.content, text(strings.tr(FOOTER), 12, MUTED, Typeface.DEFAULT), 14);
+        languageSection = new FoldSection(strings.tr(LANGUAGE_SECTION), languageExpanded);
         LinearLayout region = column();
         region.setPadding(dp(13), dp(12), dp(13), dp(12));
         region.setBackground(plate(PANEL, LINE, 10));
@@ -173,10 +172,13 @@ final class LauncherScreen {
         add(region, downloadPack, 8);
         add(region, importPack, 8);
         add(region, text(strings.tr(PACK_VOICE_FALLBACK), 12, MUTED, Typeface.DEFAULT), 6);
-        add(body, region, 9);
+        add(languageSection.content, region, 9);
     }
 
     ScrollView view() { return scroll; }
+
+    boolean importsExpanded() { return importSection.expanded; }
+    boolean languageExpanded() { return languageSection.expanded; }
 
     void revealStatus() { scroll.smoothScrollTo(0, 0); }
 
@@ -229,7 +231,7 @@ final class LauncherScreen {
         importPack.setEnabled(!busy);
     }
 
-    private AssetCard asset(String index, String name, String description, Runnable pick) {
+    private AssetCard asset(LinearLayout parent, String index, String name, String description, Runnable pick) {
         LinearLayout card = column();
         card.setPadding(dp(13), dp(11), dp(13), dp(11));
         card.setBackground(plate(PANEL, LINE, 10));
@@ -252,8 +254,40 @@ final class LauncherScreen {
         add(card, text(description, 13, MUTED, Typeface.DEFAULT), 6);
         Button action = button("", pick, false);
         add(card, action, 8);
-        add(body, card, 9);
+        add(parent, card, 9);
         return new AssetCard(badge, action);
+    }
+
+    private final class FoldSection {
+        private final LinearLayout content = column();
+        private final String label;
+        private final Button header;
+        private boolean expanded;
+
+        FoldSection(String label, boolean expanded) {
+            this.label = label;
+            header = button("", () -> setExpanded(!this.expanded), false);
+            header.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            header.setAccessibilityHeading(true);
+            header.setMinHeight(dp(56));
+            header.setMinimumHeight(dp(56));
+            add(body, header, 12);
+            add(body, content, 0);
+            setExpanded(expanded);
+        }
+
+        private void setExpanded(boolean expanded) {
+            this.expanded = expanded;
+            content.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            header.setText((expanded ? "▾  " : "▸  ") + label);
+            final String state = strings.tr(expanded ? EXPANDED : COLLAPSED);
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                header.setContentDescription(label);
+                header.setStateDescription(state);
+            } else {
+                header.setContentDescription(label + ". " + state);
+            }
+        }
     }
 
     private static final class AssetCard {
