@@ -1,13 +1,9 @@
 // Native own-data launcher for Imperium Zero Hour. Build with build-zh-launcher.sh.
 import AppKit
-import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 private let fm = FileManager.default
-private let defaultRussianPackURL = URL(string: "https://github.com/dantemorrigan/the_dante-s_imperium/releases/download/lang-ru-v1/Imperium-Zero-Hour-Russian.big")!
-private let defaultRussianPackSize: Int64 = 430_087_084
-private let defaultRussianPackSHA256 = "db758b0be7017ba03c4d96c7fc8028aee163ec5d9525d72e0ca7a27f49b96684"
 private let defaultRussianPackFilename = "Imperium Zero Hour Russian.big"
 
 private var launcherSupport: URL {
@@ -20,83 +16,6 @@ private var gameDownloadReceipt: URL { launcherSupport.appendingPathComponent("g
 
 private func defaultLanguagePackLocation() -> URL {
     launcherSupport.appendingPathComponent(defaultRussianPackFilename)
-}
-
-private func allowedGitHubAssetHost(_ url: URL?) -> Bool {
-    guard let url, url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-    return host == "github.com" || host.hasSuffix(".github.com")
-        || host == "githubusercontent.com" || host.hasSuffix(".githubusercontent.com")
-}
-
-private func sha256Hex(of fileURL: URL) throws -> (Int64, String) {
-    let handle = try FileHandle(forReadingFrom: fileURL)
-    defer { try? handle.close() }
-    var hasher = SHA256()
-    var total: Int64 = 0
-    while true {
-        let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
-        if chunk.isEmpty { break }
-        total += Int64(chunk.count)
-        hasher.update(data: chunk)
-    }
-    let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    return (total, hex)
-}
-
-private final class PackDownloadDelegate: NSObject, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let onProgress: @Sendable (Int) -> Void
-    private var lastPercent = -1
-    init(onProgress: @escaping @Sendable (Int) -> Void) { self.onProgress = onProgress }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(allowedGitHubAssetHost(request.url) ? request : nil)
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-                    totalBytesExpectedToWrite: Int64) {
-        let expected = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : defaultRussianPackSize
-        let percent = min(100, max(0, Int((Double(totalBytesWritten) / Double(expected)) * 100.0)))
-        if percent != lastPercent {
-            lastPercent = percent
-            onProgress(percent)
-        }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didFinishDownloadingTo location: URL) {}
-}
-
-private func downloadDefaultLanguagePack(to destination: URL,
-                                         onProgress: @escaping @Sendable (Int) -> Void) async throws -> URL {
-    let delegate = PackDownloadDelegate(onProgress: onProgress)
-    let (tempURL, response) = try await URLSession.shared.download(from: defaultRussianPackURL, delegate: delegate)
-    defer { try? fm.removeItem(at: tempURL) }
-    guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-        throw URLError(.badServerResponse)
-    }
-    let (size, digest) = try sha256Hex(of: tempURL)
-    guard size == defaultRussianPackSize, digest == defaultRussianPackSHA256,
-          readArchiveHeader(tempURL) else {
-        throw URLError(.cannotDecodeContentData)
-    }
-    let parent = destination.deletingLastPathComponent()
-    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-    let staged = parent.appendingPathComponent(".imperium-pack-\(UUID().uuidString).tmp")
-    defer { try? fm.removeItem(at: staged) }
-    try fm.copyItem(at: tempURL, to: staged)
-    if fm.fileExists(atPath: destination.path) {
-        _ = try fm.replaceItemAt(destination, withItemAt: staged)
-    } else {
-        try fm.moveItem(at: staged, to: destination)
-    }
-    guard let validated = validLanguagePack(destination) else {
-        throw URLError(.cannotDecodeContentData)
-    }
-    return validated
 }
 
 private enum Language: String, CaseIterable, Identifiable {
@@ -241,7 +160,7 @@ private func engineArguments(generals: URL, zeroHour: URL, languagePack: URL?, e
 private enum Notice {
     case initial, ready, oneFolder, missingInstall, invalidFolder(Edition, DataProblem)
     case invalidPack, packUnavailable, packSelected, packRemoved
-    case downloadingPack(Int), packDownloaded, packDownloadFailed
+    case downloadingPack(Int), packDownloaded, packDownloadFailed, packDownloadCancelled, packDownloadStalled
     case gameDownloadFailed, gameDownloadCancelled, gameFilesRemoved, gameFilesRemovalFailed
     case runtimeUnavailable, ended(Int32), launchError(String)
     func text(_ ui: Language) -> String {
@@ -265,6 +184,9 @@ private enum Notice {
                                         "Языковой пакет отвязан. Игра запустится на английском.")
         case .downloadingPack(let pct): return ui.t("Downloading Russian language pack (\(pct)%)…",
                                                     "Загружается пакет русского языка (\(pct)%)…")
+        case .packDownloadCancelled: return ui.t("Language pack download cancelled.", "Загрузка русского пакета отменена.")
+        case .packDownloadStalled: return ui.t("No download progress for 45 seconds. Check your connection and retry.",
+                                               "45 секунд без загрузки. Проверьте подключение и повторите попытку.")
         case .packDownloaded: return ui.t("Russian language pack downloaded and ready.",
                                            "Пакет русского языка загружен и готов к работе.")
         case .gameDownloadFailed:
@@ -422,6 +344,8 @@ private enum Tone {
     @Published private(set) var downloadingGame = false
     @Published private(set) var gameDownloadStatus: GameDownloadStatus?
     @Published var playing = false
+    private var packDownload: Process?
+    private var packDownloadCancelled = false
     private var gameDownload: Process?
     private var gameDownloadCancelled = false
     var busy: Bool { playing || downloadingPack || downloadingGame }
@@ -642,34 +566,78 @@ private enum Tone {
             notice = .packDownloaded
             return
         }
+        let process = Process()
+        process.executableURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/MacOS/ImperiumGameDownloader")
+        process.arguments = ["--download-russian"]
+        process.standardError = FileHandle.nullDevice
+        let status = launcherSupport.appendingPathComponent(".russian-download-\(UUID().uuidString).json")
+        var environment = ProcessInfo.processInfo.environment
+        environment["IMPERIUM_STATUS_FILE"] = status.path
+        process.environment = environment
+        do {
+            try fm.createDirectory(at: launcherSupport, withIntermediateDirectories: true)
+            try process.run()
+        } catch {
+            launchFailed = true
+            notice = .packDownloadFailed
+            return
+        }
+        packDownload = process
+        packDownloadCancelled = false
         downloadingPack = true
         launchFailed = false
         notice = .downloadingPack(0)
-        let destination = defaultLanguagePackLocation()
         Task {
-            do {
-                let pack = try await downloadDefaultLanguagePack(to: destination) { percent in
-                    Task { @MainActor in
-                        if self.downloadingPack { self.notice = .downloadingPack(percent) }
-                    }
-                }
-                await MainActor.run {
-                    self.downloadingPack = false
-                    self.savedPack = pack
-                    self.currentPack = pack
-                    self.prefs.set(pack.path, forKey: "russianLanguagePack")
-                    if enableRussian { self.gameLanguage = .russian }
-                    self.launchFailed = false
-                    self.notice = .packDownloaded
-                }
-            } catch {
-                await MainActor.run {
-                    self.downloadingPack = false
-                    self.launchFailed = true
-                    self.notice = .packDownloadFailed
-                }
+            defer {
+                downloadingPack = false
+                packDownload = nil
+                try? fm.removeItem(at: status)
             }
+            let decoder = JSONDecoder()
+            let clock = ContinuousClock()
+            var lastProgress = clock.now
+            var received: Int64 = 0
+            var stalled = false
+            while process.isRunning {
+                if let data = try? Data(contentsOf: status),
+                   let update = try? decoder.decode(GameDownloadStatus.self, from: data),
+                   let done = update.done, done > received {
+                    lastProgress = clock.now
+                    received = done
+                    if let fraction = update.fraction { notice = .downloadingPack(Int(fraction * 100)) }
+                }
+                if !stalled, !packDownloadCancelled, clock.now - lastProgress >= .seconds(45) {
+                    stalled = true
+                    process.terminate()
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            if packDownloadCancelled {
+                notice = .packDownloadCancelled
+                return
+            }
+            guard !stalled, process.terminationStatus == 0,
+                  let data = try? Data(contentsOf: status),
+                  let update = try? decoder.decode(GameDownloadStatus.self, from: data),
+                  update.type == "done",
+                  let pack = validLanguagePack(defaultLanguagePackLocation()) else {
+                launchFailed = true
+                notice = stalled ? .packDownloadStalled : .packDownloadFailed
+                return
+            }
+            savedPack = pack
+            currentPack = pack
+            prefs.set(pack.path, forKey: "russianLanguagePack")
+            if enableRussian { gameLanguage = .russian }
+            notice = .packDownloaded
         }
+    }
+
+    func cancelPackDownload() {
+        guard let packDownload, packDownload.isRunning else { return }
+        packDownloadCancelled = true
+        packDownload.terminate()
     }
 
     func downloadGame() {
@@ -1056,9 +1024,14 @@ private struct LauncherView: View {
                         }
                     }
                     Spacer()
-                    Button(ui.t("Download Pack", "Скачать пакет")) { launcher.downloadPack(enableRussian: true) }
-                        .buttonStyle(TacticalButton(prominent: false))
-                        .disabled(launcher.busy)
+                    if launcher.downloadingPack {
+                        Button(ui.t("Cancel", "Отменить")) { launcher.cancelPackDownload() }
+                            .buttonStyle(TacticalButton(prominent: false))
+                    } else {
+                        Button(ui.t("Download Pack", "Скачать пакет")) { launcher.downloadPack(enableRussian: true) }
+                            .buttonStyle(TacticalButton(prominent: false))
+                            .disabled(launcher.busy)
+                    }
                     if launcher.savedPack != nil {
                         Button(ui.t("Unlink", "Отвязать")) { launcher.removePack() }
                             .buttonStyle(TacticalButton(prominent: false))
@@ -1127,7 +1100,10 @@ private struct LauncherView: View {
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationDidBecomeActive(_ notification: Notification) { launcher.refreshGameFiles() }
-    func applicationWillTerminate(_ notification: Notification) { launcher.cancelGameDownload() }
+    func applicationWillTerminate(_ notification: Notification) {
+        launcher.cancelPackDownload()
+        launcher.cancelGameDownload()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !launcher.playing }
 }
 
