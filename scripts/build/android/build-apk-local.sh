@@ -65,7 +65,11 @@ CGO_ENABLED=1 GOOS=android GOARCH=arm64 CC="$android_cc" "${GO:-go}" build -trim
     -o "$work/lib/arm64-v8a/libimperium_game_download.so" \
     "$repo/scripts/build/release/imperium-launch.go"
 go_root="$("${GO:-go}" env GOROOT)"
-cp "$go_root/LICENSE" "$work/assets/LICENSE-Go.txt"
+if [[ -f "$go_root/LICENSE" ]]; then
+    cp "$go_root/LICENSE" "$work/assets/LICENSE-Go.txt"
+elif [[ -f "$(dirname "$go_root")/LICENSE" ]]; then
+    cp "$(dirname "$go_root")/LICENSE" "$work/assets/LICENSE-Go.txt"
+fi
 mkdir -p "$work/assets/fonts"
 cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$work/assets/fonts/"
 cp "$work/dex/classes.dex" "$work/"
