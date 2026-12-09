@@ -49,10 +49,9 @@ public:
 	virtual Bool createDirectory(AsciiString directory) override;
 	virtual AsciiString normalizePath(const AsciiString& filePath) const override;
 
-#ifndef _WIN32
 	// GeneralsX @bugfix felipebraz 23/03/2026 Set the asset root as a fallback search directory for relative paths.
+	// GeneralsX @bugfix dantemorrigan 09/12/2026 Enable asset root fallback on Windows as well for separate-cwd portable launchers.
 	virtual void setAssetRootPath(const AsciiString& path) override;
-#endif
 
 protected:
 };

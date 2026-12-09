@@ -38,13 +38,11 @@
 #include "Common/ImperiumLanguagePack.h"
 #endif
 
-#ifndef _WIN32
 // GeneralsX @bugfix felipebraz 23/03/2026 Asset root fallback path for loose file lookups.
-// On Linux/macOS the game binary's cwd and the data directory (asset root, CNC_GENERALS_ZH_PATH) are separate.
-// The StdBIGFileSystem sets this after resolving the primary asset directory so that relative paths like
+// GeneralsX @bugfix dantemorrigan 09/12/2026 Enable on Windows too when portable launcher cwd differs from -assetPath.
+// The BIGFileSystem sets this after resolving the primary asset directory so that relative paths like
 // "Data\Scripts\SkirmishScripts.scb" can be found in the asset root when the cwd lookup fails.
 static std::filesystem::path s_assetFallbackPath;
-#endif
 
 StdLocalFileSystem::StdLocalFileSystem() : LocalFileSystem()
 {
@@ -66,7 +64,23 @@ static std::filesystem::path fixFilenameFromWindowsPath(const Char *filename, In
 	// Convert the filename to a std::filesystem::path and pass that
 	std::filesystem::path path(std::move(fixedFilename));
 
-#ifndef _WIN32
+#ifdef _WIN32
+	// GeneralsX @bugfix dantemorrigan 09/12/2026 Resolve read-only loose data files (e.g. Data\Scripts\SkirmishScripts.scb)
+	// from the configured asset root when Windows portable launcher cwd != retail Zero Hour directory.
+	if (!(access & File::WRITE) && !s_assetFallbackPath.empty() && path.is_relative())
+	{
+		std::error_code ec;
+		if (!std::filesystem::exists(path, ec))
+		{
+			std::filesystem::path assetRootPath = s_assetFallbackPath / path;
+			std::error_code ecAsset;
+			if (std::filesystem::exists(assetRootPath, ecAsset))
+			{
+				return assetRootPath;
+			}
+		}
+	}
+#else
 	// check if the file exists to see if fixup is required
 	// if it's not found try to match disregarding case sensitivity
 	// For cases where a write is happening, we should check if the parent path exists, if so, let it through, since the file may not exist yet.
@@ -268,7 +282,6 @@ void StdLocalFileSystem::update()
 
 void StdLocalFileSystem::init()
 {
-#ifndef _WIN32
 	// GeneralsX @bugfix felipebraz 16/10/2026 Default asset root fallback from environment variables
 	if (s_assetFallbackPath.empty())
 	{
@@ -283,7 +296,6 @@ void StdLocalFileSystem::init()
 			setAssetRootPath(AsciiString(env));
 		}
 	}
-#endif
 }
 
 void StdLocalFileSystem::reset()
@@ -448,17 +460,17 @@ AsciiString StdLocalFileSystem::normalizePath(const AsciiString& filePath) const
 	return AsciiString(pathNonNormalized.lexically_normal().string().c_str());
 }
 
-#ifndef _WIN32
-// GeneralsX @bugfix felipebraz 23/03/2026 Receive the asset root path from StdBIGFileSystem after it resolves
-// CNC_GENERALS_ZH_PATH. Used as a fallback in fixFilenameFromWindowsPath so that loose data files
+// GeneralsX @bugfix felipebraz 23/03/2026 Receive the asset root path from BIGFileSystem after it resolves
+// CNC_GENERALS_ZH_PATH / -assetPath. Used as a fallback in fixFilenameFromWindowsPath so that loose data files
 // (e.g. Data\Scripts\SkirmishScripts.scb) can be found even when cwd != asset root directory.
 void StdLocalFileSystem::setAssetRootPath(const AsciiString& path)
 {
 	std::string p(path.str());
+#ifndef _WIN32
 	std::replace(p.begin(), p.end(), '\\', '/');
+#endif
 	s_assetFallbackPath = std::filesystem::path(std::move(p));
 	fprintf(stderr, "[ASSET_ROOT] StdLocalFileSystem asset root fallback set to '%s'\n", s_assetFallbackPath.string().c_str());
 	fflush(stderr);
 	DEBUG_LOG(("StdLocalFileSystem::setAssetRootPath - asset fallback path set to '%s'", s_assetFallbackPath.string().c_str()));
 }
-#endif

@@ -348,6 +348,7 @@ public final class SetupActivity extends Activity {
             if (!found) throw new LanguageArchive.Problem(IMPORT_MISSING, needed);
             if (request == ZERO_HOUR) {
                 importMovies(tree, tmp);
+                importScripts(tree, tmp);
                 try (InputStream in = getAssets().open("generalsx.big")) {
                     copy(in, new File(tmp, "generalsx.big"));
                 }
@@ -371,6 +372,40 @@ public final class SetupActivity extends Activity {
         Cursor cursor = getContentResolver().query(list, DOCUMENT_COLUMNS, null, null, null);
         if (cursor == null) throw new LanguageArchive.Problem(IMPORT_FOLDER);
         return cursor;
+    }
+
+    private int importScripts(Uri tree, File target) throws IOException {
+        String dataId = childDirectory(tree, DocumentsContract.getTreeDocumentId(tree), "Data");
+        if (dataId == null) return 0;
+        String scriptsId = childDirectory(tree, dataId, "Scripts");
+        if (scriptsId == null) return 0;
+
+        File destination = new File(new File(target, "Data"), "Scripts");
+        int count = 0;
+        try (Cursor c = children(tree, scriptsId)) {
+            while (c.moveToNext()) {
+                String name = c.getString(1);
+                if (Document.MIME_TYPE_DIR.equals(c.getString(2)) || name == null
+                        || !name.matches("[A-Za-z0-9_ .()!-]+")) continue;
+                String lower = name.toLowerCase(Locale.ROOT);
+                if (!lower.endsWith(".scb") && !lower.endsWith(".ini")) continue;
+
+                Files.createDirectories(destination.toPath());
+                File temp = File.createTempFile("script-", ".tmp", destination);
+                Uri file = DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0));
+                try {
+                    try (InputStream in = getContentResolver().openInputStream(file)) {
+                        copy(in, temp);
+                    }
+                    Files.move(temp.toPath(), new File(destination, name).toPath(),
+                            StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } finally {
+                    Files.deleteIfExists(temp.toPath());
+                }
+                count++;
+            }
+        }
+        return count;
     }
 
     private int importMovies(Uri tree, File target) throws IOException {
