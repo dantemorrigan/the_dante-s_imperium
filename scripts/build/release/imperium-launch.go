@@ -369,6 +369,14 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 			}
 		}
 	}
+	if settings.UpdateChannel != "stable" && settings.UpdateChannel != "preview" {
+		settings.UpdateChannel = "stable"
+		if marker, err := os.ReadFile(filepath.Join(base, winUpdateMarker)); err == nil {
+			if v, ok := parseUpdateVersion(strings.TrimSpace(string(marker))); ok && len(v.pre) != 0 {
+				settings.UpdateChannel = "preview"
+			}
+		}
+	}
 	settings.Launch = false
 	if root, err := gameDownloadRoot(); err == nil {
 		recoverLauncherGameData(&settings, root)
