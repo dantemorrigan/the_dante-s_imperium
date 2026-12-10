@@ -471,7 +471,9 @@ void LANAPI::update()
 
 	// Let the UDP socket breathe
 	if ((m_transport->update() == FALSE) && (LANSocketErrorDetected == FALSE)) {
-		if (m_isInLANMenu == TRUE) {
+		// A changing VPN/Wi-Fi route may invalidate the bound source mid-probe.
+		// Let direct discovery rebind instead of closing the lobby immediately.
+		if (m_isInLANMenu == TRUE && !(m_directLobbyOnly && m_pendingAction == ACT_JOINDIRECTCONNECT)) {
 			LANSocketErrorDetected = TRUE;
 			/* 			fprintf(stderr, "[LAN86] LANAPI::update transport update failed while in LAN menu local=%d.%d.%d.%d\n",
 				PRINTF_IP_AS_4_INTS(m_localIP));
@@ -749,7 +751,15 @@ void LANAPI::update()
 	// Retry discovery and join requests after a dropped datagram without extending the deadline.
 	if (m_directLobbyOnly && m_pendingAction == ACT_JOINDIRECTCONNECT
 		&& rts::network::shouldRetryDirectDiscovery(now, m_lastDirectLobbyProbe, m_expiration))
-		sendDirectLobbyProbe(now);
+	{
+		m_lastDirectLobbyProbe = now; // Also throttle retries while the route is unavailable.
+#if !defined(__EMSCRIPTEN__)
+		const auto routed = rts::network::directIPv4SourceFor(m_directConnectRemoteIP, lobbyPort);
+		if (rts::network::prepareDirectDiscoverySource(routed, m_localIP, m_directLobbyOnly,
+			[this](auto source) { return SetDirectLocalIP(source); }))
+#endif
+			sendDirectLobbyProbe(now);
+	}
 	// GeneralsX @bugfix Gemini 09/12/2026 Retry Direct Connect join requests and unacknowledged Accept packets.
 	if (m_directLobbyOnly && m_pendingAction == ACT_JOIN && m_directConnectRemoteIP != 0
 		&& rts::network::shouldRetryDirectDiscovery(now, m_lastDirectLobbyProbe, m_expiration))
@@ -793,17 +803,24 @@ void LANAPI::update()
 			m_inLobby = true;
 			break;
 		case ACT_JOINDIRECTCONNECT:
+		{
 			/* 			fprintf(stderr, "[LAN86] action timeout action=ACT_JOINDIRECTCONNECT local=%d.%d.%d.%d remote=%d.%d.%d.%d\n",
 				PRINTF_IP_AS_4_INTS(m_localIP), PRINTF_IP_AS_4_INTS(m_directConnectRemoteIP)); */
 #if defined(__ANDROID__)
 			if (m_directLobbyOnly)
 				traceAndroidMatch("Direct Connect: no UDP lobby response");
 #endif
-			OnGameJoin(m_directLobbyOnly ? RET_DIRECT_NO_DISCOVERY : RET_TIMEOUT, nullptr);
+			auto reason = m_directLobbyOnly ? RET_DIRECT_NO_DISCOVERY : RET_TIMEOUT;
+#if !defined(__EMSCRIPTEN__)
+			if (m_directLobbyOnly && (!m_localIP || !rts::network::directIPv4SourceFor(m_directConnectRemoteIP, lobbyPort)))
+				reason = RET_DIRECT_NO_ROUTE;
+#endif
+			OnGameJoin(reason, nullptr);
 			m_pendingAction = ACT_NONE;
 			m_currentGame = nullptr;
 			m_inLobby = true;
 			break;
+		}
 		default:
 			m_pendingAction = ACT_NONE;
 		}
@@ -940,7 +957,8 @@ void LANAPI::RequestGameJoinDirectConnect(UnsignedInt ipaddress)
 #endif
 	{
 		const auto routedIP = rts::network::directIPv4SourceFor(ipaddress, lobbyPort);
-		if (!routedIP || ((!m_directLobbyOnly || routedIP != m_localIP) && !SetDirectLocalIP(routedIP)))
+		if (!rts::network::prepareDirectDiscoverySource(routedIP, m_localIP, m_directLobbyOnly,
+			[this](auto source) { return SetDirectLocalIP(source); }))
 		{
 			OnGameJoin(RET_DIRECT_NO_ROUTE, nullptr);
 			return;

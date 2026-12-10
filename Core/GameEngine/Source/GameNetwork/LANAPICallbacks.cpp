@@ -76,11 +76,11 @@ UnicodeString LANAPIInterface::getErrorStringFromReturnType( ReturnType ret )
 		case RET_TIMEOUT:
 			return TheGameText->fetch("LAN:ErrorTimeout");
 		case RET_DIRECT_NO_ROUTE:
-			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoRoute", L"No usable IPv4 route to that host. Check the current network and address.");
+			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoRoute", L"No usable IPv4 route to that host. Check the host address and the active network or VPN.");
 		case RET_DIRECT_NO_DISCOVERY:
-			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoDiscovery", L"No reply from the host lobby on UDP 8086. For Internet play, check the host's public IPv4 and UDP port forwarding.");
+			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoDiscovery", L"No reply from the host lobby on UDP 8086. Check the host's public IPv4 and UDP port forwarding. If you use a VPN, check whether it allows outgoing UDP.");
 		case RET_DIRECT_NO_CONFIRMATION:
-			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoConfirmation", L"The lobby replied, but did not confirm the join. Check that the host is still in the lobby.");
+			return TheGameText->FETCH_OR_SUBSTITUTE("LAN:DirectNoConfirmation", L"The lobby replied, but did not confirm the join. Check that the host is still in the lobby, then rejoin if your network or VPN changed.");
 		case RET_GAME_FULL:
 			return TheGameText->fetch("LAN:ErrorGameFull");
 		case RET_DUPLICATE_NAME:

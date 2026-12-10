@@ -36,6 +36,16 @@ int main()
     static_assert(!acceptsDirectGuestPort(translated, 8086, false));
     static_assert(!acceptsDirectGuestPort(translated, 8086, true));
     static_assert(!acceptsDirectGuestPort(0, 0, true));
+    using rts::network::prepareDirectDiscoverySource;
+    constexpr std::uint32_t previousSource = 0xc0a80304;
+    constexpr std::uint32_t vpnSource = 0x0a000002;
+    unsigned binds = 0;
+    auto bind = [&](std::uint32_t source) { ++binds; return source == vpnSource; };
+    assert(!prepareDirectDiscoverySource(0, previousSource, true, bind) && binds == 0);
+    assert(prepareDirectDiscoverySource(previousSource, previousSource, true, bind) && binds == 0);
+    assert(prepareDirectDiscoverySource(vpnSource, previousSource, true, bind) && binds == 1);
+    assert(prepareDirectDiscoverySource(vpnSource, vpnSource, false, bind) && binds == 2);
+    assert(!prepareDirectDiscoverySource(previousSource, vpnSource, true, bind) && binds == 3);
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
     assert(rts::network::directIPv4SourceFor(0x7f000001, 8086) == 0x7f000001);
     assert(rts::network::directIPv4SourceFor(0, 8086) == 0);

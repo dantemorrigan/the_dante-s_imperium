@@ -13,6 +13,15 @@ constexpr bool shouldRetryDirectDiscovery(std::uint32_t now, std::uint32_t lastP
     return remaining != 0 && remaining < 0x80000000u && now - lastProbe >= 500;
 }
 
+// Keep discovery on the IPv4 source selected by the operating system.
+// In particular, never fall back to another adapter to get around a VPN.
+template<typename Bind>
+bool prepareDirectDiscoverySource(std::uint32_t routed, std::uint32_t current,
+    bool alreadyDirect, Bind bind)
+{
+    return routed != 0 && ((alreadyDirect && routed == current) || bind(routed));
+}
+
 // GeneralsX @bugfix Gemini 09/12/2026 Bounded retry helper for unacknowledged Direct Connect lobby Accept packets.
 constexpr bool shouldRetryDirectAccept(std::uint32_t now, std::uint32_t lastSent, std::uint8_t retriesLeft)
 {
