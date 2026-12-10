@@ -7,7 +7,7 @@ import Security
 
 enum MacUpdateInstallError: String, Error {
     case signatureMissing, badSignature, cannotWrite, unsafeArchive, appInvalid
-    case gameActive, privateData, helperUnavailable, systemLaunch, rollbackFailed
+    case gameActive, privateData, helperUnavailable, systemLaunch, rollbackFailed, approvalMissing
 }
 
 private struct MacUpdateTransaction: Codable {
@@ -17,6 +17,10 @@ private struct MacUpdateTransaction: Codable {
     let previousVersion: String
     let candidateVersion: String
     let codeHash: Data
+    let releaseAssetName: String
+    let releaseAssetSize: Int
+    let releaseAssetHash: String
+    let publisherSignature: Data
     let token: String
     let russian: Bool
 }
@@ -31,11 +35,22 @@ final class MacUpdateLease {
     }
 }
 
+struct MacUpdatePending {
+    let folder: URL
+    let version: String
+}
+
+enum MacUpdateHandoff {
+    case restart(MacUpdateLease)
+    case needsSystemApproval(MacUpdatePending)
+}
+
 enum MacUpdateInstall {
     private static let bundleName = "Imperium Zero Hour.app"
     private static let bundleID = "com.generalsx.generalsxzh"
     private static let prefix = ".imperium-update-"
     private static let launcherName = "ImperiumLauncher"
+    static let pendingPreference = "launcherPendingSystemApproval.v1"
 
     private static func metadata(_ url: URL) throws -> stat {
         var result = stat()
@@ -168,7 +183,7 @@ enum MacUpdateInstall {
     // Called after explicit UI confirmation. The caller has supplied verified
     // release metadata, ZIP and Ed25519 companion, not a local arbitrary archive.
     static func prepare(candidate: MacUpdateCandidate, archive: URL, signature: Data,
-                        protectedPaths: [URL], russian: Bool) async throws -> MacUpdateLease {
+                        protectedPaths: [URL], russian: Bool) async throws -> MacUpdateHandoff {
         try canPrepare(protectedPaths: protectedPaths)
         let app = try appLocation()
         guard let previousVersion = MacLauncherUpdates.installedTag(),
@@ -191,17 +206,36 @@ enum MacUpdateInstall {
         let extractor = executable.deletingLastPathComponent().appendingPathComponent("ImperiumUpdateExtract")
         let exit = try run(extractor, [copied.path, folder.path])
         guard exit == 0 else { throw MacUpdateInstallError.unsafeArchive }
-        try FileManager.default.removeItem(at: copied)
         _ = try plainDirectory(unpacked)
         let codeHash = try signedHash(unpacked, version: candidate.tag)
         try quarantined(unpacked)
         let current = try plainDirectory(app)
         let request = MacUpdateTransaction(path: app.path, oldInode: UInt64(current.st_ino), device: Int64(current.st_dev),
                                            previousVersion: previousVersion, candidateVersion: candidate.tag,
-                                           codeHash: codeHash, token: UUID().uuidString, russian: russian)
+                                           codeHash: codeHash, releaseAssetName: candidate.url.lastPathComponent,
+                                           releaseAssetSize: candidate.size, releaseAssetHash: candidate.digest,
+                                           publisherSignature: signature, token: UUID().uuidString, russian: russian)
         try JSONEncoder().encode(request).write(to: folder.appendingPathComponent("transaction.json"), options: .atomic)
         try Task.checkCancellation()
 
+        // If this release is not recognized by Gatekeeper, never close or
+        // replace the current app before the user can approve this exact
+        // candidate through macOS. A process started by LaunchServices can
+        // prove approval, but the eventual installed location is still
+        // opened normally and rechecked with rollback on failure.
+        if (try? run(URL(fileURLWithPath: "/usr/sbin/spctl"),
+                     ["--assess", "--type", "execute", unpacked.path])) != 0 {
+            let pending = MacUpdatePending(folder: folder, version: candidate.tag)
+            keep = true
+            return .needsSystemApproval(pending)
+        }
+        let lease = try handOff(folder, executable: executable)
+        keep = true
+        return .restart(lease)
+    }
+
+    private static func handOff(_ folder: URL, executable: URL) throws -> MacUpdateLease {
+        try Task.checkCancellation()
         let child = Process()
         let input = Pipe(), output = Pipe()
         child.standardInput = input
@@ -214,12 +248,113 @@ enum MacUpdateInstall {
         let reader = output.fileHandleForReading
         defer { try? reader.close() }
         var fd = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
-        guard poll(&fd, 1, 15000) == 1, try reader.read(upToCount: 1) == Data([0x55]) else {
+        guard poll(&fd, 1, 45000) == 1, try reader.read(upToCount: 1) == Data([0x55]) else {
             if child.isRunning { child.terminate() }
             throw MacUpdateInstallError.helperUnavailable
         }
-        keep = true
         return MacUpdateLease(input.fileHandleForWriting, child)
+    }
+
+    private static func approvalRequest(at folder: URL, app: URL) throws -> (MacUpdateTransaction, URL) {
+        let candidate = try stage(app, at: folder)
+        let request = try JSONDecoder().decode(MacUpdateTransaction.self, from: Data(contentsOf: folder.appendingPathComponent("transaction.json")))
+        let current = try plainDirectory(app)
+        _ = try plainDirectory(candidate)
+        guard canonical(request.path) == canonical(app.path),
+              request.oldInode == UInt64(current.st_ino), request.device == Int64(current.st_dev),
+              UUID(uuidString: request.token) != nil,
+              let before = MacUpdateVersion(request.previousVersion),
+              let after = MacUpdateVersion(request.candidateVersion), after > before,
+              MacLauncherUpdates.installedTag(Bundle(url: app) ?? .main) == request.previousVersion,
+              try signedHash(candidate, version: request.candidateVersion) == request.codeHash else {
+            throw MacUpdateInstallError.appInvalid
+        }
+        return (request, candidate)
+    }
+
+    private static func verifyPendingPackage(_ request: MacUpdateTransaction, folder: URL) throws {
+        let allowed = ["Imperium-Zero-Hour-macOS-arm64.zip", "Imperium-Zero-Hour-macOS-arm64-Firestorm.zip"]
+        guard allowed.contains(request.releaseAssetName), let executable = Bundle.main.executableURL else {
+            throw MacUpdateInstallError.badSignature
+        }
+        let candidate = MacUpdateCandidate(tag: request.candidateVersion, preview: false,
+            url: MacLauncherUpdates.releasesURL.appendingPathComponent("download").appendingPathComponent(request.candidateVersion)
+                .appendingPathComponent(request.releaseAssetName), size: request.releaseAssetSize, digest: request.releaseAssetHash)
+        try MacLauncherUpdates.verifyPublisher(request.publisherSignature, candidate: candidate)
+        let archive = folder.appendingPathComponent("official.zip")
+        try MacLauncherUpdates.verify(archive, candidate: candidate)
+        // Recreate a clean copy only to bind the persisted app CDHash to the
+        // publisher-verified ZIP. Never replace the candidate that macOS has
+        // just assessed or erase the system's approval/quarantine attributes.
+        let comparison = folder.appendingPathComponent("verify-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: comparison, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: comparison) }
+        let extractor = executable.deletingLastPathComponent().appendingPathComponent("ImperiumUpdateExtract")
+        guard try run(extractor, [archive.path, comparison.path]) == 0,
+              try signedHash(comparison.appendingPathComponent(bundleName), version: request.candidateVersion) == request.codeHash else {
+            throw MacUpdateInstallError.appInvalid
+        }
+    }
+
+    static func restorePending(_ path: String) async -> MacUpdatePending? {
+        let folder = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+        guard let app = try? appLocation(), let (request, _) = try? approvalRequest(at: folder, app: app) else { return nil }
+        return MacUpdatePending(folder: folder, version: request.candidateVersion)
+    }
+
+    static func requestSystemApproval(_ pending: MacUpdatePending) async throws {
+        let app = try appLocation()
+        let (request, candidate) = try approvalRequest(at: pending.folder, app: app)
+        try verifyPendingPackage(request, folder: pending.folder)
+        _ = try open(candidate, arguments: ["--imperium-update-approval", pending.folder.path, request.token])
+    }
+
+    static func continueAfterApproval(_ pending: MacUpdatePending, protectedPaths: [URL]) async throws -> MacUpdateLease {
+        try canPrepare(protectedPaths: protectedPaths)
+        let app = try appLocation()
+        let (request, candidate) = try approvalRequest(at: pending.folder, app: app)
+        let proof = pending.folder.appendingPathComponent("approval.complete")
+        guard (try? String(contentsOf: proof, encoding: .utf8)) == request.token else { throw MacUpdateInstallError.approvalMissing }
+        try verifyPendingPackage(request, folder: pending.folder)
+        guard let executable = Bundle.main.executableURL,
+              !containsRunningProcess(app, except: getpid()),
+              !containsRunningProcess(candidate, except: getpid()) else { throw MacUpdateInstallError.gameActive }
+        return try handOff(pending.folder, executable: executable)
+    }
+
+    static func discardPending(_ pending: MacUpdatePending) async throws {
+        let app = try appLocation()
+        let (_, candidate) = try approvalRequest(at: pending.folder, app: app)
+        guard !containsRunningProcess(candidate, except: getpid()) else { throw MacUpdateInstallError.gameActive }
+        try FileManager.default.removeItem(at: pending.folder)
+    }
+
+    // LaunchServices may replay the args, or System Settings may launch the
+    // approved app without them. The pending location saved by the old
+    // app and exact publisher-verified bundle CDHash cover both cases.
+    static func acknowledgeApprovalIfRunning(_ args: [String]) -> Bool {
+        guard args.first != "--imperium-update-resumed" else { return false }
+        let explicit = args.count == 3 && args.first == "--imperium-update-approval"
+        let running = Bundle.main.bundleURL.standardizedFileURL
+        let ownParent = running.deletingLastPathComponent()
+        let knownPath = explicit ? args[1] : ownParent.lastPathComponent.hasPrefix(prefix) ? ownParent.path
+            : UserDefaults.standard.string(forKey: pendingPreference)
+        guard let knownPath else { return false }
+        let folder = URL(fileURLWithPath: knownPath, isDirectory: true).standardizedFileURL
+        guard (try? plainDirectory(folder)) != nil,
+              let bytes = try? Data(contentsOf: folder.appendingPathComponent("transaction.json")),
+              let request = try? JSONDecoder().decode(MacUpdateTransaction.self, from: bytes),
+              explicit ? args[2] == request.token : true,
+              let runningPath = canonical(running.path), runningPath != canonical(request.path),
+              let (checked, _) = try? approvalRequest(at: folder,
+                  app: URL(fileURLWithPath: request.path, isDirectory: true)),
+              checked.token == request.token,
+              let hash = try? signedHash(running, version: request.candidateVersion), hash == request.codeHash else { return false }
+        do {
+            try Data(request.token.utf8).write(to: folder.appendingPathComponent("approval.complete"), options: .atomic)
+            return true
+        } catch { return false }
     }
 
     private static func swap(_ a: URL, _ b: URL) throws {
@@ -288,6 +423,7 @@ enum MacUpdateInstall {
                   try signedHash(extracted, version: request.candidateVersion) == request.codeHash else {
                 throw MacUpdateInstallError.appInvalid
             }
+            try verifyPendingPackage(request, folder: folder)
             try FileHandle.standardOutput.write(contentsOf: Data([0x55]))
             ready = true
             // Do not swap if a caller closes stdin but stays alive.

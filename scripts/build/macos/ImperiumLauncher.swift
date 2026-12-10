@@ -463,25 +463,37 @@ private enum LauncherPage: Int, Hashable {
         didSet {
             prefs.set(updateChannel.rawValue, forKey: "launcherUpdateChannel.v1")
             stopUpdateWork()
-            updateStatus = .idle
-            if autoUpdates { checkForUpdates(background: true) }
+            if let pendingSystemApproval {
+                updateStatus = .waitingForApproval(pendingSystemApproval)
+            } else {
+                updateStatus = .idle
+                if autoUpdates { checkForUpdates(background: true) }
+            }
         }
     }
     @Published private(set) var updateStatus: UpdateStatus = .idle
     private var updateWork: Task<Void, Never>?
     private var updateGeneration = 0
     private var updateLease: MacUpdateLease?
+    private var pendingSystemApproval: MacUpdatePending?
+    @Published private(set) var approvalStatusNeedsAction = false
+
     @Published var updateConfirmation: MacUpdateCandidate?
     @Published var confirmUpdateInstall = false
 
     enum UpdateStatus {
         case idle, checking, current, available(MacUpdateCandidate), installing(MacUpdateCandidate)
         case staged(MacUpdateCandidate, URL), failed(MacUpdateError), installFailed(MacUpdateInstallError)
+        case waitingForApproval(MacUpdatePending)
         var busy: Bool {
             switch self { case .checking, .installing: true; default: false }
         }
         var isInstalling: Bool {
             if case .installing = self { return true }
+            return false
+        }
+        var isWaiting: Bool {
+            if case .waitingForApproval = self { return true }
             return false
         }
     }
@@ -496,7 +508,7 @@ private enum LauncherPage: Int, Hashable {
     }
 
     func checkForUpdates(background: Bool = false) {
-        guard !updateStatus.busy, !background || autoUpdates else { return }
+        guard !updateStatus.busy, pendingSystemApproval == nil, !background || autoUpdates else { return }
         guard let installedUpdateTag else {
             if !background { updateStatus = .failed(.notVersioned) }
             return
@@ -526,12 +538,34 @@ private enum LauncherPage: Int, Hashable {
         }
     }
 
-    func installUpdate(_ candidate: MacUpdateCandidate) {
-        guard !updateStatus.busy, !busy else { return }
-        let generation = updateGeneration
-        let protected = Edition.allCases.compactMap {
+    private var pathsNotToMove: [URL] {
+        Edition.allCases.compactMap {
             prefs.string(forKey: "originalGameFolder." + $0.rawValue).map { URL(fileURLWithPath: $0) }
         } + [savedPack, savedOFS].compactMap { $0 }
+    }
+
+    func startupUpdate() {
+        guard let path = prefs.string(forKey: MacUpdateInstall.pendingPreference) else {
+            checkForUpdates(background: true)
+            return
+        }
+        updateStatus = .checking
+        Task {
+            if let pending = await MacUpdateInstall.restorePending(path) {
+                pendingSystemApproval = pending
+                updateStatus = .waitingForApproval(pending)
+            } else {
+                prefs.removeObject(forKey: MacUpdateInstall.pendingPreference)
+                updateStatus = .idle
+                checkForUpdates(background: true)
+            }
+        }
+    }
+
+    func installUpdate(_ candidate: MacUpdateCandidate) {
+        guard !updateStatus.busy, !busy, pendingSystemApproval == nil else { return }
+        let generation = updateGeneration
+        let protected = pathsNotToMove
         let russian = uiLanguage == .russian
         updateStatus = .installing(candidate)
         updateWork = Task {
@@ -543,8 +577,19 @@ private enum LauncherPage: Int, Hashable {
                 let handoff = try await MacUpdateInstall.prepare(candidate: candidate, archive: file, signature: signature,
                                                                  protectedPaths: protected, russian: russian)
                 guard !Task.isCancelled, generation == updateGeneration else { return }
-                updateLease = handoff
-                NSApp.terminate(nil)
+                switch handoff {
+                case .restart(let lease):
+                    updateLease = lease
+                    NSApp.terminate(nil)
+                case .needsSystemApproval(let pending):
+                    pendingSystemApproval = pending
+                    prefs.set(pending.folder.path, forKey: MacUpdateInstall.pendingPreference)
+                    approvalStatusNeedsAction = false
+                    updateStatus = .waitingForApproval(pending)
+                    // Explicit update confirmation already occurred. Open only
+                    // the validated staged candidate through LaunchServices.
+                    requestUpdateApproval()
+                }
             } catch {
                 guard !Task.isCancelled, generation == updateGeneration else { return }
                 if let failure = error as? MacUpdateInstallError {
@@ -555,6 +600,64 @@ private enum LauncherPage: Int, Hashable {
             }
         }
     }
+
+    func requestUpdateApproval() {
+        guard let pending = pendingSystemApproval, !approvalStatusNeedsAction else { return }
+        approvalStatusNeedsAction = true
+        approvalStillMissing = false
+        Task {
+            do { try await MacUpdateInstall.requestSystemApproval(pending) }
+            catch {
+                if pendingSystemApproval?.folder == pending.folder {
+                    updateStatus = .waitingForApproval(pending)
+                    approvalStillMissing = true
+                }
+            }
+            if pendingSystemApproval?.folder == pending.folder { approvalStatusNeedsAction = false }
+        }
+    }
+
+    func finishApprovedUpdate() {
+        guard let pending = pendingSystemApproval, !approvalStatusNeedsAction, !busy else { return }
+        approvalStatusNeedsAction = true
+        let protected = pathsNotToMove
+        Task {
+            do {
+                let lease = try await MacUpdateInstall.continueAfterApproval(pending, protectedPaths: protected)
+                guard pendingSystemApproval?.folder == pending.folder else { return }
+                prefs.removeObject(forKey: MacUpdateInstall.pendingPreference)
+                pendingSystemApproval = nil
+                updateLease = lease
+                NSApp.terminate(nil)
+            } catch {
+                if pendingSystemApproval?.folder == pending.folder {
+                    approvalStatusNeedsAction = false
+                    updateStatus = .waitingForApproval(pending)
+                    approvalStillMissing = true
+                }
+            }
+        }
+    }
+
+    func cancelSystemApproval() {
+        guard let pending = pendingSystemApproval, !approvalStatusNeedsAction else { return }
+        approvalStatusNeedsAction = true
+        Task {
+            do {
+                try await MacUpdateInstall.discardPending(pending)
+                guard pendingSystemApproval?.folder == pending.folder else { return }
+                prefs.removeObject(forKey: MacUpdateInstall.pendingPreference)
+                pendingSystemApproval = nil
+                approvalStillMissing = false
+                updateStatus = .idle
+            } catch {
+                approvalStillMissing = true
+            }
+            approvalStatusNeedsAction = false
+        }
+    }
+
+    @Published private(set) var approvalStillMissing = false
 
     @Published var showModRemoval = false
     @Published var showGameFiles = false
@@ -626,7 +729,9 @@ private enum LauncherPage: Int, Hashable {
     private var gameDownloadCancelled = false
     private var ofsDownload: Process?
     private var ofsDownloadCancelled = false
-    var busy: Bool { playing || downloadingPack || downloadingGame || downloadingOFS || updateStatus.isInstalling }
+    var busy: Bool {
+        playing || downloadingPack || downloadingGame || downloadingOFS || updateStatus.isInstalling || approvalStatusNeedsAction
+    }
     var window: NSWindow?
     private var runningGame: Process?
     private let prefs: UserDefaults
@@ -1425,7 +1530,7 @@ private struct LauncherView: View {
                 tool(ui.t("Settings", "Настройки"), "gearshape", .settings)
                 if page != .settings {
                     switch launcher.updateStatus {
-                    case .available, .staged:
+                    case .available, .staged, .waitingForApproval:
                         Button { go(.settings) } label: { Image(systemName: "arrow.down.circle.fill") }
                             .buttonStyle(TacticalButton(prominent: true, tone: tone))
                             .help(ui.t("Update available", "Доступно обновление"))
@@ -1604,7 +1709,7 @@ private struct LauncherView: View {
             Picker(ui.t("Update channel", "Канал обновлений"), selection: $launcher.updateChannel) {
                 Text(ui.t("Stable releases", "Только релизы")).tag(MacUpdateChannel.stable)
                 Text(ui.t("Stable and previews", "Релизы и пре-релизы")).tag(MacUpdateChannel.previews)
-            }.frame(maxWidth: 455).disabled(launcher.updateStatus.isInstalling)
+            }.frame(maxWidth: 455).disabled(launcher.updateStatus.isInstalling || launcher.updateStatus.isWaiting)
             HStack(spacing: 10) {
                 Button(ui.t("Check for updates", "Проверить обновления")) { launcher.checkForUpdates() }
                     .buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.updateStatus.busy)
@@ -1615,6 +1720,18 @@ private struct LauncherView: View {
                         launcher.confirmUpdateInstall = true
                     }.buttonStyle(TacticalButton(prominent: true, tone: tone)).disabled(launcher.busy)
                 }
+            }
+            if case .waitingForApproval = launcher.updateStatus {
+                HStack(spacing: 10) {
+                    Button(ui.t("Request macOS approval", "Запросить разрешение macOS")) { launcher.requestUpdateApproval() }
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
+                    Button(ui.t("Continue update", "Продолжить обновление")) { launcher.finishApprovedUpdate() }
+                        .buttonStyle(TacticalButton(prominent: true, tone: tone))
+                    Button(ui.t("Cancel update", "Отменить обновление")) { launcher.cancelSystemApproval() }
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
+                }.disabled(launcher.busy)
+                Link(ui.t("How macOS approval works", "Как работает разрешение macOS"),
+                     destination: URL(string: "https://support.apple.com/en-us/102445")!)
             }
             Text(updateMessage)
                 .font(LauncherTypography.body.at(13)).foregroundStyle(tone.fog)
@@ -1650,6 +1767,12 @@ private struct LauncherView: View {
                     "У этого релиза нет подписи издателя для установки из лаунчера. Установленная версия не изменилась.")
             }
             return ui.t("Update available: ", "Доступно обновление: ") + candidate.tag
+        case .waitingForApproval(let pending):
+            let help = ui.t(
+                "macOS needs approval for this specific publisher-verified app. The current version stays installed. If macOS offers Open Anyway and you trust this release, approve it in Privacy & Security, then return and continue.",
+                "macOS запрашивает разрешение для этой сборки с проверенной подписью издателя. Текущая версия остаётся на месте. Если macOS предлагает «Всё равно открыть» и вы доверяете выпуску, разрешите запуск в настройках «Конфиденциальность и безопасность», затем вернитесь и продолжите.")
+            let missing = launcher.approvalStillMissing ? ui.t(" Approval is not confirmed or the candidate is still closing.", " Подтверждение ещё не получено или тестовый запуск ещё закрывается.") : ""
+            return pending.version + " · " + help + missing
         case .installing(let candidate):
             return ui.t("Downloading and preparing ", "Скачиваем и подготавливаем ") + candidate.tag + "…"
         case .installFailed(let failure):
@@ -1668,7 +1791,7 @@ private struct LauncherView: View {
             case .privateData:
                 return ui.t("A game data folder is inside the app. Move it outside the app before updating.",
                             "Папка с файлами игры находится внутри приложения. Перед обновлением переместите её наружу.")
-            case .helperUnavailable, .systemLaunch, .rollbackFailed:
+            case .helperUnavailable, .systemLaunch, .rollbackFailed, .approvalMissing:
                 return ui.t("The update could not be started. The installed app was not replaced.",
                             "Не удалось запустить обновление. Установленное приложение не заменено.")
             }
@@ -2119,7 +2242,7 @@ private struct LauncherView: View {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if let resumedUpdate { MacUpdateInstall.markStarted(folderArgument: resumedUpdate.folder, token: resumedUpdate.token) }
-        launcher.checkForUpdates(background: true)
+        launcher.startupUpdate()
     }
     func applicationDidBecomeActive(_ notification: Notification) { launcher.refreshGameFiles() }
     func applicationWillTerminate(_ notification: Notification) {
@@ -2210,6 +2333,7 @@ private struct LauncherView: View {
             }
             return
         }
+        if MacUpdateInstall.acknowledgeApprovalIfRunning(args) { return }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let resumed = args.count == 3 && args[0] == "--imperium-update-resumed" ? (folder: args[1], token: args[2]) : nil
