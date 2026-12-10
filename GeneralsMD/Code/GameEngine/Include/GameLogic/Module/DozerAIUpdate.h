@@ -117,11 +117,21 @@ public:
 	virtual Real getBoredTime() const = 0;							///< how long till we're bored
 	virtual Real getBoredRange() const = 0;							///< when we're bored, we look this far away to do things
 
+	// GeneralsX @feature Antigravity 10/12/2026 Maximum shift-queued building orders per dozer/worker
+	enum { MAX_DOZER_BUILD_QUEUE = 5 };
+
 	// methods to override for the dozer behaviors
 	virtual Object *construct( const ThingTemplate *what,
 														 const Coord3D *pos, Real angle,
 														 Player *owningPlayer,
 														 Bool isRebuild ) = 0;
+	virtual Object *constructQueued( const ThingTemplate *what,
+																	 const Coord3D *pos, Real angle,
+																	 Player *owningPlayer,
+																	 Bool isRebuild ) = 0;
+	virtual Int getBuildQueueCount() const = 0;
+	virtual void clearBuildQueue() = 0;
+	virtual Bool startNextQueuedBuild() = 0;
 
 
 	// get task information
@@ -226,6 +236,13 @@ public:
 														 const Coord3D *pos, Real angle,
 														 Player *owningPlayer,
 														 Bool isRebuild ) override;								///< construct an object
+	virtual Object* constructQueued( const ThingTemplate *what,
+																	 const Coord3D *pos, Real angle,
+																	 Player *owningPlayer,
+																	 Bool isRebuild ) override;
+	virtual Int getBuildQueueCount() const override { return m_buildQueueCount; }
+	virtual void clearBuildQueue() override;
+	virtual Bool startNextQueuedBuild() override;
 
 
 	// get task information
@@ -312,8 +329,14 @@ protected:
 
 	DozerBuildSubTask m_buildSubTask;		///< for building and actually docking for the build
 
+	// GeneralsX @feature Antigravity 10/12/2026 Shift-queued construction scaffolds (up to MAX_DOZER_BUILD_QUEUE)
+	ObjectID m_buildQueue[ MAX_DOZER_BUILD_QUEUE ];
+	Int m_buildQueueCount;
+
 private:
 
 	void createMachines();		///< create our behavior machines we need
+	void pruneBuildQueue();
+	Object *constructInternal( const ThingTemplate *what, const Coord3D *pos, Real angle, Player *owningPlayer, Bool isRebuild, Bool queueIfBusy );
 
 };

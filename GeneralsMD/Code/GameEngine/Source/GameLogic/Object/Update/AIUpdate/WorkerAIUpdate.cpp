@@ -103,6 +103,10 @@ WorkerAIUpdate::WorkerAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 	m_previousTask = DOZER_TASK_INVALID;
 	m_buildSubTask = DOZER_SELECT_BUILD_DOCK_LOCATION;  // irrelevant, but I want non-garbage value
 
+	m_buildQueueCount = 0;
+	for( Int q = 0; q < MAX_DOZER_BUILD_QUEUE; q++ )
+		m_buildQueue[ q ] = INVALID_ID;
+
 	m_supplyTruckStateMachine = nullptr;
 	m_numberBoxes = 0;
 	m_forcePending = FALSE;
@@ -321,6 +325,78 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 																	 Player *owningPlayer,
 																	 Bool isRebuild )
 {
+	return constructInternal( what, pos, angle, owningPlayer, isRebuild, FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature Antigravity 10/12/2026 Shift-queued construction support for GLA Workers (up to 5)
+//-------------------------------------------------------------------------------------------------
+Object *WorkerAIUpdate::constructQueued( const ThingTemplate *what,
+																				 const Coord3D *pos,
+																				 Real angle,
+																				 Player *owningPlayer,
+																				 Bool isRebuild )
+{
+	return constructInternal( what, pos, angle, owningPlayer, isRebuild, TRUE );
+}
+
+void WorkerAIUpdate::clearBuildQueue()
+{
+	m_buildQueueCount = 0;
+	for( Int i = 0; i < MAX_DOZER_BUILD_QUEUE; ++i )
+		m_buildQueue[ i ] = INVALID_ID;
+}
+
+void WorkerAIUpdate::pruneBuildQueue()
+{
+	Int writeIdx = 0;
+	for( Int i = 0; i < m_buildQueueCount; ++i )
+	{
+		Object *obj = TheGameLogic->findObjectByID( m_buildQueue[ i ] );
+		if( obj != nullptr &&
+				!obj->isEffectivelyDead() &&
+				obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) &&
+				(obj->getBuilderID() == INVALID_ID || obj->getBuilderID() == getObject()->getID()) )
+		{
+			m_buildQueue[ writeIdx++ ] = m_buildQueue[ i ];
+		}
+	}
+	for( Int i = writeIdx; i < MAX_DOZER_BUILD_QUEUE; ++i )
+		m_buildQueue[ i ] = INVALID_ID;
+	m_buildQueueCount = writeIdx;
+}
+
+Bool WorkerAIUpdate::startNextQueuedBuild()
+{
+	while( m_buildQueueCount > 0 )
+	{
+		ObjectID nextID = m_buildQueue[ 0 ];
+		for( Int i = 1; i < m_buildQueueCount; ++i )
+			m_buildQueue[ i - 1 ] = m_buildQueue[ i ];
+		m_buildQueue[ --m_buildQueueCount ] = INVALID_ID;
+
+		Object *nextObj = TheGameLogic->findObjectByID( nextID );
+		if( nextObj != nullptr &&
+				!nextObj->isEffectivelyDead() &&
+				nextObj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) &&
+				(nextObj->getBuilderID() == INVALID_ID || nextObj->getBuilderID() == getObject()->getID()) )
+		{
+			m_isRebuild = FALSE;
+			exitingSupplyTruckState();
+			newTask( DOZER_TASK_BUILD, nextObj );
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+Object *WorkerAIUpdate::constructInternal( const ThingTemplate *what,
+																					 const Coord3D *pos,
+																					 Real angle,
+																					 Player *owningPlayer,
+																					 Bool isRebuild,
+																					 Bool queueIfBusy )
+{
 
 	// !!! NOTE: If you modify this you must modify the dozer too !!!
 	// !!! Graham: Please please please have inspiration for how to *not* duplicate this code
@@ -333,9 +409,22 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 	// create our machines if they don't yet exist
 	///@todo make 'construct' a real AI command and you won't need a special case
 
-	m_isRebuild = isRebuild;
-
 	createMachines();
+
+	Bool shouldQueue = FALSE;
+	if( queueIfBusy && (isTaskPending( DOZER_TASK_BUILD ) || getCurrentTask() == DOZER_TASK_BUILD) )
+	{
+		pruneBuildQueue();
+		if( m_buildQueueCount >= MAX_DOZER_BUILD_QUEUE )
+			return nullptr;
+		shouldQueue = TRUE;
+	}
+	else
+	{
+		m_isRebuild = isRebuild;
+		if( !queueIfBusy )
+			clearBuildQueue();
+	}
 
 	// sanity
 	if( what == nullptr || pos == nullptr || owningPlayer == nullptr )
@@ -392,10 +481,13 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 
 	// even though we haven't actually built anything yet, this keeps things tidy
 	obj->setProducer( getObject() );
-	obj->setBuilder( getObject() );
+	if( !shouldQueue )
+	{
+		obj->setBuilder( getObject() );
 
-	// leave the supply truck state and now behave like a dozer.
-	exitingSupplyTruckState();
+		// leave the supply truck state and now behave like a dozer.
+		exitingSupplyTruckState();
+	}
 
 	// take the required money away from the player
 	if( isRebuild == FALSE )
@@ -441,8 +533,15 @@ Object *WorkerAIUpdate::construct( const ThingTemplate *what,
 		MAKE_MODELCONDITION_MASK(MODELCONDITION_AWAITING_CONSTRUCTION)
 	);
 
-	// we have a construction pending
-	newTask( DOZER_TASK_BUILD, obj );
+	// we have a construction pending or queued
+	if( shouldQueue )
+	{
+		m_buildQueue[ m_buildQueueCount++ ] = obj->getID();
+	}
+	else
+	{
+		newTask( DOZER_TASK_BUILD, obj );
+	}
 
 	return obj;
 
@@ -703,6 +802,7 @@ void WorkerAIUpdate::cancelTask( DozerTask task, Bool rememberTask )
 void WorkerAIUpdate::cancelAllTasks()
 {
 	clearPreviousTask();
+	clearBuildQueue();
 
 	for (UnsignedInt task = DOZER_TASK_FIRST; task < DOZER_NUM_TASKS; ++task)
 		internalCancelTask((DozerTask)task);
@@ -815,6 +915,10 @@ void WorkerAIUpdate::internalTaskComplete( DozerTask task )
 	// remove dock point info for this task
 	for( Int i = 0; i < DOZER_NUM_DOCK_POINTS; i++ )
 		m_dockPoint[ task ][ i ].valid = FALSE;
+
+	// GeneralsX @feature Antigravity 10/12/2026 Immediately start next shift-queued build upon completion
+	if( task == DOZER_TASK_BUILD )
+		startNextQueuedBuild();
 
 }
 
@@ -939,6 +1043,8 @@ void WorkerAIUpdate::onDelete()
 {
 	Int i;
 
+	clearBuildQueue();
+
 	// cancel any of the tasks we had queued up
 	for( i = DOZER_TASK_FIRST; i < DOZER_NUM_TASKS; ++i )
 	{
@@ -1051,6 +1157,10 @@ void WorkerAIUpdate::aiDoCommand(const AICommandParms* parms)
 
 	// create our machines if they don't yet exist
 	createMachines();
+
+	// GeneralsX @feature Antigravity 10/12/2026 Any direct player command cancels the shift-build queue
+	if( parms->m_cmdSource == CMD_FROM_PLAYER )
+		clearBuildQueue();
 
 	switch( parms->m_cmd )
 	{
@@ -1507,7 +1617,7 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -1561,6 +1671,23 @@ void WorkerAIUpdate::xfer( Xfer *xfer )
 
 	//-------------------------- xfer Worker info
 	xfer->xferSnapshot(m_workerMachine);
+
+	// GeneralsX @feature Antigravity 10/12/2026 Save/load shift-queued build list
+	if (version >= 3)
+	{
+		xfer->xferInt(&m_buildQueueCount);
+		if (m_buildQueueCount < 0 || m_buildQueueCount > MAX_DOZER_BUILD_QUEUE)
+		{
+			DEBUG_CRASH(("WorkerAIUpdate::xfer - invalid m_buildQueueCount %d", m_buildQueueCount));
+			throw SC_INVALID_DATA;
+		}
+		for (i = 0; i < MAX_DOZER_BUILD_QUEUE; ++i)
+			xfer->xferObjectID(&m_buildQueue[i]);
+	}
+	else if (xfer->getXferMode() == XFER_LOAD)
+	{
+		clearBuildQueue();
+	}
 
 }
 

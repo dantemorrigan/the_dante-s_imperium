@@ -356,9 +356,10 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			}
 
 			// TheSuperHackers @bugfix If the input is disabled, then only allow the ESC button to get through.
+			// GeneralsX @feature Antigravity 10/12/2026 Also allow Space to toggle the pause/quit menu while paused.
 			// Otherwise it would be possible to call user camera actions during scripted camera scenes.
 			if(returnCode != WIN_INPUT_USED &&
-				(key != KEY_ESC) &&
+				(key != KEY_ESC && key != KEY_SPACE) &&
 				(TheInGameUI && (TheInGameUI->getInputEnabled() == FALSE)) )
 			{
 				returnCode = WIN_INPUT_USED;

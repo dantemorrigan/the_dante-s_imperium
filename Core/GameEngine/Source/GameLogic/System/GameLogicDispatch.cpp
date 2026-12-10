@@ -1956,8 +1956,11 @@ bool GameLogic::onDozerConstruct(MAYBE_UNUSED GameMessage *msg, AIGroupPtr &curr
 
 	if( msg->getType() == GameMessage::MSG_DOZER_CONSTRUCT )
 	{
+		// GeneralsX @feature Antigravity 10/12/2026 Optional 4th bool arg queues construction when Shift is held
+		Bool queueIfBusy = (msg->getArgumentCount() >= 4) ? msg->getArgument( 3 )->boolean : FALSE;
 		TheBuildAssistant->buildObjectNow( constructorObject, place, &loc, angle,
-																				constructorObject->getControllingPlayer() );
+																				constructorObject->getControllingPlayer(),
+																				queueIfBusy );
 	}
 	else
 	{

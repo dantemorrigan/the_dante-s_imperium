@@ -145,6 +145,13 @@ public:
 														 const Coord3D *pos, Real angle,
 														 Player *owningPlayer,
 														 Bool isRebuild ) override;			///< construct a building
+	virtual Object *constructQueued( const ThingTemplate *what,
+																	 const Coord3D *pos, Real angle,
+																	 Player *owningPlayer,
+																	 Bool isRebuild ) override;
+	virtual Int getBuildQueueCount() const override { return m_buildQueueCount; }
+	virtual void clearBuildQueue() override;
+	virtual Bool startNextQueuedBuild() override;
 
 	// get task information
 	virtual DozerTask getMostRecentCommand() override;				///< return task that was most recently issued
@@ -247,6 +254,10 @@ protected:
 
 	DozerBuildSubTask m_buildSubTask;		///< for building and actually docking for the build
 
+	// GeneralsX @feature Antigravity 10/12/2026 Shift-queued construction scaffolds (up to MAX_DOZER_BUILD_QUEUE)
+	ObjectID m_buildQueue[ MAX_DOZER_BUILD_QUEUE ];
+	Int m_buildQueueCount;
+
 // Supply Truck data
 	Int m_numberBoxes;
 	ObjectID									m_preferredDock;			///< Instead of searching, try this one first
@@ -277,6 +288,8 @@ protected:
 private:
 
 	void createMachines();		///< create our behavior machines we need
+	void pruneBuildQueue();
+	Object *constructInternal( const ThingTemplate *what, const Coord3D *pos, Real angle, Player *owningPlayer, Bool isRebuild, Bool queueIfBusy );
  	AudioEventRTS m_suppliesDepletedVoice;						///< Sound played when I take the last box.
 
 };

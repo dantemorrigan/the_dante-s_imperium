@@ -34,6 +34,7 @@ class PlaceEventTranslator : public GameMessageTranslator
 {
 private:
 	UnsignedInt m_frameOfUpButton;
+	Bool m_placedWithShift;
 
 public:
 	PlaceEventTranslator();

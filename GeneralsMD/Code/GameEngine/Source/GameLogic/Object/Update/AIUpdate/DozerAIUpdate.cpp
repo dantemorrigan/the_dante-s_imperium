@@ -1085,6 +1085,13 @@ StateReturnType DozerPrimaryIdleState::update()
 		return STATE_FAILURE;
 	}
 
+	// GeneralsX @feature Antigravity 10/12/2026 Start next shift-queued build when idle
+	if( !dozerAI->isAnyTaskPending() && dozerAI->getBuildQueueCount() > 0 && !dozer->isEffectivelyDead() )
+	{
+		if( dozerAI->startNextQueuedBuild() )
+			return STATE_CONTINUE;
+	}
+
 	//
 	// These are to add into the IngameUI idle worker button thingy
 	// we don't want to add in if we're already in the list or if
@@ -1476,6 +1483,10 @@ DozerAIUpdate::DozerAIUpdate( Thing *thing, const ModuleData* moduleData ) :
 
 	m_buildSubTask = DOZER_SELECT_BUILD_DOCK_LOCATION;  // irrelevant, but I want non-garbage value
 
+	m_buildQueueCount = 0;
+	for( i = 0; i < MAX_DOZER_BUILD_QUEUE; i++ )
+		m_buildQueue[ i ] = INVALID_ID;
+
 	//
 	// initialize the dozer machine to nullptr, we want to do this and create it during the update
 	// implementation because at this point we don't have the object all setup
@@ -1648,15 +1659,99 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 																	Player *owningPlayer,
 																	Bool isRebuild )
 {
+	return constructInternal( what, pos, angle, owningPlayer, isRebuild, FALSE );
+}
+
+//-------------------------------------------------------------------------------------------------
+// GeneralsX @feature Antigravity 10/12/2026 Shift-queued construction support (up to 5 orders)
+//-------------------------------------------------------------------------------------------------
+Object *DozerAIUpdate::constructQueued( const ThingTemplate *what,
+																				const Coord3D *pos,
+																				Real angle,
+																				Player *owningPlayer,
+																				Bool isRebuild )
+{
+	return constructInternal( what, pos, angle, owningPlayer, isRebuild, TRUE );
+}
+
+void DozerAIUpdate::clearBuildQueue()
+{
+	m_buildQueueCount = 0;
+	for( Int i = 0; i < MAX_DOZER_BUILD_QUEUE; ++i )
+		m_buildQueue[ i ] = INVALID_ID;
+}
+
+void DozerAIUpdate::pruneBuildQueue()
+{
+	Int writeIdx = 0;
+	for( Int i = 0; i < m_buildQueueCount; ++i )
+	{
+		Object *obj = TheGameLogic->findObjectByID( m_buildQueue[ i ] );
+		if( obj != nullptr &&
+				!obj->isEffectivelyDead() &&
+				obj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) &&
+				(obj->getBuilderID() == INVALID_ID || obj->getBuilderID() == getObject()->getID()) )
+		{
+			m_buildQueue[ writeIdx++ ] = m_buildQueue[ i ];
+		}
+	}
+	for( Int i = writeIdx; i < MAX_DOZER_BUILD_QUEUE; ++i )
+		m_buildQueue[ i ] = INVALID_ID;
+	m_buildQueueCount = writeIdx;
+}
+
+Bool DozerAIUpdate::startNextQueuedBuild()
+{
+	while( m_buildQueueCount > 0 )
+	{
+		ObjectID nextID = m_buildQueue[ 0 ];
+		for( Int i = 1; i < m_buildQueueCount; ++i )
+			m_buildQueue[ i - 1 ] = m_buildQueue[ i ];
+		m_buildQueue[ --m_buildQueueCount ] = INVALID_ID;
+
+		Object *nextObj = TheGameLogic->findObjectByID( nextID );
+		if( nextObj != nullptr &&
+				!nextObj->isEffectivelyDead() &&
+				nextObj->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ) &&
+				(nextObj->getBuilderID() == INVALID_ID || nextObj->getBuilderID() == getObject()->getID()) )
+		{
+			m_isRebuild = FALSE;
+			newTask( DOZER_TASK_BUILD, nextObj );
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+Object *DozerAIUpdate::constructInternal( const ThingTemplate *what,
+																					const Coord3D *pos,
+																					Real angle,
+																					Player *owningPlayer,
+																					Bool isRebuild,
+																					Bool queueIfBusy )
+{
 
 	// !!! NOTE: If you modify this you must modify the worker too !!!
 	// !!! Graham: Please please please have inspiration for how to *not* duplicate this code
 
 	// create our machines if they don't yet exist
 	///@todo make 'construct' a real AI command and you won't need a special case
-	m_isRebuild = isRebuild;
-
 	createMachines();
+
+	Bool shouldQueue = FALSE;
+	if( queueIfBusy && (isTaskPending( DOZER_TASK_BUILD ) || getCurrentTask() == DOZER_TASK_BUILD) )
+	{
+		pruneBuildQueue();
+		if( m_buildQueueCount >= MAX_DOZER_BUILD_QUEUE )
+			return nullptr;
+		shouldQueue = TRUE;
+	}
+	else
+	{
+		m_isRebuild = isRebuild;
+		if( !queueIfBusy )
+			clearBuildQueue();
+	}
 
 	// sanity
 	if( what == nullptr || pos == nullptr || owningPlayer == nullptr )
@@ -1711,7 +1806,8 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 
 	// even though we haven't actually built anything yet, this keeps things tidy
 	obj->setProducer( getObject() );
-	obj->setBuilder( getObject() );
+	if( !shouldQueue )
+		obj->setBuilder( getObject() );
 
 	// take the required money away from the player
 	if( isRebuild == FALSE )
@@ -1750,8 +1846,15 @@ Object *DozerAIUpdate::construct( const ThingTemplate *what,
 		MAKE_MODELCONDITION_MASK(MODELCONDITION_AWAITING_CONSTRUCTION)
 	);
 
-	// we have a construction pending
-	newTask( DOZER_TASK_BUILD, obj );
+	// we have a construction pending or queued
+	if( shouldQueue )
+	{
+		m_buildQueue[ m_buildQueueCount++ ] = obj->getID();
+	}
+	else
+	{
+		newTask( DOZER_TASK_BUILD, obj );
+	}
 
 	return obj;
 
@@ -2068,6 +2171,7 @@ void DozerAIUpdate::cancelTask( DozerTask task, Bool rememberTask )
 void DozerAIUpdate::cancelAllTasks()
 {
 	clearPreviousTask();
+	clearBuildQueue();
 
 	for (UnsignedInt task = DOZER_TASK_FIRST; task < DOZER_NUM_TASKS; ++task)
 		internalCancelTask((DozerTask)task);
@@ -2180,6 +2284,10 @@ void DozerAIUpdate::internalTaskComplete( DozerTask task )
 	// remove dock point info for this task
 	for( Int i = 0; i < DOZER_NUM_DOCK_POINTS; i++ )
 		m_dockPoint[ task ][ i ].valid = FALSE;
+
+	// GeneralsX @feature Antigravity 10/12/2026 Immediately start next shift-queued build upon completion
+	if( task == DOZER_TASK_BUILD )
+		startNextQueuedBuild();
 
 }
 
@@ -2315,6 +2423,8 @@ void DozerAIUpdate::internalTaskCompleteOrCancelled( DozerTask task )
 void DozerAIUpdate::onDelete()
 {
 	Int i;
+
+	clearBuildQueue();
 
 	// cancel any of the tasks we had queued up
 	for( i = DOZER_TASK_FIRST; i < DOZER_NUM_TASKS; ++i )
@@ -2454,6 +2564,10 @@ void DozerAIUpdate::aiDoCommand(const AICommandParms* parms)
 	// if we haven't made the dozer machine yet, do so now
 	createMachines();
 
+	// GeneralsX @feature Antigravity 10/12/2026 Any direct player command cancels the shift-build queue
+	if( parms->m_cmdSource == CMD_FROM_PLAYER )
+		clearBuildQueue();
+
 	switch( parms->m_cmd )
 	{
 		case AICMD_MOVE_AWAY_FROM_UNIT:
@@ -2560,7 +2674,7 @@ void DozerAIUpdate::xfer( Xfer *xfer )
 #if RETAIL_COMPATIBLE_XFER_SAVE
 	XferVersion currentVersion = 1;
 #else
-	XferVersion currentVersion = 2;
+	XferVersion currentVersion = 3;
 #endif
   XferVersion version = currentVersion;
   xfer->xferVersion( &version, currentVersion );
@@ -2601,6 +2715,23 @@ void DozerAIUpdate::xfer( Xfer *xfer )
 		}
 	}
 	xfer->xferUser(&m_buildSubTask, sizeof(m_buildSubTask));
+
+	// GeneralsX @feature Antigravity 10/12/2026 Save/load shift-queued build list
+	if (version >= 3)
+	{
+		xfer->xferInt(&m_buildQueueCount);
+		if (m_buildQueueCount < 0 || m_buildQueueCount > MAX_DOZER_BUILD_QUEUE)
+		{
+			DEBUG_CRASH(("DozerAIUpdate::xfer - invalid m_buildQueueCount %d", m_buildQueueCount));
+			throw SC_INVALID_DATA;
+		}
+		for (i = 0; i < MAX_DOZER_BUILD_QUEUE; ++i)
+			xfer->xferObjectID(&m_buildQueue[i]);
+	}
+	else if (xfer->getXferMode() == XFER_LOAD)
+	{
+		clearBuildQueue();
+	}
 
 }
 
