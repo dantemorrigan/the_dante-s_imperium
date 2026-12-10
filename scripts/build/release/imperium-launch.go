@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -31,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf16"
 )
@@ -319,6 +321,7 @@ func find(base, configDir string, zero bool) string {
 }
 
 type launcherSettings struct {
+	UpdateTag      string
 	AutoUpdate     *bool
 	UpdateChannel  string
 	UILanguage     string
@@ -378,6 +381,7 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 		}
 	}
 	settings.Launch = false
+	settings.UpdateTag = ""
 	if root, err := gameDownloadRoot(); err == nil {
 		recoverLauncherGameData(&settings, root)
 	}
@@ -414,6 +418,7 @@ func saveLauncherSettings(configDir string, settings launcherSettings) error {
 		return err
 	}
 	settings.Launch = false
+	settings.UpdateTag = ""
 	settings.ControlProfile = normalizedControlProfile(settings.ControlProfile)
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
@@ -577,6 +582,8 @@ Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 $prefs = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $prefs.Launch = $false
+if (-not $prefs.PSObject.Properties['UpdateTag']) { $prefs | Add-Member NoteProperty UpdateTag '' }
+$prefs.UpdateTag=''
 if (-not $prefs.PSObject.Properties['SetupPage']) { $prefs | Add-Member NoteProperty SetupPage '' }
 if (-not $prefs.PSObject.Properties['Theme']) { $prefs | Add-Member NoteProperty Theme '' }
 if (-not $prefs.PSObject.Properties['DownloadSource']) { $prefs | Add-Member NoteProperty DownloadSource 'auto' }
@@ -919,17 +926,25 @@ $updateActionButton=New-Button 0 0 250
 $updateHomeButton=New-Button 0 0 240
 $updateCopy=@{
  en=@{ title='Launcher updates'; automatic='Check automatically'; stable='Stable only'; preview='Stable and previews'
-  checkButton='Check for updates'; downloadButton='Download update'; folder='Open update folder'; notification='Launcher update'; idle='Updates are checked on GitHub.'
+  checkButton='Check for updates'; downloadButton='Install and restart'; folder='Open GitHub releases'; notification='Launcher update'; idle='Updates are checked on GitHub.'
   'release-check'='Checking GitHub…'; current='Already up to date:'; available='Update available:'; ready='Verified ZIP ready. Open its folder and extract it to a new location:'
   download='Downloading update…'; retry='Connection interrupted; retrying…'; resolve='Connecting to GitHub…'; verify='Verifying ZIP checksum…'
   unversioned='This package has no release version. Download a versioned package from GitHub.'
-  'check-error'='Could not check GitHub. Try again later.'; 'metadata-error'='GitHub has no verified Windows ZIP for this release yet.'; 'download-error'='The update could not be downloaded or verified. Try again.' }
+  'check-error'='Could not check GitHub. Try again later.'; 'metadata-error'='GitHub has no verified Windows ZIP for this release yet.'; 'download-error'='The update could not be downloaded or verified. Try again.'
+  signature='Verifying publisher signature…'; 'signature-error'='This release has no valid publisher signature. Automatic installation is disabled.'
+  'zone-error'='Windows could not mark the archive as downloaded. No files were replaced.'
+  bootstrap='Install the new Windows ZIP once to enable one-click updates.'; 'install-ready'='Verified. Restarting…'
+  'busy-files'='Wait for the game-file download to finish before installing the launcher update.' }
  ru=@{ title='Обновления лаунчера'; automatic='Проверять автоматически'; stable='Только стабильные'; preview='Стабильные и пре-релизы'
-  checkButton='Проверить обновления'; downloadButton='Скачать обновление'; folder='Открыть папку обновления'; notification='Обновление лаунчера'; idle='Обновления проверяются на GitHub.'
+  checkButton='Проверить обновления'; downloadButton='Установить и перезапустить'; folder='Открыть релизы на GitHub'; notification='Обновление лаунчера'; idle='Обновления проверяются на GitHub.'
   'release-check'='Проверяем GitHub…'; current='Установлена актуальная версия:'; available='Доступно обновление:'; ready='ZIP проверен. Откройте папку и распакуйте архив в новое место:'
   download='Скачиваем обновление…'; retry='Связь прервалась, повторяем…'; resolve='Подключаемся к GitHub…'; verify='Проверяем контрольную сумму ZIP…'
   unversioned='В этой сборке нет номера версии. Скачайте релизную сборку с GitHub.'
-  'check-error'='Не удалось проверить GitHub. Попробуйте позже.'; 'metadata-error'='На GitHub ещё нет ZIP для Windows с контрольной суммой.'; 'download-error'='Не удалось скачать или проверить обновление. Попробуйте ещё раз.' }
+  'check-error'='Не удалось проверить GitHub. Попробуйте позже.'; 'metadata-error'='На GitHub ещё нет ZIP для Windows с контрольной суммой.'; 'download-error'='Не удалось скачать или проверить обновление. Попробуйте ещё раз.'
+  signature='Проверяем подпись издателя…'; 'signature-error'='У выпуска нет действительной подписи издателя. Автоустановка отключена.'
+  'zone-error'='Windows не смогла пометить архив как скачанный. Файлы не изменены.'
+  bootstrap='Один раз установите новый ZIP для Windows, чтобы включить обновление в один клик.'; 'install-ready'='Проверено. Перезапускаем…'
+  'busy-files'='Дождитесь загрузки игровых файлов перед установкой обновления лаунчера.' }
 }
 $faqPanel = New-Object Windows.Forms.RichTextBox
 $faqPanel.ReadOnly = $true
@@ -1498,6 +1513,7 @@ $closeButton.Add_Click({ $form.Close() })
 $playButton.Add_Click({
   Refresh-Paths
   if ($playButton.Enabled) {
+    if ($script:updateBusy -and $script:updateInstall) { return }
     $prefs.Launch = $true
     $form.Close()
   }
@@ -1536,7 +1552,7 @@ function Find-DownloadedFolders {
   return $null
 }
 function Start-Download([string]$kind) {
-  if ($script:dlProc -or -not $env:IMPERIUM_LAUNCHER_EXE) { return }
+  if ($script:dlProc -or ($script:updateBusy -and $script:updateInstall) -or -not $env:IMPERIUM_LAUNCHER_EXE) { return }
   if (($kind -eq '--download-game' -and (Game-Ready)) -or
       ($kind -eq '--download-russian' -and (Is-Pack $prefs.Pack)) -or
       ($kind -eq '--download-ofs' -and (Is-OFS $prefs.OFSPath))) { return }
@@ -1742,6 +1758,7 @@ $script:updateResult = $null
 $script:updateReport = $null
 $script:updateBusy = $false
 $script:updateAutomatic = $false
+$script:updateInstall = $false
 $script:updateRendering = $false
 $updateTimer = New-Object Windows.Forms.Timer
 $updateTimer.Interval = 250
@@ -1758,8 +1775,8 @@ function Update-Display {
     $updateStatus.Text+='  '+$pct.ToString()+'%'
   }
   $updateCheckButton.Enabled=$updateChannel.Enabled=-not $script:updateBusy
-  $updateActionButton.Enabled=(-not $script:updateBusy) -and $state -in @('available','ready')
-  $updateActionButton.Text=if ($state -eq 'ready') {$u.folder} else {$u.downloadButton}
+  $updateActionButton.Enabled=(-not $script:updateBusy) -and $state -in @('available','bootstrap','signature-error')
+  $updateActionButton.Text=if ($state -in @('bootstrap','signature-error')) {$u.folder} else {$u.downloadButton}
   if ($script:page -eq 'home') {
     $updateHomeButton.Text=$u.notification
     $updateHomeButton.Visible=$state -in @('available','ready')
@@ -1778,6 +1795,7 @@ function Start-ReleaseUpdate([string]$mode,[bool]$automatic) {
   $psi.UseShellExecute=$false
   $psi.CreateNoWindow=$true
   $script:updateAutomatic=$automatic
+  $script:updateInstall=$mode -eq 'prepare'
   $script:updateBusy=$true
   $script:updateReport=@{stage='release-check'}
   try {
@@ -1799,6 +1817,13 @@ $updateTimer.Add_Tick({
     $script:updateBusy=$false
     try { $script:updateReport=Get-Content -LiteralPath $script:updateResult -Encoding UTF8 -Raw -EA Stop | ConvertFrom-Json }
     catch { $script:updateReport=@{stage='check-error'} }
+    if ($script:updateInstall -and $script:updateReport.stage -eq 'install-ready' -and $script:updateReport.version) {
+      $prefs.UpdateTag=[string]$script:updateReport.version
+      $prefs.Launch=$false
+      $form.Close()
+      return
+    }
+    $script:updateInstall=$false
   } else {
     try { $script:updateReport=Get-Content -LiteralPath $script:updateProgress -Encoding UTF8 -Raw -EA Stop | ConvertFrom-Json } catch {}
   }
@@ -1829,15 +1854,17 @@ $updateCheckButton.Add_Click({ Start-ReleaseUpdate 'check' $false })
 $updateHomeButton.Add_Click({ Navigate 'settings' })
 $updateActionButton.Add_Click({
   if ($script:updateBusy -or -not $script:updateReport) {return}
-  if ($script:updateReport.stage -eq 'available') { Start-ReleaseUpdate 'stage' $false; return }
-  if ($script:updateReport.stage -ne 'ready') {return}
-  try {
-    $file=[string]$script:updateReport.updateFile
-    $dir=[IO.Path]::GetDirectoryName($file)
-    if ([IO.File]::Exists($file) -and [IO.Directory]::Exists($dir)) {
-      [void][Diagnostics.Process]::Start($dir)
+  if ($script:updateReport.stage -eq 'available') {
+    if ($script:dlProc) {
+      $updateStatus.Text=$updateCopy[$prefs.UILanguage]['busy-files']
+    } else {
+      Start-ReleaseUpdate 'prepare' $false
     }
-  } catch {}
+    return
+  }
+  if ($script:updateReport.stage -in @('bootstrap','signature-error')) {
+    try { [void][Diagnostics.Process]::Start('https://github.com/dantemorrigan/the_dante-s_imperium/releases') } catch {}
+  }
 })
 $form.Add_Shown({ if ($prefs.AutoUpdate) { Start-ReleaseUpdate 'check' $true } })
 $form.Add_FormClosing({
@@ -3207,12 +3234,680 @@ func trustedWindowsUpdateCDN(u *url.URL) bool {
 		(u.Hostname() == "release-assets.githubusercontent.com" || u.Hostname() == "objects.githubusercontent.com")
 }
 
+const winUpdatePublicKey = "9U/GB/wrznqKxJAgcyMb6U7hW+BneKYCcHDgUynctJY="
+const winUpdateInventory = "IMPERIUM-INSTALL.json"
+const winUpdateExe = "Play Imperium.exe"
+const winUpdateTransaction = ".imperium-update-transaction"
+const winUpdateSignatureAsset = winUpdateAsset + ".ed25519"
+
+type winManagedFile struct {
+	Name string `json:"name"`
+	Size int64  `json:"size"`
+	SHA  string `json:"sha256"`
+}
+
+type winInventory struct {
+	Version int              `json:"version"`
+	Files   []winManagedFile `json:"files"`
+}
+
+func winCanonicalSignature(tag string, asset windowsReleaseAsset) []byte {
+	return []byte(fmt.Sprintf("Imperium Desktop Update v1\n%s\n%s\n%d\n%s\n",
+		tag, asset.Name, asset.Size, strings.ToLower(strings.TrimPrefix(asset.Digest, "sha256:"))))
+}
+
+func winVerifySignature(key ed25519.PublicKey, tag string, asset windowsReleaseAsset, raw []byte) bool {
+	sig, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(string(raw)))
+	return len(key) == ed25519.PublicKeySize && err == nil && len(sig) == ed25519.SignatureSize &&
+		validWindowsUpdateAsset(tag, asset) && ed25519.Verify(key, winCanonicalSignature(tag, asset), sig)
+}
+
+func winFetchSignature(tag string, releases []windowsRelease) ([]byte, error) {
+	want := "https://github.com/" + winUpdateRepo + "/releases/download/" + tag + "/" + winUpdateSignatureAsset
+	count := 0
+	for _, r := range releases {
+		if r.Tag != tag || r.Draft {
+			continue
+		}
+		for _, a := range r.Assets {
+			if a.Name == winUpdateSignatureAsset && a.URL == want && a.State == "uploaded" && a.Size > 0 && a.Size <= 256 {
+				count++
+			}
+		}
+	}
+	if count != 1 {
+		return nil, errors.New("release has no unique publisher signature")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, want, nil)
+	if err != nil {
+		return nil, err
+	}
+	return request(archiveClient(trustedWindowsUpdateCDN), req, 256)
+}
+
+func winManagedName(name string) bool {
+	if len(name) == 0 || len(name) > 160 || !safeZipPath(name) || name == winUpdateInventory {
+		return false
+	}
+	switch name {
+	case winUpdateExe, winUpdateMarker, "GeneralsXZH.exe", "generalsx.big", "LICENSE.md",
+		"README-PLAYTEST.txt", "SOURCE_SHA.txt", "SHA256SUMS.txt", "LICENSE-Go.txt", "START-HERE.txt":
+		return true
+	}
+	part := strings.Split(name, "/")
+	leaf := part[len(part)-1]
+	if len(leaf) == 0 || strings.HasSuffix(leaf, ".") || strings.HasPrefix(leaf, ".") {
+		return false
+	}
+	for _, c := range leaf {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("_.+-", c)) {
+			return false
+		}
+	}
+	device := strings.ToUpper(strings.SplitN(leaf, ".", 2)[0])
+	switch device {
+	case "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return false
+	}
+	if len(part) == 1 {
+		return strings.HasSuffix(strings.ToLower(leaf), ".dll")
+	}
+	return len(part) == 2 && part[0] == "fonts" &&
+		(strings.HasSuffix(strings.ToLower(leaf), ".ttf") || strings.HasPrefix(leaf, "LICENSE."))
+}
+
+func winParseInventory(data []byte) (map[string]winManagedFile, error) {
+	var v winInventory
+	if len(data) > 256<<10 || json.Unmarshal(data, &v) != nil || v.Version != 1 || len(v.Files) > 256 {
+		return nil, errors.New("invalid or missing managed Windows installation manifest")
+	}
+	files := make(map[string]winManagedFile, len(v.Files))
+	caseSeen := make(map[string]bool)
+	for _, f := range v.Files {
+		k := strings.ToLower(f.Name)
+		if !winManagedName(f.Name) || caseSeen[k] || f.Size < 0 || f.Size > 1<<30 || len(f.SHA) != 64 {
+			return nil, errors.New("invalid managed file record")
+		}
+		if _, err := hex.DecodeString(f.SHA); err != nil {
+			return nil, err
+		}
+		files[f.Name] = f
+		caseSeen[k] = true
+	}
+	for _, required := range []string{winUpdateExe, winUpdateMarker, "GeneralsXZH.exe", "generalsx.big"} {
+		if _, ok := files[required]; !ok {
+			return nil, fmt.Errorf("installation manifest missing %s", required)
+		}
+	}
+	return files, nil
+}
+
+func winRealDirectory(dir string) error {
+	if !filepath.IsAbs(dir) {
+		return errors.New("installation folder is not an absolute path")
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || !strings.EqualFold(filepath.Clean(real), filepath.Clean(dir)) {
+		return errors.New("installation folder uses a link or cannot be read")
+	}
+	f, err := os.Lstat(dir)
+	if err != nil || !f.IsDir() {
+		return errors.New("installation folder is not accessible")
+	}
+	return nil
+}
+
+func winEnsureRealParent(root, name string) error {
+	child := filepath.Dir(filepath.Join(root, filepath.FromSlash(name)))
+	if strings.EqualFold(root, child) {
+		return nil
+	}
+	if err := winRealDirectory(child); err != nil {
+		if _, stat := os.Lstat(child); !os.IsNotExist(stat) {
+			return err
+		}
+		if err := os.Mkdir(child, 0700); err != nil {
+			return err
+		}
+		return winRealDirectory(child)
+	}
+	return nil
+}
+
+func winReadRegular(name string, limit int64) ([]byte, error) {
+	f, err := os.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !f.Mode().IsRegular() || f.Size() > limit {
+		return nil, errors.New("expected a regular managed file")
+	}
+	return os.ReadFile(name)
+}
+
+func winInspectInstall(root string) (map[string]winManagedFile, error) {
+	if err := winRealDirectory(root); err != nil {
+		return nil, err
+	}
+	data, err := winReadRegular(filepath.Join(root, winUpdateInventory), 256<<10)
+	if err != nil {
+		return nil, errors.New("this installation needs the new versioned Windows ZIP once")
+	}
+	return winParseInventory(data)
+}
+
+func winExpandUpdate(archive io.ReaderAt, size int64, stage, tag string) (map[string]winManagedFile, error) {
+	z, err := zip.NewReader(archive, size)
+	if err != nil {
+		return nil, err
+	}
+	if len(z.File) > 258 {
+		return nil, errors.New("update archive contains too many entries")
+	}
+	entries := make(map[string]*zip.File)
+	caseSeen := make(map[string]bool)
+	var total uint64
+	for _, f := range z.File {
+		if f.Name == "fonts/" && f.Mode().IsDir() {
+			continue
+		}
+		if (f.Name != winUpdateInventory && !winManagedName(f.Name)) || !f.Mode().IsRegular() ||
+			f.UncompressedSize64 > 1<<30 || caseSeen[strings.ToLower(f.Name)] {
+			return nil, errors.New("update archive contains an unmanaged, duplicate or unsafe entry")
+		}
+		total += f.UncompressedSize64
+		if total > 1<<30 {
+			return nil, errors.New("update archive expands beyond the limit")
+		}
+		caseSeen[strings.ToLower(f.Name)] = true
+		entries[f.Name] = f
+	}
+	meta, ok := entries[winUpdateInventory]
+	if !ok || meta.UncompressedSize64 > 256<<10 {
+		return nil, errors.New("update archive has no managed inventory")
+	}
+	r, err := meta.Open()
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(r, (256<<10)+1))
+	r.Close()
+	if err != nil {
+		return nil, err
+	}
+	files, err := winParseInventory(data)
+	if err != nil || len(entries) != len(files)+1 {
+		return nil, errors.New("archive does not match the managed inventory")
+	}
+	for name, info := range files {
+		entry, ok := entries[name]
+		if !ok || entry.UncompressedSize64 != uint64(info.Size) {
+			return nil, errors.New("archive file does not match inventory")
+		}
+		dst := filepath.Join(stage, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			return nil, err
+		}
+		if err := extractZipFile(entry, dst); err != nil {
+			return nil, err
+		}
+		if err := verifyFileSHA(dst, info.Size, info.SHA, nil); err != nil {
+			return nil, err
+		}
+	}
+	v, err := winReadRegular(filepath.Join(stage, winUpdateMarker), 1024)
+	if err != nil || strings.TrimSpace(string(v)) != tag {
+		return nil, errors.New("archive contains the wrong launcher version")
+	}
+	if err := os.WriteFile(filepath.Join(stage, winUpdateInventory), data, 0600); err != nil {
+		return nil, err
+	}
+	return files, nil
+}
+
+// Always originate installed executable code from the Internet zone. Do
+// not strip existing Mark of the Web or invoke any trust bypass. If the
+// destination filesystem cannot store this marker, do not install there.
+func winMarkInternet(name string) error {
+	return os.WriteFile(name+":Zone.Identifier", []byte("[ZoneTransfer]\r\nZoneId=3\r\n"), 0600)
+}
+
+func winCopyRegular(src, dst string) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, f)
+	if err == nil {
+		err = out.Sync()
+	}
+	closeErr := out.Close()
+	if err != nil {
+		return err
+	}
+	return closeErr
+}
+
+func winUpdateFiles(root, archive, tag string, internet bool) error {
+	file, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	return winUpdateFilesReader(root, file, info.Size(), tag, internet)
+}
+
+func winUpdateFilesReader(root string, archive io.ReaderAt, archiveSize int64, tag string, internet bool) (ret error) {
+	old, err := winInspectInstall(root)
+	if err != nil {
+		return err
+	}
+	tx := filepath.Join(root, winUpdateTransaction)
+	if err := os.Mkdir(tx, 0700); err != nil {
+		return fmt.Errorf("cannot reserve update transaction folder: %w", err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.RemoveAll(tx)
+		}
+	}()
+	stage, backup := filepath.Join(tx, "new"), filepath.Join(tx, "backup")
+	for _, d := range []string{stage, backup} {
+		if err := os.Mkdir(d, 0700); err != nil {
+			return err
+		}
+	}
+	newFiles, err := winExpandUpdate(archive, archiveSize, stage, tag)
+	if err != nil {
+		return err
+	}
+	if internet {
+		for name := range newFiles {
+			leaf := strings.ToLower(name)
+			if strings.HasSuffix(leaf, ".exe") || strings.HasSuffix(leaf, ".dll") {
+				if err := winMarkInternet(filepath.Join(stage, filepath.FromSlash(name))); err != nil {
+					return fmt.Errorf("cannot preserve the Windows Internet zone: %w", err)
+				}
+			}
+		}
+	}
+	managed := make(map[string]bool)
+	for name := range old {
+		managed[name] = true
+	}
+	for name := range newFiles {
+		managed[name] = true
+	}
+	managed[winUpdateInventory] = true
+	names := make([]string, 0, len(managed))
+	caseSeen := make(map[string]bool)
+	for name := range managed {
+		lower := strings.ToLower(name)
+		if caseSeen[lower] {
+			return errors.New("refusing a case-only managed filename change")
+		}
+		caseSeen[lower] = true
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	// Publish executable and inventory last, after its dependent files.
+	for _, priority := range []string{winUpdateMarker, winUpdateExe, winUpdateInventory} {
+		for i, name := range names {
+			if name == priority {
+				names = append(append(names[:i], names[i+1:]...), name)
+				break
+			}
+		}
+	}
+	had := make(map[string]bool)
+	for _, name := range names {
+		src := filepath.Join(root, filepath.FromSlash(name))
+		parent := filepath.Dir(src)
+		if parent != root {
+			if _, err := os.Lstat(parent); err == nil {
+				if err := winRealDirectory(parent); err != nil {
+					return err
+				}
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+		info, err := os.Lstat(src)
+		if os.IsNotExist(err) {
+			// A missing managed file is recoverable; no arbitrary content is overwritten.
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
+			return fmt.Errorf("refusing to overwrite an unmanaged or linked file: %s", name)
+		}
+		if name != winUpdateInventory {
+			f, ok := old[name]
+			if !ok || verifyFileSHA(src, f.Size, f.SHA, nil) != nil {
+				return fmt.Errorf("refusing to overwrite a file not matching this installation: %s", name)
+			}
+		}
+		had[name] = true
+		dst := filepath.Join(backup, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
+			return err
+		}
+		if err := winCopyRegular(src, dst); err != nil {
+			return err
+		}
+		if internet {
+			if zone, err := os.ReadFile(src + ":Zone.Identifier"); err == nil {
+				if len(zone) > 4096 {
+					return errors.New("invalid Windows zone marker")
+				}
+				if err := os.WriteFile(dst+":Zone.Identifier", zone, 0600); err != nil {
+					return err
+				}
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
+	var applied []string
+	var createdFonts bool
+	defer func() {
+		if ret == nil {
+			return
+		}
+		var rollbackErr error
+		for i := len(applied) - 1; i >= 0; i-- {
+			name := applied[i]
+			target := filepath.Join(root, filepath.FromSlash(name))
+			var e error
+			if had[name] {
+				e = os.Rename(filepath.Join(backup, filepath.FromSlash(name)), target)
+			} else {
+				e = os.Remove(target)
+			}
+			if e != nil {
+				rollbackErr = errors.Join(rollbackErr, e)
+			}
+		}
+		if createdFonts {
+			_ = os.Remove(filepath.Join(root, "fonts"))
+		}
+		if rollbackErr != nil {
+			keep = true
+			ret = fmt.Errorf("%w; rollback requires attention, backup preserved at %s: %v", ret, backup, rollbackErr)
+		}
+	}()
+	for _, name := range names {
+		target := filepath.Join(root, filepath.FromSlash(name))
+		_, add := newFiles[name]
+		if add || name == winUpdateInventory {
+			if strings.HasPrefix(name, "fonts/") {
+				if _, err := os.Lstat(filepath.Join(root, "fonts")); os.IsNotExist(err) {
+					createdFonts = true
+				}
+			}
+			if err := winEnsureRealParent(root, name); err != nil {
+				return err
+			}
+			if !had[name] {
+				if _, err := os.Lstat(target); !os.IsNotExist(err) {
+					return fmt.Errorf("a new unmanaged file appeared during update: %s", name)
+				}
+			}
+			err := os.Rename(filepath.Join(stage, filepath.FromSlash(name)), target)
+			if err != nil {
+				return fmt.Errorf("cannot replace %s: %w", name, err)
+			}
+		} else if had[name] {
+			if err := os.Remove(target); err != nil {
+				return fmt.Errorf("cannot remove managed file %s: %w", name, err)
+			}
+		} else {
+			continue
+		}
+		applied = append(applied, name)
+	}
+	return nil
+}
+
+type winPreparedUpdate struct {
+	Tag       string              `json:"tag"`
+	Asset     windowsReleaseAsset `json:"asset"`
+	Signature []byte              `json:"signature"`
+}
+
+func winTrustedReceipt(p winPreparedUpdate) bool {
+	key, err := base64.StdEncoding.Strict().DecodeString(winUpdatePublicKey)
+	return err == nil && winVerifySignature(ed25519.PublicKey(key), p.Tag, p.Asset, p.Signature)
+}
+
+func winCachedUpdate(tag string) (string, error) {
+	if _, ok := parseUpdateVersion(tag); !ok {
+		return "", errors.New("invalid update version")
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cache, "Imperium Zero Hour", "Updates", tag, winUpdateAsset), nil
+}
+
+func winWriteReceipt(path string, p winPreparedUpdate) error {
+	b, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".imperium-receipt-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func winApplyPrepared(root, tag string) error {
+	marker, err := winReadRegular(filepath.Join(root, winUpdateMarker), 1024)
+	installed, valid := parseUpdateVersion(strings.TrimSpace(string(marker)))
+	next, nextValid := parseUpdateVersion(tag)
+	if err != nil || !valid || !nextValid || compareUpdateVersion(next, installed) <= 0 {
+		return errors.New("refusing to reinstall or downgrade this launcher")
+	}
+	archive, err := winCachedUpdate(tag)
+	if err != nil {
+		return err
+	}
+	raw, err := winReadRegular(archive+".receipt", 16<<10)
+	if err != nil {
+		return err
+	}
+	var r winPreparedUpdate
+	if json.Unmarshal(raw, &r) != nil || r.Tag != tag || !winTrustedReceipt(r) {
+		return errors.New("cached release signature cannot be verified")
+	}
+	if info, e := os.Lstat(archive); e != nil || !info.Mode().IsRegular() {
+		return errors.New("cached ZIP is not a regular file")
+	}
+	// Apply the same immutable bytes we just verified, not a second read
+	// from a mutable cached path between integrity check and extraction.
+	if r.Asset.Size > 128<<20 {
+		return errors.New("launcher update exceeds the installation size limit")
+	}
+	f, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	rawZIP, err := io.ReadAll(io.LimitReader(f, r.Asset.Size+1))
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if int64(len(rawZIP)) != r.Asset.Size || !strings.EqualFold(fmt.Sprintf("%x", sha256.Sum256(rawZIP)), r.Asset.Digest[7:]) {
+		return errArchiveChecksum
+	}
+	return winUpdateFilesReader(root, bytes.NewReader(rawZIP), int64(len(rawZIP)), tag, true)
+}
+
+const winRestartScript = `
+$ErrorActionPreference = 'Stop'
+$psi = New-Object Diagnostics.ProcessStartInfo
+$psi.FileName=$env:IMPERIUM_RESTART_LAUNCHER_EXE
+$psi.WorkingDirectory=[IO.Path]::GetDirectoryName($psi.FileName)
+$psi.UseShellExecute=$true
+[void][Diagnostics.Process]::Start($psi)
+`
+
+func winRestartLauncher(root string) error {
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", encodedPowerShell(winRestartScript))
+	cmd.Env = append(os.Environ(), "IMPERIUM_RESTART_LAUNCHER_EXE="+filepath.Join(root, winUpdateExe))
+	return cmd.Run()
+}
+
+func winUpdateDialog(message string) {
+	const code = `Add-Type -AssemblyName System.Windows.Forms; [void][Windows.Forms.MessageBox]::Show($env:IMPERIUM_UPDATE_MESSAGE,'Imperium',[Windows.Forms.MessageBoxButtons]::OK,[Windows.Forms.MessageBoxIcon]::Warning)`
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", encodedPowerShell(code))
+	cmd.Env = append(os.Environ(), "IMPERIUM_UPDATE_MESSAGE="+message)
+	_ = cmd.Run()
+}
+
+func winInstallHelperRoot() (string, error) {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(cache, "Imperium Zero Hour", "Update Helpers")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
+func winPruneExpiredHelpers() {
+	dir, err := winInstallHelperRoot()
+	if err != nil {
+		return
+	}
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, ent := range list {
+		name := ent.Name()
+		if !ent.IsDir() || !strings.HasPrefix(name, "imperium-helper-") {
+			continue
+		}
+		fi, err := ent.Info()
+		if err != nil || time.Since(fi.ModTime()) < 24*time.Hour {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		if files, err := os.ReadDir(p); err == nil && len(files) == 1 && files[0].Name() == "ImperiumUpdateHelper.exe" && files[0].Type().IsRegular() {
+			if os.Remove(filepath.Join(p, files[0].Name())) == nil {
+				_ = os.Remove(p)
+			}
+		}
+	}
+}
+
+func winStartInstaller(exe, base, tag string) error {
+	if _, ok := parseUpdateVersion(tag); !ok {
+		return errors.New("invalid requested launcher version")
+	}
+	if !strings.EqualFold(filepath.Base(exe), winUpdateExe) {
+		return errors.New("the launcher must be installed as Play Imperium.exe")
+	}
+	if _, err := winInspectInstall(base); err != nil {
+		return err
+	}
+	cache, err := winInstallHelperRoot()
+	if err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(cache, "imperium-helper-")
+	if err != nil {
+		return err
+	}
+	helper := filepath.Join(work, "ImperiumUpdateHelper.exe")
+	if err := winCopyRegular(exe, helper); err != nil {
+		_ = os.RemoveAll(work)
+		return err
+	}
+	cmd := exec.Command(helper, "--release-install-helper", base, strconv.Itoa(os.Getpid()), tag)
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(work)
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
+
+func winWaitLauncher(pid int) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		// ERROR_INVALID_PARAMETER / ERROR_NOT_FOUND: the launcher has already
+		// exited. Other failures do not establish that it is safe to proceed.
+		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.Errno(87)) || errors.Is(err, syscall.Errno(1168)) {
+			return nil
+		}
+		return err
+	}
+	defer p.Release()
+	done := make(chan error, 1)
+	go func() { _, err := p.Wait(); done <- err }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(25 * time.Second):
+		return errors.New("launcher is still running")
+	}
+}
+
+func runWindowsInstallHelper(base, pidText, tag string) error {
+	pid, err := strconv.Atoi(pidText)
+	if runtime.GOOS != "windows" || err != nil || pid <= 0 || pid == os.Getpid() {
+		return errors.New("invalid Windows update helper arguments")
+	}
+	if err := winWaitLauncher(pid); err != nil {
+		winUpdateDialog("Update not installed: " + err.Error())
+		return err
+	}
+	if err := winApplyPrepared(base, tag); err != nil {
+		winUpdateDialog("Update did not finish. Details:\n\n" + err.Error())
+		if _, e := os.Lstat(filepath.Join(base, winUpdateTransaction)); os.IsNotExist(e) {
+			_ = winRestartLauncher(base)
+		}
+		return err
+	}
+	if err := winRestartLauncher(base); err != nil {
+		winUpdateDialog("Update is installed. Windows did not reopen the launcher. Open Play Imperium.exe to continue.\n\n" + err.Error())
+		return err
+	}
+	return nil
+}
 func runWindowsReleaseUpdate(mode, channel string) error {
 	st := &statusWriter{path: downloadStatusPath(), terminalPath: os.Getenv("IMPERIUM_STATUS_TERMINAL_FILE")}
 	report := func(stage, tag, file string) {
 		st.emit(downloadStatus{Type: "done", Stage: stage, Version: tag, UpdateFile: file})
 	}
-	if (mode != "check" && mode != "stage") || (channel != "stable" && channel != "preview") || runtime.GOOS != "windows" {
+	if (mode != "check" && mode != "stage" && mode != "prepare") || (channel != "stable" && channel != "preview") || runtime.GOOS != "windows" {
 		return errors.New("invalid update request")
 	}
 	exe, err := os.Executable()
@@ -3254,9 +3949,23 @@ func runWindowsReleaseUpdate(mode, channel string) error {
 		report("current", current, "")
 		return nil
 	}
-	if mode != "stage" {
+	if mode == "check" {
 		report("available", tag, "")
 		return nil
+	}
+	var prepared winPreparedUpdate
+	if mode == "prepare" {
+		if _, err := winInspectInstall(filepath.Dir(exe)); err != nil {
+			report("bootstrap", tag, "")
+			return nil
+		}
+		st.emit(downloadStatus{Type: "stage", Stage: "signature"})
+		sig, err := winFetchSignature(tag, releases)
+		prepared = winPreparedUpdate{Tag: tag, Asset: asset, Signature: sig}
+		if err != nil || !winTrustedReceipt(prepared) {
+			report("signature-error", tag, "")
+			return nil
+		}
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
@@ -3275,11 +3984,26 @@ func runWindowsReleaseUpdate(mode, channel string) error {
 		report("download-error", tag, "")
 		return nil
 	}
+	if err := winMarkInternet(file); err != nil {
+		report("zone-error", tag, "")
+		return nil
+	}
+	if mode == "prepare" {
+		if err := winWriteReceipt(file+".receipt", prepared); err != nil {
+			report("download-error", tag, "")
+			return nil
+		}
+		report("install-ready", tag, "")
+		return nil
+	}
 	report("ready", tag, file)
 	return nil
 }
 
 func run() error {
+	if len(os.Args) == 5 && os.Args[1] == "--release-install-helper" {
+		return runWindowsInstallHelper(os.Args[2], os.Args[3], os.Args[4])
+	}
 	if len(os.Args) == 4 && os.Args[1] == "--release-update" {
 		return runWindowsReleaseUpdate(os.Args[2], os.Args[3])
 	}
@@ -3320,6 +4044,7 @@ func run() error {
 	if configDir != "" {
 		configDir = filepath.Join(configDir, "Imperium Zero Hour")
 	}
+	winPruneExpiredHelpers()
 	settings, e := showWindowsLauncher(loadLauncherSettings(base, configDir))
 	if e != nil {
 		return e
@@ -3330,6 +4055,13 @@ func run() error {
 			msg = "Не удалось сохранить настройки лаунчера:"
 		}
 		fmt.Fprintln(os.Stderr, msg, e)
+	}
+	if settings.UpdateTag != "" {
+		if err := winStartInstaller(exe, base, settings.UpdateTag); err != nil {
+			winUpdateDialog("Unable to start the update. The original files were not replaced.\n\n" + err.Error())
+			return err
+		}
+		return nil
 	}
 	if !settings.Launch {
 		return nil

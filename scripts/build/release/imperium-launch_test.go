@@ -4,8 +4,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -748,6 +751,10 @@ $form.Add_Shown({
     $updateCheckButton.PerformClick()
     if ($prefs.AutoUpdate -or $prefs.UpdateChannel -ne 'preview' -or
       $script:updateCalls -notcontains 'check:False:preview') { throw 'Manual update check ignored channel or toggle' }
+    $script:updateReport=@{stage='available';version='v9.0.0'}
+    Update-Display
+    $updateActionButton.PerformClick()
+    if ($script:updateCalls -notcontains 'prepare:False:preview') { throw 'Windows one-click install did not request signed preparation' }
     $controlProfileCombo.SelectedIndex=1
     if ($prefs.ControlProfile -ne 'classic' -or $controlProfileHint.Text -notmatch 'Arrows') { throw 'Classic profile not applied' }
     if (-not $dlGameButton.Enabled -or $dlGameButton.Text -ne $copy.en.gameReady) { throw 'Missing Manage button' }
@@ -1191,5 +1198,250 @@ func TestWindowsRussianPackLiveDownload(t *testing.T) {
 	path, err := ensureRussianPackProgress(t.TempDir(), nil)
 	if err != nil || verifyFileSHA(path, russianPackSize, russianPackSHA, nil) != nil || !languagePackValid(path) {
 		t.Fatalf("Russian pack download failed: %v", err)
+	}
+}
+
+func TestWindowsUpdatePublishedSignature(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := "v1.1.1"
+	a := windowsReleaseAsset{Name: winUpdateAsset, State: "uploaded", Size: 17, Digest: "sha256:" + strings.Repeat("a", 64),
+		URL: "https://github.com/" + winUpdateRepo + "/releases/download/" + tag + "/" + winUpdateAsset}
+	want := "Imperium Desktop Update v1\nv1.1.1\n" + winUpdateAsset + "\n17\n" + strings.Repeat("a", 64) + "\n"
+	if string(winCanonicalSignature(tag, a)) != want {
+		t.Fatal("cross-platform signature payload differs")
+	}
+	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(want))) + "\n"
+	if !winVerifySignature(pub, tag, a, []byte(sig)) {
+		t.Fatal("valid publisher signature rejected")
+	}
+	for _, modify := range []func(*windowsReleaseAsset){
+		func(x *windowsReleaseAsset) { x.Size++ },
+		func(x *windowsReleaseAsset) { x.Digest = "sha256:" + strings.Repeat("b", 64) },
+		func(x *windowsReleaseAsset) { x.URL = strings.Replace(x.URL, winUpdateRepo, "other/fork", 1) },
+	} {
+		altered := a
+		modify(&altered)
+		if winVerifySignature(pub, tag, altered, []byte(sig)) {
+			t.Fatal("modified release accepted")
+		}
+	}
+	if winVerifySignature(pub, tag, a, []byte("malformed")) {
+		t.Fatal("invalid signature accepted")
+	}
+}
+
+func makeWinTestInstall(t *testing.T, root, tag, epoch string) map[string][]byte {
+	t.Helper()
+	payload := map[string][]byte{
+		winUpdateMarker: []byte(tag + "\n"), winUpdateExe: []byte("launcher-" + epoch),
+		"GeneralsXZH.exe": []byte("engine-" + epoch), "generalsx.big": []byte("overlay-" + epoch),
+		"AFirst.dll": []byte("first-" + epoch), "ZLocked.dll": []byte("last-" + epoch),
+		"fonts/RussoOne-Regular.ttf": []byte("font-" + epoch),
+	}
+	saveWinTestInventory(t, payload)
+	if root != "" {
+		for name, data := range payload {
+			p := filepath.Join(root, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return payload
+}
+
+func saveWinTestInventory(t *testing.T, payload map[string][]byte) {
+	t.Helper()
+	v := winInventory{Version: 1}
+	for name, data := range payload {
+		if name == winUpdateInventory {
+			continue
+		}
+		v.Files = append(v.Files, winManagedFile{Name: name, Size: int64(len(data)), SHA: fmt.Sprintf("%x", sha256.Sum256(data))})
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload[winUpdateInventory] = data
+}
+
+func zipWinTestUpdate(t *testing.T, payload map[string][]byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), winUpdateAsset)
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(f)
+	for name, data := range payload {
+		e, err := w.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func checkWinTestInstall(t *testing.T, root string, want map[string][]byte) {
+	t.Helper()
+	for name, expect := range want {
+		got, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+		if err != nil || !bytes.Equal(got, expect) {
+			t.Fatalf("%s changed unexpectedly (%v)", name, err)
+		}
+	}
+}
+
+func TestWindowsUpdateManagedInstall(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := makeWinTestInstall(t, root, "v1.1.0", "old")
+	next := makeWinTestInstall(t, "", "v1.1.1", "new")
+	note := []byte("players' settings and files")
+	if err := os.WriteFile(filepath.Join(root, "my-replay.rep"), note, 0600); err != nil {
+		t.Fatal(err)
+	}
+	mixed := append([]byte(nil), next[winUpdateInventory]...)
+	next["unmanaged.dll"] = []byte("new runtime")
+	saveWinTestInventory(t, next)
+	if err := os.WriteFile(filepath.Join(root, "unmanaged.dll"), note, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := winUpdateFiles(root, zipWinTestUpdate(t, next), "v1.1.1", false); err == nil {
+		t.Fatal("would overwrite an existing unknown DLL")
+	}
+	checkWinTestInstall(t, root, old)
+	delete(next, "unmanaged.dll")
+	next[winUpdateInventory] = mixed
+	withoutEscape := zipWinTestUpdate(t, next)
+	next["../outside.exe"] = []byte("unsafe")
+	if err := winUpdateFiles(root, zipWinTestUpdate(t, next), "v1.1.1", false); err == nil {
+		t.Fatal("unsafe ZIP accepted")
+	}
+	delete(next, "../outside.exe")
+	if err := winUpdateFiles(root, withoutEscape, "v1.1.2", false); err == nil {
+		t.Fatal("wrong version marker accepted")
+	}
+	checkWinTestInstall(t, root, old)
+	if err := winUpdateFiles(root, withoutEscape, "v1.1.1", runtime.GOOS == "windows"); err != nil {
+		t.Fatal(err)
+	}
+	checkWinTestInstall(t, root, next)
+	checkWinTestInstall(t, root, map[string][]byte{"my-replay.rep": note, "unmanaged.dll": note})
+	if runtime.GOOS == "windows" {
+		for _, name := range []string{winUpdateExe, "GeneralsXZH.exe", "AFirst.dll"} {
+			ads, err := os.ReadFile(filepath.Join(root, name) + ":Zone.Identifier")
+			if err != nil || !bytes.Contains(ads, []byte("ZoneId=3")) {
+				t.Fatalf("missing Internet zone on %s: %v", name, err)
+			}
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, winUpdateTransaction)); !os.IsNotExist(err) {
+		t.Fatalf("transaction not cleaned: %v", err)
+	}
+}
+
+func TestWindowsUpdateNativeLockedDLLRollback(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Win32 sharing semantics")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := makeWinTestInstall(t, root, "v1.1.0", "old")
+	next := makeWinTestInstall(t, "", "v1.1.1", "new")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const script = `
+$ErrorActionPreference='Stop'
+$f=[IO.File]::Open($env:IMPERIUM_LOCKED_FIXTURE,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+try {
+  [IO.File]::WriteAllText($env:IMPERIUM_LOCK_READY,'locked')
+  Start-Sleep -Seconds 20
+} finally { $f.Dispose() }
+`
+	ready := filepath.Join(t.TempDir(), "ready")
+	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-EncodedCommand", encodedPowerShell(script))
+	cmd.Env = append(os.Environ(), "IMPERIUM_LOCKED_FIXTURE="+filepath.Join(root, "ZLocked.dll"), "IMPERIUM_LOCK_READY="+ready)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = cmd.Wait() }()
+	for until := time.Now().Add(5 * time.Second); ; {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("Win32 lock helper did not become ready")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	err = winUpdateFiles(root, zipWinTestUpdate(t, next), "v1.1.1", true)
+	if err == nil || !strings.Contains(err.Error(), "cannot replace ZLocked.dll") {
+		t.Fatalf("expected a mid-transaction lock: %v", err)
+	}
+	checkWinTestInstall(t, root, old)
+	if _, err := os.Lstat(filepath.Join(root, winUpdateTransaction)); !os.IsNotExist(err) {
+		t.Fatalf("rollback left unfinished transaction: %v", err)
+	}
+}
+
+// Running the Go test binary as a small Windows PE fixture records a
+// successful normal ShellExecute dispatch without suppressing trust prompts.
+func TestMain(m *testing.M) {
+	if marker := os.Getenv("IMPERIUM_RESTART_SMOKE_MARKER"); marker != "" &&
+		strings.EqualFold(filepath.Base(os.Args[0]), winUpdateExe) {
+		if os.WriteFile(marker, []byte("normal shell restart"), 0600) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestWindowsUpdateNativeRelaunch(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows ShellExecute")
+	}
+	root := t.TempDir()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := winCopyRegular(self, filepath.Join(root, winUpdateExe)); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "restarted")
+	t.Setenv("IMPERIUM_RESTART_SMOKE_MARKER", marker)
+	if err := winRestartLauncher(root); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(5 * time.Second); ; {
+		if b, err := os.ReadFile(marker); err == nil && string(b) == "normal shell restart" {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("ShellExecute did not relaunch the launcher fixture")
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
