@@ -35,6 +35,14 @@ final class LauncherPreferences {
         preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    static final int SETUP_FINISHED = 6;
+    int setupStep(boolean alreadyInstalled) {
+        return preferences.getInt("setup-step-v1", alreadyInstalled ? SETUP_FINISHED : 0);
+    }
+    void setupStep(int step) { preferences.edit().putInt("setup-step-v1", step).apply(); }
+    boolean fullscreen() { return preferences.getBoolean("launcher-fullscreen", false); }
+    void fullscreen(boolean enabled) { preferences.edit().putBoolean("launcher-fullscreen", enabled).apply(); }
+
     String launcherLanguage() { return preferences.getString(LAUNCHER_LANGUAGE, SYSTEM); }
     void launcherLanguage(String value) { preferences.edit().putString(LAUNCHER_LANGUAGE, value).apply(); }
     Locale launcherLocale() {

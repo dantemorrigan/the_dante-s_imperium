@@ -72,6 +72,7 @@ elif [[ -f "$(dirname "$go_root")/LICENSE" ]]; then
 fi
 mkdir -p "$work/assets/fonts"
 cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$work/assets/fonts/"
+cp "$repo"/assets/launcher-fonts/RussoOne-Regular.ttf "$repo"/assets/launcher-fonts/LICENSE.russoone "$work/assets/fonts/"
 cp "$work/dex/classes.dex" "$work/"
 (
     cd "$work"

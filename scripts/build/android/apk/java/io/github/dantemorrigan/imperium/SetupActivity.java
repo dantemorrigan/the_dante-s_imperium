@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
+import android.view.View;
 import android.view.WindowInsets;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -50,10 +51,17 @@ public final class SetupActivity extends Activity {
     private GameDownloadService.State gameDownload = GameDownloadService.State.IDLE;
     private final GameDownloadService.Observer gameDownloadObserver = this::onGameDownload;
 
+    private int page, faqReturn = LauncherScreen.HOME;
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         logRendererDiagnostics();
         preferences = new LauncherPreferences(this);
+        boolean installed = ready(GENERALS) && ready(ZERO_HOUR);
+        page = preferences.setupStep(installed);
+        if (page < LauncherScreen.LANGUAGE || page > LauncherScreen.HOME) page = LauncherScreen.LANGUAGE;
+        if (page > LauncherScreen.FILES && page < LauncherScreen.HOME && !installed) page = LauncherScreen.FILES;
+        if (installed && page == LauncherScreen.HOME) preferences.setupStep(page);
         showLauncher(0);
     }
 
@@ -64,9 +72,10 @@ public final class SetupActivity extends Activity {
                 this::chooseLauncherLanguage, this::chooseGameLanguage,
                 () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE),
                 this::downloadGame, this::cancelGameDownload, this::showGameFiles,
-                this::toggleOFS, this::downloadOFS, this::confirmRemoveOFS);
+                this::toggleOFS, this::downloadOFS, this::confirmRemoveOFS,
+                this::confirmRemoveLanguage, this::toggleFullscreen, this::navigate);
         ScrollView scroll = screen.view();
-        getWindow().getDecorView().setSystemUiVisibility(0); // light icons on the dark launcher
+        getWindow().getDecorView().setSystemUiVisibility(0); // dark launcher with light icons
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             scroll.setOnApplyWindowInsetsListener((view, insets) -> {
                 Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -75,9 +84,77 @@ public final class SetupActivity extends Activity {
             });
         }
         setContentView(scroll);
+        applyFullscreen();
+        screen.show(page, false);
         scroll.requestApplyInsets();
         if (scrollPosition > 0) scroll.post(() -> scroll.scrollTo(0, scrollPosition));
         updateScreen();
+    }
+
+    private void navigate(int destination) {
+        if (destination == -1) destination = faqReturn;
+        if (destination == LauncherScreen.FAQ_PAGE) faqReturn = page;
+        if (page <= LauncherScreen.FINISH && destination <= LauncherScreen.HOME) {
+            if (isBusy()) return;
+            if ((page == LauncherScreen.FILES && destination > page || destination == LauncherScreen.HOME)
+                    && !(ready(GENERALS) && ready(ZERO_HOUR))) return;
+        }
+        boolean animate = page == LauncherScreen.FINISH && destination == LauncherScreen.HOME;
+        if (page != destination && destination <= LauncherScreen.HOME && !isBusy()) {
+            detail = null;
+            detailArgs = new Object[0];
+            detailFailed = false;
+        }
+        page = destination;
+        if (page <= LauncherScreen.HOME) preferences.setupStep(page);
+        screen.show(page, animate);
+        updateScreen();
+    }
+
+    @Override public void onBackPressed() {
+        if (page == LauncherScreen.FAQ_PAGE) navigate(-1);
+        else if (page == LauncherScreen.SETTINGS) navigate(LauncherScreen.HOME);
+        else if (page > LauncherScreen.LANGUAGE && page < LauncherScreen.HOME && !isBusy()) navigate(page - 1);
+        else super.onBackPressed();
+    }
+
+    private void toggleFullscreen() {
+        preferences.fullscreen(!preferences.fullscreen());
+        applyFullscreen();
+    }
+
+    private void applyFullscreen() {
+        boolean enabled = preferences.fullscreen();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && getWindow().getInsetsController() != null) {
+            android.view.WindowInsetsController controller = getWindow().getInsetsController();
+            controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (enabled) controller.hide(WindowInsets.Type.systemBars());
+            else controller.show(WindowInsets.Type.systemBars());
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(enabled
+                    ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    : 0);
+        }
+        screen.setFullscreen(enabled);
+    }
+
+    private void confirmRemoveLanguage() {
+        if (isBusy() || !preferences.hasLanguageArchive()) return;
+        new AlertDialog.Builder(this).setTitle(strings.tr(REMOVE_PACK))
+                .setMessage(strings.tr(REMOVE_PACK_CONFIRM))
+                .setNegativeButton(strings.tr(CANCEL), null)
+                .setPositiveButton(strings.tr(REMOVE_PACK), (dialog, button) -> {
+                    if (isBusy()) return;
+                    File archive = preferences.languageArchive();
+                    if (archive.exists() && !archive.delete()) {
+                        refresh(REMOVE_PACK_FAILED, true);
+                        return;
+                    }
+                    preferences.russianGame(false);
+                    preferences.invalidateLanguageArchive();
+                    refresh(PACK_REMOVED, false);
+                }).show();
     }
 
     private void chooseLauncherLanguage() {
@@ -485,7 +562,10 @@ public final class SetupActivity extends Activity {
             final Object[] shownArgs = resultArgs;
             runOnUiThread(() -> {
                 importing = false;
-                if (request == LANGUAGE_ARCHIVE) preferences.invalidateLanguageArchive();
+                if (request == LANGUAGE_ARCHIVE) {
+                    preferences.invalidateLanguageArchive();
+                    if (!importFailed && page == LauncherScreen.RUSSIAN) preferences.russianGame(true);
+                }
                 refresh(resultMessage, importFailed, shownArgs);
             });
         }, "Imperium asset import").start();
