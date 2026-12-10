@@ -910,13 +910,13 @@ $updateCheckButton=New-Button 0 0 250
 $updateActionButton=New-Button 0 0 250
 $updateHomeButton=New-Button 0 0 240
 $updateCopy=@{
- en=@{ title='Launcher updates'; automatic='Check and download automatically'; stable='Stable only'; preview='Stable and previews'
+ en=@{ title='Launcher updates'; automatic='Check automatically'; stable='Stable only'; preview='Stable and previews'
   checkButton='Check for updates'; downloadButton='Download update'; folder='Open update folder'; notification='Launcher update'; idle='Updates are checked on GitHub.'
   'release-check'='Checking GitHub…'; current='Already up to date:'; available='Update available:'; ready='Verified ZIP ready. Open its folder and extract it to a new location:'
   download='Downloading update…'; retry='Connection interrupted; retrying…'; resolve='Connecting to GitHub…'; verify='Verifying ZIP checksum…'
   unversioned='This package has no release version. Download a versioned package from GitHub.'
   'check-error'='Could not check GitHub. Try again later.'; 'metadata-error'='GitHub has no verified Windows ZIP for this release yet.'; 'download-error'='The update could not be downloaded or verified. Try again.' }
- ru=@{ title='Обновления лаунчера'; automatic='Проверять и скачивать автоматически'; stable='Только стабильные'; preview='Стабильные и пре-релизы'
+ ru=@{ title='Обновления лаунчера'; automatic='Проверять автоматически'; stable='Только стабильные'; preview='Стабильные и пре-релизы'
   checkButton='Проверить обновления'; downloadButton='Скачать обновление'; folder='Открыть папку обновления'; notification='Обновление лаунчера'; idle='Обновления проверяются на GitHub.'
   'release-check'='Проверяем GitHub…'; current='Установлена актуальная версия:'; available='Доступно обновление:'; ready='ZIP проверен. Откройте папку и распакуйте архив в новое место:'
   download='Скачиваем обновление…'; retry='Связь прервалась, повторяем…'; resolve='Подключаемся к GitHub…'; verify='Проверяем контрольную сумму ZIP…'
@@ -1800,7 +1800,7 @@ $updateAuto.Add_CheckedChanged({
   if ($script:updateRendering) { return }
   $prefs.AutoUpdate=$updateAuto.Checked
   if ($prefs.AutoUpdate) {
-    Start-ReleaseUpdate 'stage' $true
+    Start-ReleaseUpdate 'check' $true
   } elseif ($script:updateBusy -and $script:updateAutomatic -and $script:updateProc) {
     $updateTimer.Stop()
     try { $script:updateProc.Kill() } catch {}
@@ -1815,7 +1815,7 @@ $updateChannel.Add_SelectedIndexChanged({
   if ($script:updateRendering -or $updateChannel.SelectedIndex -lt 0) { return }
   $prefs.UpdateChannel=if ($updateChannel.SelectedIndex -eq 1) {'preview'} else {'stable'}
   $script:updateReport=$null
-  if ($prefs.AutoUpdate) { Start-ReleaseUpdate 'stage' $true } else { Update-Display }
+  if ($prefs.AutoUpdate) { Start-ReleaseUpdate 'check' $true } else { Update-Display }
 })
 $updateCheckButton.Add_Click({ Start-ReleaseUpdate 'check' $false })
 $updateHomeButton.Add_Click({ Navigate 'settings' })
@@ -1831,7 +1831,7 @@ $updateActionButton.Add_Click({
     }
   } catch {}
 })
-$form.Add_Shown({ if ($prefs.AutoUpdate) { Start-ReleaseUpdate 'stage' $true } })
+$form.Add_Shown({ if ($prefs.AutoUpdate) { Start-ReleaseUpdate 'check' $true } })
 $form.Add_FormClosing({
   $updateTimer.Stop()
   if ($script:updateProc) { try { $script:updateProc.Kill() } catch {}; $script:updateProc.Dispose() }
