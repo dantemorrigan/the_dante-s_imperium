@@ -56,6 +56,11 @@ else
     (cd "$repo/scripts/build/release" && GO111MODULE=off GOOS=windows GOARCH=amd64 \
         "$go_cmd" build -p 2 -trimpath -o "$launcher" .)
 fi
+release_tag="${IMPERIUM_RELEASE_TAG:-$(git -C "$repo" describe --exact-match --match 'v[0-9]*' "$expected_source" 2>/dev/null || true)}"
+if [[ -n "$release_tag" ]]; then
+    [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid release tag" >&2; exit 1; }
+    printf '%s\n' "$release_tag" > "$stage/IMPERIUM-RELEASE.txt"
+fi
 mkdir "$stage/fonts"
 cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$stage/fonts/"
 cp "$repo"/assets/launcher-fonts/{RussoOne-Regular.ttf,LICENSE.russoone} "$stage/fonts/"

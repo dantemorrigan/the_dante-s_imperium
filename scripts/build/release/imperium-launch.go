@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -318,6 +319,8 @@ func find(base, configDir string, zero bool) string {
 }
 
 type launcherSettings struct {
+	AutoUpdate     *bool
+	UpdateChannel  string
 	UILanguage     string
 	GameLanguage   string
 	Generals       string
@@ -569,6 +572,10 @@ $prefs.Launch = $false
 if (-not $prefs.PSObject.Properties['SetupPage']) { $prefs | Add-Member NoteProperty SetupPage '' }
 if (-not $prefs.PSObject.Properties['Theme']) { $prefs | Add-Member NoteProperty Theme '' }
 if (-not $prefs.PSObject.Properties['DownloadSource']) { $prefs | Add-Member NoteProperty DownloadSource 'auto' }
+if (-not $prefs.PSObject.Properties['AutoUpdate']) { $prefs | Add-Member NoteProperty AutoUpdate $true }
+if ($null -eq $prefs.AutoUpdate) { $prefs.AutoUpdate=$true }
+if (-not $prefs.PSObject.Properties['UpdateChannel']) { $prefs | Add-Member NoteProperty UpdateChannel 'stable' }
+if ($prefs.UpdateChannel -notin @('stable','preview')) { $prefs.UpdateChannel='stable' }
 $sourceValues = @('auto','yandex','google')
 if ($prefs.DownloadSource -notin $sourceValues) { $prefs.DownloadSource = 'auto' }
 if ($prefs.Theme -ne 'light') { $prefs.Theme = 'dark' }
@@ -894,6 +901,28 @@ $intro = New-Label 0 0 600 50
 $filesCard = New-Label 0 0 300 48
 $languageCard = New-Label 0 0 300 48
 $modCard = New-Label 0 0 300 48
+$updateAuto=New-Object Windows.Forms.CheckBox
+$form.Controls.Add($updateAuto)
+$updateChannel=New-Combo 0 0
+$updateSection=New-Label 0 0 320 27
+$updateStatus=New-Label 0 0 630 58
+$updateCheckButton=New-Button 0 0 250
+$updateActionButton=New-Button 0 0 250
+$updateHomeButton=New-Button 0 0 240
+$updateCopy=@{
+ en=@{ title='Launcher updates'; automatic='Check and download automatically'; stable='Stable only'; preview='Stable and previews'
+  checkButton='Check for updates'; downloadButton='Download update'; folder='Open update folder'; notification='Launcher update'; idle='Updates are checked on GitHub.'
+  'release-check'='Checking GitHub…'; current='Already up to date:'; available='Update available:'; ready='Verified ZIP ready. Open its folder and extract it to a new location:'
+  download='Downloading update…'; retry='Connection interrupted; retrying…'; resolve='Connecting to GitHub…'; verify='Verifying ZIP checksum…'
+  unversioned='This package has no release version. Download a versioned package from GitHub.'
+  'check-error'='Could not check GitHub. Try again later.'; 'metadata-error'='GitHub has no verified Windows ZIP for this release yet.'; 'download-error'='The update could not be downloaded or verified. Try again.' }
+ ru=@{ title='Обновления лаунчера'; automatic='Проверять и скачивать автоматически'; stable='Только стабильные'; preview='Стабильные и пре-релизы'
+  checkButton='Проверить обновления'; downloadButton='Скачать обновление'; folder='Открыть папку обновления'; notification='Обновление лаунчера'; idle='Обновления проверяются на GitHub.'
+  'release-check'='Проверяем GitHub…'; current='Установлена актуальная версия:'; available='Доступно обновление:'; ready='ZIP проверен. Откройте папку и распакуйте архив в новое место:'
+  download='Скачиваем обновление…'; retry='Связь прервалась, повторяем…'; resolve='Подключаемся к GitHub…'; verify='Проверяем контрольную сумму ZIP…'
+  unversioned='В этой сборке нет номера версии. Скачайте релизную сборку с GitHub.'
+  'check-error'='Не удалось проверить GitHub. Попробуйте позже.'; 'metadata-error'='На GitHub ещё нет ZIP для Windows с контрольной суммой.'; 'download-error'='Не удалось скачать или проверить обновление. Попробуйте ещё раз.' }
+}
 $faqPanel = New-Object Windows.Forms.RichTextBox
 $faqPanel.ReadOnly = $true
 $faqPanel.DetectUrls = $false
@@ -1164,6 +1193,30 @@ function Render-Page {
       Position-Control $controlProfileHint ($left+232) ($y+17) ($width-232) 48
       $y+=76
     }
+    if ($script:page -eq 'settings') {
+      $u=$updateCopy[$prefs.UILanguage]
+      $updateSection.Text=$u.title
+      $updateSection.Font=$headingFont
+      $updateAuto.Text=$u.automatic
+      $updateAuto.Font=$bodyFont
+      $updateCheckButton.Text=$u.checkButton
+      $updateChannel.AccessibleName=$u.title
+      $script:updateRendering=$true
+      try {
+        $updateAuto.Checked=$prefs.AutoUpdate
+        $updateChannel.Items.Clear()
+        [void]$updateChannel.Items.AddRange(@($u.stable,$u.preview))
+        $updateChannel.SelectedIndex=[int]($prefs.UpdateChannel -eq 'preview')
+      } finally { $script:updateRendering=$false }
+      Position-Control $updateSection $left $y 360 28
+      Position-Control $updateAuto $left ($y+32) ([Math]::Min(350,$width-250)) 30
+      Position-Control $updateChannel ($right-230) ($y+32) 230 30
+      Position-Control $updateCheckButton $left ($y+70) 250 38
+      Position-Control $updateActionButton ($left+265) ($y+70) 250 38
+      Position-Control $updateStatus $left ($y+115) $width 52
+      Update-Display
+      $y+=178
+    }
     if ($script:page -in @('files','firestorm','settings')) {
       $sourceLabel.Text = if ($prefs.UILanguage -eq 'ru') { 'Источник загрузки' } else { 'Download source' }
       $script:sourceRendering = $true
@@ -1236,6 +1289,11 @@ function Render-Page {
         $i++
       }
       $y=$cardY+175
+      if ($script:page -eq 'home') {
+        Position-Control $updateHomeButton $left $y 250 38
+        Update-Display
+        $y+=45
+      }
     }
     if ($script:page -in @('files','russian','firestorm','settings')) {
       Position-Control $dlProgress $left $y ($width-150) 15
@@ -1671,6 +1729,113 @@ $dlCancelButton.Add_Click({
   if ($script:dlProc) { $script:dlCancelled = $true; try { $script:dlProc.Kill() } catch {} }
 })
 $form.Add_FormClosing({ if ($script:dlProc) { try { $script:dlProc.Kill() } catch {} }; $script:revealTimer.Stop() })
+$script:updateProc = $null
+$script:updateResult = $null
+$script:updateReport = $null
+$script:updateBusy = $false
+$script:updateAutomatic = $false
+$script:updateRendering = $false
+$updateTimer = New-Object Windows.Forms.Timer
+$updateTimer.Interval = 250
+function Update-Display {
+  $u=$updateCopy[$prefs.UILanguage]
+  $state=if ($script:updateReport) {$script:updateReport.stage} else {'idle'}
+  if (-not $u.ContainsKey($state)) { $state='check-error' }
+  $updateStatus.Text=$u[$state]
+  if ($script:updateReport -and $script:updateReport.version) {
+    $updateStatus.Text+='  '+$script:updateReport.version
+  }
+  if ($script:updateBusy -and $script:updateReport -and $script:updateReport.total -gt 0) {
+    $pct=[Math]::Min(100,[int](100.0*$script:updateReport.done/$script:updateReport.total))
+    $updateStatus.Text+='  '+$pct.ToString()+'%'
+  }
+  $updateCheckButton.Enabled=$updateChannel.Enabled=-not $script:updateBusy
+  $updateActionButton.Enabled=(-not $script:updateBusy) -and $state -in @('available','ready')
+  $updateActionButton.Text=if ($state -eq 'ready') {$u.folder} else {$u.downloadButton}
+  if ($script:page -eq 'home') {
+    $updateHomeButton.Text=$u.notification
+    $updateHomeButton.Visible=$state -in @('available','ready')
+  }
+}
+function Start-ReleaseUpdate([string]$mode,[bool]$automatic) {
+  if ($script:updateBusy -or -not $env:IMPERIUM_LAUNCHER_EXE -or -not $env:IMPERIUM_STATUS_FILE) { return }
+  $script:updateResult=$env:IMPERIUM_STATUS_FILE+'.update.result'
+  $script:updateProgress=$env:IMPERIUM_STATUS_FILE+'.update'
+  Remove-Item -LiteralPath $script:updateResult,$script:updateProgress -EA SilentlyContinue
+  $psi=New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName=$env:IMPERIUM_LAUNCHER_EXE
+  $psi.Arguments='--release-update '+$mode+' '+$prefs.UpdateChannel
+  $psi.EnvironmentVariables['IMPERIUM_STATUS_FILE']=$script:updateProgress
+  $psi.EnvironmentVariables['IMPERIUM_STATUS_TERMINAL_FILE']=$script:updateResult
+  $psi.UseShellExecute=$false
+  $psi.CreateNoWindow=$true
+  $script:updateAutomatic=$automatic
+  $script:updateBusy=$true
+  $script:updateReport=@{stage='release-check'}
+  try {
+    $script:updateProc=[Diagnostics.Process]::Start($psi)
+    if (-not $script:updateProc) { throw 'No updater process' }
+    $updateTimer.Start()
+  } catch {
+    $script:updateBusy=$false
+    $script:updateReport=@{stage='check-error'}
+  }
+  Update-Display
+}
+$updateTimer.Add_Tick({
+  if (-not $script:updateProc) { return }
+  if ($script:updateProc.HasExited) {
+    $updateTimer.Stop()
+    $script:updateProc.Dispose()
+    $script:updateProc=$null
+    $script:updateBusy=$false
+    try { $script:updateReport=Get-Content -LiteralPath $script:updateResult -Encoding UTF8 -Raw -EA Stop | ConvertFrom-Json }
+    catch { $script:updateReport=@{stage='check-error'} }
+  } else {
+    try { $script:updateReport=Get-Content -LiteralPath $script:updateProgress -Encoding UTF8 -Raw -EA Stop | ConvertFrom-Json } catch {}
+  }
+  Update-Display
+})
+$updateAuto.Add_CheckedChanged({
+  if ($script:updateRendering) { return }
+  $prefs.AutoUpdate=$updateAuto.Checked
+  if ($prefs.AutoUpdate) {
+    Start-ReleaseUpdate 'stage' $true
+  } elseif ($script:updateBusy -and $script:updateAutomatic -and $script:updateProc) {
+    $updateTimer.Stop()
+    try { $script:updateProc.Kill() } catch {}
+    $script:updateProc.Dispose()
+    $script:updateProc=$null
+    $script:updateBusy=$false
+    $script:updateReport=$null
+    Update-Display
+  }
+})
+$updateChannel.Add_SelectedIndexChanged({
+  if ($script:updateRendering -or $updateChannel.SelectedIndex -lt 0) { return }
+  $prefs.UpdateChannel=if ($updateChannel.SelectedIndex -eq 1) {'preview'} else {'stable'}
+  $script:updateReport=$null
+  if ($prefs.AutoUpdate) { Start-ReleaseUpdate 'stage' $true } else { Update-Display }
+})
+$updateCheckButton.Add_Click({ Start-ReleaseUpdate 'check' $false })
+$updateHomeButton.Add_Click({ Navigate 'settings' })
+$updateActionButton.Add_Click({
+  if ($script:updateBusy -or -not $script:updateReport) {return}
+  if ($script:updateReport.stage -eq 'available') { Start-ReleaseUpdate 'stage' $false; return }
+  if ($script:updateReport.stage -ne 'ready') {return}
+  try {
+    $file=[string]$script:updateReport.updateFile
+    $dir=[IO.Path]::GetDirectoryName($file)
+    if ([IO.File]::Exists($file) -and [IO.Directory]::Exists($dir)) {
+      [void][Diagnostics.Process]::Start($dir)
+    }
+  } catch {}
+})
+$form.Add_Shown({ if ($prefs.AutoUpdate) { Start-ReleaseUpdate 'stage' $true } })
+$form.Add_FormClosing({
+  $updateTimer.Stop()
+  if ($script:updateProc) { try { $script:updateProc.Kill() } catch {}; $script:updateProc.Dispose() }
+})
 Translate
 try { [void]$form.ShowDialog() } finally { $form.Dispose() }
 [Console]::WriteLine(($prefs | ConvertTo-Json -Compress))
@@ -1864,16 +2029,18 @@ func archiveClient(trusted func(*url.URL) bool) *http.Client {
 }
 
 type downloadStatus struct {
-	Type     string `json:"type"` // stage | progress | done | error
-	Stage    string `json:"stage,omitempty"`
-	Done     int64  `json:"done,omitempty"`
-	Total    int64  `json:"total,omitempty"`
-	Bps      int64  `json:"bps,omitempty"`
-	Generals string `json:"generals,omitempty"`
-	ZeroHour string `json:"zeroHour,omitempty"`
-	Pack     string `json:"pack,omitempty"`
-	Mod      string `json:"mod,omitempty"`
-	Message  string `json:"message,omitempty"`
+	Version    string `json:"version,omitempty"`
+	UpdateFile string `json:"updateFile,omitempty"`
+	Type       string `json:"type"` // stage | progress | done | error
+	Stage      string `json:"stage,omitempty"`
+	Done       int64  `json:"done,omitempty"`
+	Total      int64  `json:"total,omitempty"`
+	Bps        int64  `json:"bps,omitempty"`
+	Generals   string `json:"generals,omitempty"`
+	ZeroHour   string `json:"zeroHour,omitempty"`
+	Pack       string `json:"pack,omitempty"`
+	Mod        string `json:"mod,omitempty"`
+	Message    string `json:"message,omitempty"`
 }
 
 type statusWriter struct {
@@ -2863,7 +3030,251 @@ func packedLauncherCommand(script string, input []byte) (string, io.Reader, erro
 	return encodedPowerShell(stub), stdin, nil
 }
 
+// Imperium release downloads are staged, never executed or extracted here.
+// GitHub HTTPS authenticates the publisher endpoint; its asset digest verifies
+// the bytes in transit, but is not an Authenticode signature.
+const winUpdateRepo = "dantemorrigan/the_dante-s_imperium"
+const winUpdateAsset = "Imperium-Zero-Hour-Windows-x64.zip"
+const winUpdateMarker = "IMPERIUM-RELEASE.txt"
+const winUpdateAPI = "https://api.github.com/repos/" + winUpdateRepo + "/releases?per_page=100"
+
+type updateVersion struct {
+	core [3]uint64
+	pre  []string
+}
+
+func parseUpdateVersion(s string) (updateVersion, bool) {
+	var v updateVersion
+	if len(s) < 6 || len(s) > 85 || s[0] != 'v' {
+		return v, false
+	}
+	main, pre, hasPre := strings.Cut(s[1:], "-")
+	p := strings.Split(main, ".")
+	if len(p) != len(v.core) {
+		return v, false
+	}
+	numeric := func(s string) bool {
+		if s == "" {
+			return false
+		}
+		for _, b := range s {
+			if b < '0' || b > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	for i, n := range p {
+		if !numeric(n) || (len(n) > 1 && n[0] == '0') {
+			return v, false
+		}
+		var e error
+		if v.core[i], e = strconv.ParseUint(n, 10, 64); e != nil {
+			return v, false
+		}
+	}
+	if hasPre {
+		v.pre = strings.Split(pre, ".")
+		for _, part := range v.pre {
+			if part == "" || (len(part) > 1 && part[0] == '0' && numeric(part)) {
+				return v, false
+			}
+			for _, b := range part {
+				if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-') {
+					return v, false
+				}
+			}
+		}
+	}
+	return v, true
+}
+
+func compareUpdateVersion(a, b updateVersion) int {
+	for i := range a.core {
+		if a.core[i] < b.core[i] {
+			return -1
+		}
+		if a.core[i] > b.core[i] {
+			return 1
+		}
+	}
+	if len(a.pre) == 0 && len(b.pre) != 0 {
+		return 1
+	}
+	if len(b.pre) == 0 && len(a.pre) != 0 {
+		return -1
+	}
+	firstDigit := func(s string) bool {
+		return strings.Trim(s, "0123456789") == ""
+	}
+	for i, p := range a.pre {
+		if i >= len(b.pre) {
+			return 1
+		}
+		q := b.pre[i]
+		n, m := firstDigit(p), firstDigit(q)
+		if n && m && len(p) != len(q) {
+			if len(p) < len(q) {
+				return -1
+			}
+			return 1
+		}
+		if n != m {
+			if n {
+				return -1
+			}
+			return 1
+		}
+		if c := strings.Compare(p, q); c != 0 {
+			return c
+		}
+	}
+	if len(a.pre) < len(b.pre) {
+		return -1
+	}
+	return 0
+}
+
+type windowsReleaseAsset struct {
+	Name   string `json:"name"`
+	State  string `json:"state"`
+	Size   int64  `json:"size"`
+	Digest string `json:"digest"`
+	URL    string `json:"browser_download_url"`
+}
+
+type windowsRelease struct {
+	Tag        string                `json:"tag_name"`
+	Draft      bool                  `json:"draft"`
+	Prerelease bool                  `json:"prerelease"`
+	Assets     []windowsReleaseAsset `json:"assets"`
+}
+
+func chooseWindowsUpdate(current string, preview bool, releases []windowsRelease) (string, windowsReleaseAsset, error) {
+	floor, ok := parseUpdateVersion(current)
+	if !ok {
+		return "", windowsReleaseAsset{}, errors.New("unknown installed version")
+	}
+	var tag string
+	var a windowsReleaseAsset
+	for _, r := range releases {
+		v, ok := parseUpdateVersion(r.Tag)
+		if !ok || r.Draft || r.Prerelease != (len(v.pre) > 0) || (r.Prerelease && !preview) || compareUpdateVersion(v, floor) <= 0 {
+			continue
+		}
+		var chosen windowsReleaseAsset
+		count := 0
+		for _, asset := range r.Assets {
+			if asset.Name == winUpdateAsset {
+				count++
+				chosen = asset
+			}
+		}
+		if count == 0 {
+			continue // unrelated project release
+		}
+		// Record the latest release even if it is uploading or has malformed
+		// metadata. Never silently choose an older build in that situation.
+		tag, floor = r.Tag, v
+		a = chosen
+		if count != 1 {
+			a = windowsReleaseAsset{}
+		}
+	}
+	return tag, a, nil
+}
+
+func validWindowsUpdateAsset(tag string, a windowsReleaseAsset) bool {
+	if a.Name != winUpdateAsset || a.State != "uploaded" || a.Size <= 0 || a.Size > 1<<30 ||
+		a.URL != "https://github.com/"+winUpdateRepo+"/releases/download/"+tag+"/"+winUpdateAsset ||
+		!strings.HasPrefix(a.Digest, "sha256:") || len(a.Digest) != 71 {
+		return false
+	}
+	_, e := hex.DecodeString(a.Digest[7:])
+	return e == nil
+}
+
+func trustedWindowsUpdateCDN(u *url.URL) bool {
+	return u.Scheme == "https" && u.User == nil && (u.Port() == "" || u.Port() == "443") &&
+		(u.Hostname() == "release-assets.githubusercontent.com" || u.Hostname() == "objects.githubusercontent.com")
+}
+
+func runWindowsReleaseUpdate(mode, channel string) error {
+	st := &statusWriter{path: downloadStatusPath(), terminalPath: os.Getenv("IMPERIUM_STATUS_TERMINAL_FILE")}
+	report := func(stage, tag, file string) {
+		st.emit(downloadStatus{Type: "done", Stage: stage, Version: tag, UpdateFile: file})
+	}
+	if (mode != "check" && mode != "stage") || (channel != "stable" && channel != "preview") || runtime.GOOS != "windows" {
+		return errors.New("invalid update request")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	marker, err := os.ReadFile(filepath.Join(filepath.Dir(exe), winUpdateMarker))
+	current := strings.TrimSpace(string(marker))
+	if _, valid := parseUpdateVersion(current); err != nil || !valid {
+		report("unversioned", "", "")
+		return nil
+	}
+	st.emit(downloadStatus{Type: "stage", Stage: "release-check"})
+	api := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return errors.New("unexpected release metadata redirect")
+	}}
+	req, err := http.NewRequest(http.MethodGet, winUpdateAPI, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "Imperium-Windows-Launcher")
+	body, err := request(api, req, 4<<20)
+	if err != nil {
+		report("check-error", "", "")
+		return nil
+	}
+	var releases []windowsRelease
+	if err := json.Unmarshal(body, &releases); err != nil {
+		report("check-error", "", "")
+		return nil
+	}
+	tag, asset, err := chooseWindowsUpdate(current, channel == "preview", releases)
+	if err != nil || (tag != "" && !validWindowsUpdateAsset(tag, asset)) {
+		report("metadata-error", tag, "")
+		return nil
+	}
+	if tag == "" {
+		report("current", current, "")
+		return nil
+	}
+	if mode != "stage" {
+		report("available", tag, "")
+		return nil
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		report("download-error", tag, "")
+		return nil
+	}
+	dir := filepath.Join(cache, "Imperium Zero Hour", "Updates", tag)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		report("download-error", tag, "")
+		return nil
+	}
+	file := filepath.Join(dir, winUpdateAsset)
+	client := archiveClient(trustedWindowsUpdateCDN)
+	if err := downloadGameArchiveWith(client, func() (string, error) { return asset.URL, nil },
+		asset.Size, asset.Digest[7:], file, st); err != nil {
+		report("download-error", tag, "")
+		return nil
+	}
+	report("ready", tag, file)
+	return nil
+}
+
 func run() error {
+	if len(os.Args) == 4 && os.Args[1] == "--release-update" {
+		return runWindowsReleaseUpdate(os.Args[2], os.Args[3])
+	}
 	if len(os.Args) == 2 && os.Args[1] == "--find-local-game" {
 		root, err := gameDownloadRoot()
 		if err != nil {
