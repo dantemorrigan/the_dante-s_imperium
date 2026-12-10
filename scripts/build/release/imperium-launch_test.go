@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -538,6 +539,76 @@ func TestManagedGameRemovalOwnership(t *testing.T) {
 	}
 }
 
+func TestWindowsUpdateSelectionAndTrustedAsset(t *testing.T) {
+	makeRelease := func(tag string, preview bool) windowsRelease {
+		return windowsRelease{Tag: tag, Prerelease: preview, Assets: []windowsReleaseAsset{{
+			Name: winUpdateAsset, State: "uploaded", Size: 100, Digest: "sha256:" + strings.Repeat("a", 64),
+			URL: "https://github.com/" + winUpdateRepo + "/releases/download/" + tag + "/" + winUpdateAsset,
+		}}}
+	}
+	stable := makeRelease("v1.0.2", false)
+	draft := makeRelease("v4.0.0", false)
+	draft.Draft = true
+	noWindows := windowsRelease{Tag: "v3.0.0", Assets: []windowsReleaseAsset{{Name: "foreign.apk"}}}
+	invalid := makeRelease("lang-ru-v1", false)
+	releases := []windowsRelease{makeRelease("v1.1.0-firestorm-pre.10", true), stable,
+		draft, noWindows, invalid, makeRelease("v1.1.0-firestorm-pre.3", true)}
+	for _, row := range []struct {
+		current string
+		preview bool
+		want    string
+	}{
+		{"v1.0.1", false, "v1.0.2"},
+		{"v1.0.1", true, "v1.1.0-firestorm-pre.10"},
+		{"v1.1.0-firestorm-pre.3", false, ""},
+		{"v1.1.0-firestorm-pre.3", true, "v1.1.0-firestorm-pre.10"},
+		{"v1.1.0-firestorm-pre.10", true, ""},
+		{"v1.1.0", true, ""},
+	} {
+		got, a, err := chooseWindowsUpdate(row.current, row.preview, releases)
+		if got != row.want || err != nil || (got != "" && !validWindowsUpdateAsset(got, a)) {
+			t.Fatalf("%+v => %s, %+v, %v", row, got, a, err)
+		}
+	}
+	if _, _, err := chooseWindowsUpdate("unknown", true, releases); err == nil {
+		t.Fatal("unknown builds must never update")
+	}
+	for _, tag := range []string{"v1.1.0-..", "v1.1.0-01", "v01.1.0", "v1.1.0-../other", "v1.1.0+build"} {
+		if _, ok := parseUpdateVersion(tag); ok {
+			t.Fatalf("unexpected valid tag: %q", tag)
+		}
+	}
+	bad := stable.Assets[0]
+	bad.Digest = ""
+	if validWindowsUpdateAsset(stable.Tag, bad) {
+		t.Fatal("digest is required")
+	}
+	bad = stable.Assets[0]
+	bad.URL = strings.Replace(bad.URL, winUpdateRepo, "other/fork", 1)
+	if validWindowsUpdateAsset(stable.Tag, bad) {
+		t.Fatal("another project's asset cannot be used")
+	}
+	for _, u := range []string{"http://release-assets.githubusercontent.com/a", "https://x.release-assets.githubusercontent.com/a",
+		"https://release-assets.githubusercontent.com.evil.example/a", "https://user@release-assets.githubusercontent.com/a",
+		"https://release-assets.githubusercontent.com:8443/a"} {
+		link, err := url.Parse(u)
+		if err != nil || trustedWindowsUpdateCDN(link) {
+			t.Fatalf("allowed unwanted redirect %q (%v)", u, err)
+		}
+	}
+}
+
+func TestWindowsUpdateSettingsPersist(t *testing.T) {
+	dir := t.TempDir()
+	auto := false
+	if err := saveLauncherSettings(dir, launcherSettings{AutoUpdate: &auto, UpdateChannel: "preview"}); err != nil {
+		t.Fatal(err)
+	}
+	s := loadLauncherSettings(t.TempDir(), dir)
+	if s.AutoUpdate == nil || *s.AutoUpdate || s.UpdateChannel != "preview" {
+		t.Fatalf("update settings not saved: %+v", s)
+	}
+}
 func TestWindowsLauncherImportedFilesUseManageAction(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires WinForms")
@@ -562,6 +633,10 @@ func TestWindowsLauncherImportedFilesUseManageAction(t *testing.T) {
 $script:managedClicked = $false
 function Show-GameFiles { $script:managedClicked = $true }
 function Start-Download([string]$kind) { throw 'Installed files must not be downloaded again' }
+$script:updateCalls=@()
+function Start-ReleaseUpdate([string]$mode,[bool]$automatic) {
+  $script:updateCalls+=($mode+':'+$automatic+':'+$prefs.UpdateChannel)
+}
 $form.Add_Shown({
   try {
     if ($script:page -ne 'home' -or -not $playButton.Enabled) { throw 'Existing player did not see a ready home' }
@@ -572,6 +647,13 @@ $form.Add_Shown({
     if ($controlProfileCombo.Visible) { throw 'Control profile should only appear in Settings' }
     $settingsButton.PerformClick()
     if (-not $controlProfileCombo.Visible -or $controlProfileCombo.Text -ne 'Modern') { throw 'Modern profile is not the Settings default' }
+    if (-not $updateAuto.Visible -or -not $updateAuto.Checked -or $updateChannel.SelectedIndex -ne 0) { throw 'Launcher update defaults missing in Settings' }
+    if ($script:updateCalls -notcontains 'stage:True:stable') { throw 'No background update on launch' }
+    $updateAuto.Checked=$false
+    $updateChannel.SelectedIndex=1
+    $updateCheckButton.PerformClick()
+    if ($prefs.AutoUpdate -or $prefs.UpdateChannel -ne 'preview' -or
+      $script:updateCalls -notcontains 'check:False:preview') { throw 'Manual update check ignored channel or toggle' }
     $controlProfileCombo.SelectedIndex=1
     if ($prefs.ControlProfile -ne 'classic' -or $controlProfileHint.Text -notmatch 'Arrows') { throw 'Classic profile not applied' }
     if (-not $dlGameButton.Enabled -or $dlGameButton.Text -ne $copy.en.gameReady) { throw 'Missing Manage button' }
