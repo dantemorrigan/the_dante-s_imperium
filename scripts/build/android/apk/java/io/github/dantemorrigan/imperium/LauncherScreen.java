@@ -24,6 +24,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 
 import static io.github.dantemorrigan.imperium.LauncherStrings.Key.*;
@@ -67,6 +68,10 @@ final class LauncherScreen {
     private final Button next, previous, skip, fullscreen, controlProfileButton;
     private final TextView controlProfileHint;
     private final Button sourcePicker;
+    private final Switch updateAuto;
+    private final TextView updateStatus;
+    private final Button updateChannel, updateCheck, updateAction, updateBadge;
+    private boolean applyingUpdateState;
     private static final String[] SOURCES = {"auto", "yandex", "google"};
     private static final LauncherStrings.Key[] SOURCE_LABELS = {SOURCE_AUTO, SOURCE_YANDEX, SOURCE_GOOGLE};
     private final View[] stepMarks = new View[6];
@@ -103,7 +108,8 @@ final class LauncherScreen {
             Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles,
             Runnable toggleOfsAction, Runnable startOfsDownload, Runnable removeOfsAction,
             Runnable removePackAction, Runnable toggleFullscreen, boolean lightTheme, Runnable toggleTheme,
-            Runnable chooseControlProfile,
+            Runnable chooseControlProfile, java.util.function.Consumer<Boolean> toggleAutoUpdate,
+            Runnable chooseUpdateChannel, Runnable checkUpdates, Runnable applyUpdate,
             java.util.function.IntConsumer navigate) {
         this.context = context;
         this.strings = strings;
@@ -276,6 +282,9 @@ final class LauncherScreen {
         add(secondaryColumn, button(strings.tr(OPEN_SETTINGS), () -> navigate.accept(SETTINGS), false), 12);
         add(secondaryColumn, button(strings.tr(FAQ), () -> navigate.accept(FAQ_PAGE), false), 7);
 
+        updateBadge = button("", () -> navigate.accept(SETTINGS), false);
+        updateBadge.setVisibility(View.GONE);
+        add(secondaryColumn, updateBadge, 7);
         sourcePicker = button(sourcePickerLabel(), this::chooseDownloadSource, false);
         settingsHeader = panel();
         add(settingsHeader, heading(OPEN_SETTINGS), 0);
@@ -293,6 +302,25 @@ final class LauncherScreen {
         controlProfileHint = text("", 14, palette.muted(), sans);
         add(settingsHeader, controlProfileHint, 4);
         add(settingsHeader, text(strings.tr(CONTROL_TOUCH_UNCHANGED), 13, palette.muted(), sans), 4);
+        add(settingsHeader, tag(strings.tr(UPDATE_TITLE), palette.accent()), 14);
+        updateAuto = new Switch(context);
+        updateAuto.setText(strings.tr(UPDATE_AUTO_CHECK));
+        updateAuto.setTextColor(palette.ink());
+        updateAuto.setMinHeight(dp(48));
+        updateAuto.setOnCheckedChangeListener((control, enabled) -> {
+            if (!applyingUpdateState) toggleAutoUpdate.accept(enabled);
+        });
+        add(settingsHeader, updateAuto, 6);
+        updateChannel = button("", chooseUpdateChannel, false);
+        add(settingsHeader, updateChannel, 6);
+        updateCheck = button(strings.tr(UPDATE_CHECK), checkUpdates, false);
+        add(settingsHeader, updateCheck, 6);
+        updateStatus = text("", 14, palette.muted(), sans);
+        updateStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        add(settingsHeader, updateStatus, 6);
+        updateAction = button("", applyUpdate, false);
+        add(settingsHeader, updateAction, 6);
+        add(settingsHeader, text(strings.tr(UPDATE_HELP), 13, palette.muted(), sans), 4);
         welcomeFaq = button(strings.tr(FAQ), () -> navigate.accept(FAQ_PAGE), false);
 
         faqContent = panel();
@@ -634,6 +662,22 @@ final class LauncherScreen {
         view.setTextColor(color);
         view.setLineSpacing(dp(2), 1f);
         return view;
+    }
+
+    void setReleaseUpdate(boolean automatic, boolean previews, boolean allowChanges, boolean canCheck, String status,
+            String action, boolean canAct, String available) {
+        applyingUpdateState = true;
+        updateAuto.setChecked(automatic);
+        applyingUpdateState = false;
+        updateChannel.setEnabled(allowChanges);
+        updateChannel.setText(strings.tr(UPDATE_CHANNEL, strings.tr(previews ? UPDATE_PREVIEW : UPDATE_STABLE)));
+        updateCheck.setEnabled(canCheck);
+        updateStatus.setText(status);
+        updateAction.setVisibility(action == null ? View.GONE : View.VISIBLE);
+        if (action != null) updateAction.setText(action);
+        updateAction.setEnabled(canAct);
+        updateBadge.setVisibility(available == null ? View.GONE : View.VISIBLE);
+        if (available != null) updateBadge.setText(available);
     }
 
     private Button button(String label, Runnable tapped, boolean primary) {

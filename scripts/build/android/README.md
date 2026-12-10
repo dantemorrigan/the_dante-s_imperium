@@ -51,3 +51,21 @@ starting again from the launcher. Check manual imports remain untouched.
   at normal speed to both result screens, with no crash or desync.
 - Tested SwiftShader, GFXStream/MoltenVK and Lavapipe emulator modes do not
   expose `VK_EXT_robustness2` to the guest. The tested physical Adreno does.
+
+### Launcher updates
+
+**Settings → Updates** has a persistent background-check toggle, a stable or
+stable+preview channel, and a manual check. A new APK is downloaded only on
+request. The launcher checks the pinned GitHub repository, the approved ARM64
+asset name, GitHub's SHA-256, its package ID, the exact version, and the same
+signing certificate as the installed app. Installation goes through Android's
+standard installer and needs user confirmation (and, if not already granted,
+per-app permission to start installs). Original game files, mods and saves are
+not part of the update.
+
+Publisher contract: give each updater-visible revision a **new semantic release
+tag** (for example `v1.1.0-firestorm-pre.3`), set the APK versionName to that tag
+without `v`, increment versionCode, and sign with the same production certificate.
+Use `Imperium-Zero-Hour-Android-arm64.apk` or the supported preview name
+`Imperium-Zero-Hour-Android-arm64-Firestorm.apk`. Drafts, unsigned/mismatched
+packages, same-tag asset replacements and downgrades are not offered.

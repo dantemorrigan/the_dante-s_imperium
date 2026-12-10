@@ -52,6 +52,11 @@ final class LauncherPreferences {
     }
     void downloadSource(String source) { preferences.edit().putString("archive-download-source", source).apply(); }
 
+    boolean autoUpdate() { return preferences.getBoolean("release-check-on-open", true); }
+    void autoUpdate(boolean enabled) { preferences.edit().putBoolean("release-check-on-open", enabled).apply(); }
+    boolean includePreviews(boolean defaultPreview) { return preferences.getBoolean("release-channel-include-previews", defaultPreview); }
+    void setIncludePreviews(boolean enabled) { preferences.edit().putBoolean("release-channel-include-previews", enabled).apply(); }
+
     boolean lightTheme() { return preferences.getBoolean("launcher-light-theme", false); }
     void lightTheme(boolean enabled) { preferences.edit().putBoolean("launcher-light-theme", enabled).apply(); }
     boolean fullscreen() { return preferences.getBoolean("launcher-fullscreen", false); }

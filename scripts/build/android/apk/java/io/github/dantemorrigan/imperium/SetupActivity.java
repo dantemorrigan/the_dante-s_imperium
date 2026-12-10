@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
+import android.provider.Settings;
 import android.provider.DocumentsContract.Document;
 import android.view.View;
 import android.view.WindowInsets;
@@ -42,6 +43,12 @@ public final class SetupActivity extends Activity {
     private LauncherScreen screen;
     private LauncherPreferences preferences;
     private LauncherStrings strings;
+    private LauncherUpdates updater;
+    private LauncherUpdates.Update releaseUpdate;
+    private File stagedUpdate;
+    private Key updateMessage;
+    private Object[] updateMessageArgs = {};
+    private boolean checkingUpdate, downloadingUpdate;
     private Key detail;
     private Object[] detailArgs = {};
     private boolean detailFailed;
@@ -57,6 +64,7 @@ public final class SetupActivity extends Activity {
         super.onCreate(state);
         logRendererDiagnostics();
         preferences = new LauncherPreferences(this);
+        updater = new LauncherUpdates(this);
         boolean installed = ready(GENERALS) && ready(ZERO_HOUR);
         page = preferences.setupStep(installed);
         if (page < LauncherScreen.LANGUAGE || page > LauncherScreen.HOME) page = LauncherScreen.LANGUAGE;
@@ -74,7 +82,8 @@ public final class SetupActivity extends Activity {
                 this::downloadGame, this::cancelGameDownload, this::showGameFiles,
                 this::toggleOFS, this::downloadOFS, this::confirmRemoveOFS,
                 this::confirmRemoveLanguage, this::toggleFullscreen, preferences.lightTheme(), this::toggleTheme,
-                this::chooseControlProfile, this::navigate);
+                this::chooseControlProfile, this::toggleAutoUpdate, this::chooseUpdateChannel,
+                () -> checkReleaseUpdates(true), this::downloadOrInstallUpdate, this::navigate);
         ScrollView scroll = screen.view();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             scroll.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -464,6 +473,131 @@ public final class SetupActivity extends Activity {
         } else {
             updateScreen();
         }
+        if (preferences.autoUpdate() && stagedUpdate == null) checkReleaseUpdates(false);
+    }
+
+    private boolean previewsEnabled() {
+        return preferences.includePreviews(updater.isPreviewBuild());
+    }
+
+    private void toggleAutoUpdate(boolean enabled) {
+        preferences.autoUpdate(enabled);
+        if (enabled) checkReleaseUpdates(false);
+    }
+
+    private void chooseUpdateChannel() {
+        if (checkingUpdate || downloadingUpdate) return;
+        new AlertDialog.Builder(dialogContext()).setTitle(strings.tr(UPDATE_TITLE))
+                .setSingleChoiceItems(new String[]{strings.tr(UPDATE_STABLE), strings.tr(UPDATE_PREVIEW)},
+                        previewsEnabled() ? 1 : 0, (dialog, selected) -> {
+                            dialog.dismiss();
+                            if (previewsEnabled() == (selected == 1)) return;
+                            preferences.setIncludePreviews(selected == 1);
+                            releaseUpdate = null;
+                            stagedUpdate = null;
+                            updateMessage = null;
+                            if (preferences.autoUpdate()) checkReleaseUpdates(false);
+                            else renderUpdate();
+                        }).setNegativeButton(strings.tr(CANCEL), null).show();
+    }
+
+    private void renderUpdate() {
+        if (screen == null || isDestroyed()) return;
+        String current = strings.tr(UPDATE_INSTALLED, updater.installedVersion());
+        String available = releaseUpdate == null ? null : strings.tr(UPDATE_AVAILABLE, releaseUpdate.tag);
+        String action = releaseUpdate == null ? null : strings.tr(stagedUpdate == null ? UPDATE_DOWNLOAD : UPDATE_INSTALL);
+        String detailText = updateMessage == null ? available : strings.tr(updateMessage, updateMessageArgs);
+        screen.setReleaseUpdate(preferences.autoUpdate(), previewsEnabled(), !checkingUpdate && !downloadingUpdate,
+                !checkingUpdate && !downloadingUpdate, detailText == null ? current : current + "\n" + detailText,
+                action, !checkingUpdate && !downloadingUpdate && !isBusy(), available);
+    }
+
+    private void setUpdateMessage(Key message, Object... args) {
+        updateMessage = message;
+        updateMessageArgs = args;
+        renderUpdate();
+    }
+
+    private void checkReleaseUpdates(boolean manual) {
+        if (checkingUpdate || downloadingUpdate) return;
+        checkingUpdate = true;
+        boolean previews = previewsEnabled();
+        if (manual) setUpdateMessage(UPDATE_CHECKING);
+        else renderUpdate();
+        LauncherUpdates.WORKER.execute(() -> {
+            try {
+                LauncherUpdates.Update found = updater.check(previews);
+                runOnUiThread(() -> {
+                    checkingUpdate = false;
+                    if (!manual && !preferences.autoUpdate()) { renderUpdate(); return; }
+                    if (found == null || releaseUpdate == null || !releaseUpdate.hash.equals(found.hash)) stagedUpdate = null;
+                    releaseUpdate = found;
+                    if (found == null) setUpdateMessage(manual ? UPDATE_LATEST : null);
+                    else if (stagedUpdate != null) setUpdateMessage(UPDATE_INSTALL_READY);
+                    else setUpdateMessage(UPDATE_AVAILABLE, found.tag);
+                });
+            } catch (Exception e) {
+                // Do not log request/redirect URLs, which can carry CDN credentials.
+                runOnUiThread(() -> {
+                    checkingUpdate = false;
+                    if (manual) setUpdateMessage(UPDATE_CHECK_FAILED);
+                    else renderUpdate();
+                });
+            }
+        });
+    }
+
+    private void downloadOrInstallUpdate() {
+        if (releaseUpdate == null || checkingUpdate || downloadingUpdate || isBusy()) return;
+        if (stagedUpdate != null && stagedUpdate.isFile()) {
+            showAndroidInstaller();
+            return;
+        }
+        stagedUpdate = null;
+        downloadingUpdate = true;
+        LauncherUpdates.Update target = releaseUpdate;
+        setUpdateMessage(UPDATE_DOWNLOADING, 0);
+        LauncherUpdates.WORKER.execute(() -> {
+            try {
+                File verified = updater.stage(target, percent ->
+                        runOnUiThread(() -> setUpdateMessage(UPDATE_DOWNLOADING, percent)));
+                runOnUiThread(() -> {
+                    downloadingUpdate = false;
+                    stagedUpdate = verified;
+                    setUpdateMessage(UPDATE_INSTALL_READY);
+                });
+            } catch (Exception failure) {
+                runOnUiThread(() -> {
+                    downloadingUpdate = false;
+                    setUpdateMessage(UPDATE_DOWNLOAD_FAILED);
+                });
+            }
+        });
+    }
+
+    private void showAndroidInstaller() {
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(dialogContext()).setTitle(strings.tr(UPDATE_INSTALL))
+                    .setMessage(strings.tr(UPDATE_ALLOW_INSTALL))
+                    .setNegativeButton(strings.tr(CANCEL), null)
+                    .setPositiveButton(strings.tr(UPDATE_OPEN_SETTINGS), (d, index) -> {
+                        try {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (ActivityNotFoundException | SecurityException e) {
+                            setUpdateMessage(UPDATE_INSTALL_FAILED);
+                        }
+                    }).show();
+            return;
+        }
+        Intent installer = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(UpdateApkProvider.uri(this, stagedUpdate), LauncherUpdates.APK_MIME)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(installer);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            setUpdateMessage(UPDATE_INSTALL_FAILED);
+        }
     }
 
     // Print only recent renderer warnings, for a failed LAN QA launch.
@@ -528,6 +662,7 @@ public final class SetupActivity extends Activity {
         if (isDestroyed() || screen == null) return;
         boolean zhReady = ready(ZERO_HOUR);
         screen.setControlProfile(preferences.controlProfile(), isBusy());
+        renderUpdate();
         screen.update(ready(GENERALS), zhReady, zhReady && moviesReady(),
                 isBusy(), launching, detailFailed,
                 detail == null ? null : strings.tr(detail, detailArgs),
