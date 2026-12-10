@@ -625,7 +625,8 @@ private enum LauncherPage: Int, Hashable {
             do {
                 let lease = try await MacUpdateInstall.continueAfterApproval(pending, protectedPaths: protected)
                 guard pendingSystemApproval?.folder == pending.folder else { return }
-                prefs.removeObject(forKey: MacUpdateInstall.pendingPreference)
+                // Restore this same pending update if the helper has to put
+                // the old app back. The new app clears the obsolete ticket.
                 pendingSystemApproval = nil
                 updateLease = lease
                 NSApp.terminate(nil)

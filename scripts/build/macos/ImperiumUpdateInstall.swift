@@ -384,8 +384,8 @@ enum MacUpdateInstall {
                 : "The previous build is in the recovery folder. Your game data was not changed."
         } else if error == .systemLaunch {
             alert.informativeText = russian
-                ? "macOS не запустила новую сборку. Старая сборка возвращена. Проверьте раздел «Конфиденциальность и безопасность» или установите подписанную сборку с GitHub обычным способом."
-                : "macOS did not launch the new build. The previous build is restored. Check Privacy & Security, or install the signed release from GitHub normally."
+                ? "macOS не запустила новую сборку. Старая сборка возвращена. Повторить попытку можно в настройках Imperium, в разделе «Обновления»."
+                : "macOS did not launch the new build. The previous build is restored. To retry, open Imperium Settings → Updates."
         } else {
             alert.informativeText = russian
                 ? "Обновление не применено. Закройте другие окна игры и проверьте, что приложение доступно для записи."
