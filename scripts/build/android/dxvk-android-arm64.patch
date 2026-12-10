@@ -50,6 +50,92 @@ index f0c0921c..20634506 100644
      }
      catch (const DxvkError& e) {
        Logger::err(e.message());
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index b6a61c6d..285adf4d 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -1085,6 +1085,8 @@ namespace dxvk {
+     const VkBufferCreateInfo&         createInfo,
+     const DxvkAllocationInfo&         allocationInfo,
+     const DxvkBufferImportInfo&       importInfo) {
++    // The allocation pool is shared with the render and presentation threads.
++    std::unique_lock lock(m_mutex);
+     Rc<DxvkResourceAllocation> allocation = m_allocationPool.create(this, nullptr);
+     allocation->m_flags.set(DxvkAllocationFlag::Imported);
+     allocation->m_resourceCookie = allocation->m_resourceCookie;
+@@ -1104,6 +1106,8 @@ namespace dxvk {
+     const VkImageCreateInfo&          createInfo,
+     const DxvkAllocationInfo&         allocationInfo,
+           VkImage                     imageHandle) {
++    // The allocation pool is shared with the render and presentation threads.
++    std::unique_lock lock(m_mutex);
+     Rc<DxvkResourceAllocation> allocation = m_allocationPool.create(this, nullptr);
+     allocation->m_flags.set(DxvkAllocationFlag::Imported);
+     allocation->m_resourceCookie = allocation->m_resourceCookie;
+@@ -1359,6 +1363,8 @@ namespace dxvk {
+   DxvkResourceAllocation* DxvkMemoryAllocator::createAllocation(
+           DxvkSparsePageTable*  sparsePageTable,
+     const DxvkAllocationInfo&   allocationInfo) {
++    // The allocation pool is shared with the render and presentation threads.
++    std::unique_lock lock(m_mutex);
+     auto allocation = m_allocationPool.create(this, nullptr);
+     allocation->m_resourceCookie = allocationInfo.resourceCookie;
+     allocation->m_sparsePageTable = sparsePageTable;
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index 38b8a2d6..d154aee2 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -104,15 +104,25 @@ namespace dxvk {
+         sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
+     }
+ 
++#if defined(__ANDROID__)
++    // On Android landscape surfaces with IDENTITY preTransform, SurfaceFlinger
++    // rotates the swapchain in hardware and returns VK_SUBOPTIMAL_KHR on every
++    // frame. Treating VK_SUBOPTIMAL_KHR as fatal causes a 60x/s swapchain
++    // recreate storm and destabilizes background/resume transitions.
++    const bool acquireNeedsRecreate = (m_acquireStatus != VK_SUCCESS && m_acquireStatus != VK_SUBOPTIMAL_KHR);
++#else
++    const bool acquireNeedsRecreate = (m_acquireStatus != VK_SUCCESS);
++#endif
++
+     // This is a normal occurence, but may be useful for
+     // debugging purposes in case WSI goes wrong somehow.
+-    if (m_acquireStatus != VK_SUCCESS && m_swapchain)
++    if (acquireNeedsRecreate && m_swapchain)
+       Logger::info(str::format("Presenter: Got ", m_acquireStatus, ", recreating swapchain"));
+ 
+     // If the swap chain is out of date, recreate it and retry. It
+     // is possible that we do not get a new swap chain here, e.g.
+     // because the window is minimized.
+-    if (m_acquireStatus != VK_SUCCESS || !m_swapchain) {
++    if (acquireNeedsRecreate || !m_swapchain) {
+       VkResult vr = recreateSwapChain();
+ 
+       if (vr == VK_NOT_READY && hasSwapchain)
+@@ -232,7 +242,12 @@ namespace dxvk {
+ 
+     // On a successful present, try to acquire next image already, in
+     // order to hide potential delays from the application thread.
+-    if (status == VK_SUCCESS) {
++#if defined(__ANDROID__)
++    const bool presentOk = (status == VK_SUCCESS || status == VK_SUBOPTIMAL_KHR);
++#else
++    const bool presentOk = (status == VK_SUCCESS);
++#endif
++    if (presentOk) {
+       PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
+       waitForSwapchainFence(nextSync);
+ 
+@@ -245,7 +260,7 @@ namespace dxvk {
+     // There is no guarantee that suboptimal state is returned by both functions.
+     std::lock_guard lock(m_surfaceMutex);
+ 
+-    if (status != VK_SUCCESS) {
++    if (!presentOk) {
+       Logger::info(str::format("Presenter: Got ", status, ", recreating swapchain"));
+ 
+       m_dirtySwapchain = true;
 diff --git a/src/util/log/log.cpp b/src/util/log/log.cpp
 index 2fca3eca..cb98a022 100644
 --- a/src/util/log/log.cpp
@@ -109,33 +195,3 @@ index f6efd761..2de39f4b 100644
    }
  
  }
-diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
---- a/src/dxvk/dxvk_memory.cpp
-+++ b/src/dxvk/dxvk_memory.cpp
-@@ -1085,6 +1085,8 @@
-     const VkBufferCreateInfo&         createInfo,
-     const DxvkAllocationInfo&         allocationInfo,
-     const DxvkBufferImportInfo&       importInfo) {
-+    // The allocation pool is shared with the render and presentation threads.
-+    std::unique_lock lock(m_mutex);
-     Rc<DxvkResourceAllocation> allocation = m_allocationPool.create(this, nullptr);
-     allocation->m_flags.set(DxvkAllocationFlag::Imported);
-     allocation->m_resourceCookie = allocation->m_resourceCookie;
-@@ -1104,6 +1106,8 @@
-     const VkImageCreateInfo&          createInfo,
-     const DxvkAllocationInfo&         allocationInfo,
-           VkImage                     imageHandle) {
-+    // The allocation pool is shared with the render and presentation threads.
-+    std::unique_lock lock(m_mutex);
-     Rc<DxvkResourceAllocation> allocation = m_allocationPool.create(this, nullptr);
-     allocation->m_flags.set(DxvkAllocationFlag::Imported);
-     allocation->m_resourceCookie = allocation->m_resourceCookie;
-@@ -1359,6 +1363,8 @@
-   DxvkResourceAllocation* DxvkMemoryAllocator::createAllocation(
-           DxvkSparsePageTable*  sparsePageTable,
-     const DxvkAllocationInfo&   allocationInfo) {
-+    // The allocation pool is shared with the render and presentation threads.
-+    std::unique_lock lock(m_mutex);
-     auto allocation = m_allocationPool.create(this, nullptr);
-     allocation->m_resourceCookie = allocationInfo.resourceCookie;
-     allocation->m_sparsePageTable = sparsePageTable;

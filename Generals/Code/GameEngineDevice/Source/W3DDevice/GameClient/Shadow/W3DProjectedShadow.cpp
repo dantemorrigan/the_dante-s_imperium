@@ -243,6 +243,10 @@ void W3DProjectedShadowManager::reset()
 	DEBUG_ASSERTCRASH(m_shadowList == nullptr, ("Reset of non-empty projected shadow list"));
 	DEBUG_ASSERTCRASH(m_decalList == nullptr, ("Reset of non-empty projected decal list"));
 
+	// GeneralsX @bugfix Antigravity 10/12/2026 Release any remaining shadows before freeing shadow textures so stale entries cannot survive across map transitions.
+	if (m_shadowList != nullptr || m_decalList != nullptr)
+		removeAllShadows();
+
 	m_W3DShadowTextureManager->freeAllTextures();
 
 }
@@ -1491,7 +1495,8 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 						lastShadowType=shadow->m_type;
 					}
 					///@todo: may need to fix this if shadows are large enough to be seen while object is not visible
-					if (shadow->m_robj->Is_Really_Visible() || isShownOffScreen(shadow->m_robj))
+					// GeneralsX @bugfix Antigravity 10/12/2026 Guard against null render object before visibility check.
+					if (shadow->m_robj && (shadow->m_robj->Is_Really_Visible() || isShownOffScreen(shadow->m_robj)))
 					{
 						//queueSimpleDecal(shadow);
 						queueDecal(shadow);	//only draw shadow if casting object is visible or casting onto screen
@@ -2184,6 +2189,11 @@ void W3DProjectedShadowManager::removeShadow (W3DProjectedShadow *shadow)
 			}
 		}
 	}
+
+	// GeneralsX @bugfix Antigravity 10/12/2026 Reset prev_shadow before scanning m_shadowList.
+	// Combined flags (SHADOW_DECAL | SHADOW_ALPHA_DECAL) live in m_shadowList, so scanning m_decalList first left
+	// prev_shadow pointing to m_decalList's tail and corrupted both lists + leaked freed head nodes in m_shadowList.
+	prev_shadow = nullptr;
 
 	//search for this shadow
 	for( next_shadow = m_shadowList; next_shadow; prev_shadow=next_shadow, next_shadow = next_shadow->m_next )

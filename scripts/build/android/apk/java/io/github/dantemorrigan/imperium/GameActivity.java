@@ -198,7 +198,11 @@ public final class GameActivity extends SDLActivity {
         java.util.Collections.addAll(arguments, "-setCwd", root.getAbsolutePath(),
                 "-generalsAssetPath", preferences.gameFolder("Generals").getAbsolutePath(),
                 "-assetPath", preferences.gameFolder("GeneralsZH").getAbsolutePath());
-        if (preferences.russianGame()) {
+        if (preferences.ofsEnabled() && preferences.hasValidOFS()) {
+            // Operation Firestorm Alpha 0.3.18 is English-only; omit vanilla Russian pack so mod strings/audio stay intact.
+            arguments.add("-mod");
+            arguments.add(preferences.ofsFolder().getAbsolutePath());
+        } else if (preferences.russianGame()) {
             arguments.add("-imperium-language-pack");
             arguments.add(preferences.languageArchive().getAbsolutePath());
         }

@@ -243,6 +243,10 @@ void W3DProjectedShadowManager::reset()
 	DEBUG_ASSERTCRASH(m_shadowList == nullptr, ("Reset of non-empty projected shadow list"));
 	DEBUG_ASSERTCRASH(m_decalList == nullptr, ("Reset of non-empty projected decal list"));
 
+	// GeneralsX @bugfix Antigravity 10/12/2026 Release any remaining shadows before freeing shadow textures so stale entries cannot survive across map transitions.
+	if (m_shadowList != nullptr || m_decalList != nullptr)
+		removeAllShadows();
+
 	m_W3DShadowTextureManager->freeAllTextures();
 
 }
@@ -1492,7 +1496,8 @@ Int W3DProjectedShadowManager::renderShadows(RenderInfoClass & rinfo)
 						lastShadowType=shadow->m_type;
 					}
 					///@todo: may need to fix this if shadows are large enough to be seen while object is not visible
-					if (shadow->m_robj->Is_Really_Visible() || isShownOffScreen(shadow->m_robj))
+					// GeneralsX @bugfix Antigravity 10/12/2026 Guard against null render object before visibility check.
+					if (shadow->m_robj && (shadow->m_robj->Is_Really_Visible() || isShownOffScreen(shadow->m_robj)))
 					{
 						//queueSimpleDecal(shadow);
 						queueDecal(shadow);	//only draw shadow if casting object is visible or casting onto screen
@@ -1656,14 +1661,15 @@ Shadow* W3DProjectedShadowManager::addDecal(Shadow::ShadowTypeInfo *shadowInfo)
 	{
 		//Adding a new decal texture
 		TextureClass *w3dTexture=WW3DAssetManager::Get_Instance()->Get_Texture(texture_name);
+		DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture: %s",texture_name));
+
+		// GeneralsX @bugfix Antigravity 10/12/2026 Check null texture before configuring filter state.
+		if (!w3dTexture)
+			return nullptr;
+
 		w3dTexture->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		w3dTexture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		w3dTexture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_NONE);
-
-		DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture: %s",texture_name));
-
-		if (!w3dTexture)
-			return nullptr;
 
 		st = NEW W3DShadowTexture;	// poolify
 		SET_REF_OWNER( st );
@@ -1763,14 +1769,15 @@ Shadow* W3DProjectedShadowManager::addDecal(RenderObjClass *robj, Shadow::Shadow
 	{
 		//Adding a new decal texture
 		TextureClass *w3dTexture=WW3DAssetManager::Get_Instance()->Get_Texture(texture_name);
+		DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture: %s",texture_name));
+
+		// GeneralsX @bugfix Antigravity 10/12/2026 Check null texture before configuring filter state.
+		if (!w3dTexture)
+			return nullptr;
+
 		w3dTexture->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		w3dTexture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		w3dTexture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_NONE);
-
-		DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture: %s",texture_name));
-
-		if (!w3dTexture)
-			return nullptr;
 
 		st = NEW W3DShadowTexture;
 		SET_REF_OWNER( st );
@@ -1901,14 +1908,15 @@ W3DProjectedShadow* W3DProjectedShadowManager::addShadow(RenderObjClass *robj, S
 				{
 					//need to add this texture without creating it from a real renderobject
 					TextureClass *w3dTexture=WW3DAssetManager::Get_Instance()->Get_Texture(texture_name);
+					DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture"));
+
+					// GeneralsX @bugfix Antigravity 10/12/2026 Check null texture before configuring filter state.
+					if (!w3dTexture)
+						return nullptr;
+
 					w3dTexture->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 					w3dTexture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 					w3dTexture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_NONE);
-
-					DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture"));
-
-					if (!w3dTexture)
-						return nullptr;
 
 					st = NEW W3DShadowTexture;	// poolify
 					SET_REF_OWNER( st );
@@ -2092,14 +2100,15 @@ W3DProjectedShadow* W3DProjectedShadowManager::createDecalShadow(Shadow::ShadowT
 	{
 		//need to add this texture without creating it from a real renderobject
 		TextureClass *w3dTexture=WW3DAssetManager::Get_Instance()->Get_Texture(texture_name);
+		DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture"));
+
+		// GeneralsX @bugfix Antigravity 10/12/2026 Check null texture before configuring filter state.
+		if (!w3dTexture)
+			return nullptr;
+
 		w3dTexture->Get_Filter().Set_U_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		w3dTexture->Get_Filter().Set_V_Addr_Mode(TextureFilterClass::TEXTURE_ADDRESS_CLAMP);
 		w3dTexture->Get_Filter().Set_Mip_Mapping(TextureFilterClass::FILTER_TYPE_NONE);
-
-		DEBUG_ASSERTCRASH(w3dTexture != nullptr, ("Could not load decal texture"));
-
-		if (!w3dTexture)
-			return nullptr;
 
 		st = NEW W3DShadowTexture;	// poolify
 		SET_REF_OWNER( st );
@@ -2185,6 +2194,11 @@ void W3DProjectedShadowManager::removeShadow (W3DProjectedShadow *shadow)
 		}
 	}
 
+	// GeneralsX @bugfix Antigravity 10/12/2026 Reset prev_shadow before scanning m_shadowList.
+	// Combined flags (SHADOW_DECAL | SHADOW_ALPHA_DECAL) live in m_shadowList, so scanning m_decalList first left
+	// prev_shadow pointing to m_decalList's tail and corrupted both lists + leaked freed head nodes in m_shadowList.
+	prev_shadow = nullptr;
+
 	//search for this shadow
 	for( next_shadow = m_shadowList; next_shadow; prev_shadow=next_shadow, next_shadow = next_shadow->m_next )
 	{
@@ -2232,18 +2246,14 @@ void W3DProjectedShadowManager::removeAllShadows()
 
 void W3DProjectedShadowManager::updateShadowNumbers(ShadowType shadowType, Int addNum)
 {
-	switch (shadowType)
+	// GeneralsX @bugfix Antigravity 10/12/2026 Support combined shadow flags (e.g. SHADOW_DECAL | SHADOW_ALPHA_DECAL) via bitmask checks.
+	if (shadowType & (SHADOW_DECAL | SHADOW_ALPHA_DECAL | SHADOW_ADDITIVE_DECAL))
 	{
-		case SHADOW_DECAL:
-		case SHADOW_ALPHA_DECAL:
-		case SHADOW_ADDITIVE_DECAL:
-			m_numDecalShadows += addNum;
-			break;
-		case SHADOW_PROJECTION:
-			m_numProjectionShadows += addNum;
-			break;
-		default:
-			break;
+		m_numDecalShadows += addNum;
+	}
+	else if (shadowType & (SHADOW_PROJECTION | SHADOW_DYNAMIC_PROJECTION))
+	{
+		m_numProjectionShadows += addNum;
 	}
 }
 

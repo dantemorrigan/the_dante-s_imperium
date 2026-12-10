@@ -38,17 +38,21 @@
 #include "GameClient/ControlBar.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/Eva.h"
+#include "GameClient/Keyboard.h"
+#include "GameClient/KeyDefs.h"
 #include "GameClient/PlaceEventTranslator.h"
 
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 
+#include "GameLogic/Module/AIUpdate.h"
+#include "GameLogic/Module/DozerAIUpdate.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 
 
 
 //-------------------------------------------------------------------------------------------------
-PlaceEventTranslator::PlaceEventTranslator() : m_frameOfUpButton(-1)
+PlaceEventTranslator::PlaceEventTranslator() : m_frameOfUpButton(-1), m_placedWithShift(FALSE)
 {
 }
 
@@ -282,10 +286,43 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 						placeMsg->appendLocationArgument( worldEnd );
 					}
 
+					// GeneralsX @feature Antigravity 10/12/2026 Shift-queue building construction (up to 5 orders per builder)
+					Bool shiftHeld = (!isLineBuild && TheKeyboard != nullptr && TheKeyboard->isShift());
+					if( shiftHeld )
+					{
+						placeMsg->appendBooleanArgument( TRUE );
+					}
+
 					pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), placeMsg->getType() );
 
-					// get out of pending placement mode, this will also clear the arrow anchor status
-					TheInGameUI->placeBuildAvailable( nullptr, nullptr );
+					Bool keepPlacing = FALSE;
+					if( shiftHeld && builderObj != nullptr )
+					{
+						AIUpdateInterface *ai = builderObj->getAIUpdateInterface();
+						DozerAIInterface *dozerAI = ai ? ai->getDozerAIInterface() : nullptr;
+						Player *owner = builderObj->getControllingPlayer();
+						if( dozerAI != nullptr && owner != nullptr )
+						{
+							Bool builderBusy = (dozerAI->isTaskPending( DOZER_TASK_BUILD ) || dozerAI->getCurrentTask() == DOZER_TASK_BUILD);
+							Int projectedQueueCount = dozerAI->getBuildQueueCount() + (builderBusy ? 1 : 0);
+							UnsignedInt cost = build->calcCostToBuild( owner );
+							Bool canAffordNext = (cost == 0) || (owner->getMoney()->countMoney() >= cost * 2);
+							if( projectedQueueCount < DozerAIInterface::MAX_DOZER_BUILD_QUEUE && canAffordNext )
+								keepPlacing = TRUE;
+						}
+					}
+
+					if( keepPlacing )
+					{
+						TheInGameUI->setPlacementStart( nullptr );
+						m_placedWithShift = TRUE;
+					}
+					else
+					{
+						// get out of pending placement mode, this will also clear the arrow anchor status
+						TheInGameUI->placeBuildAvailable( nullptr, nullptr );
+						m_placedWithShift = FALSE;
+					}
 
 				}
 				else
@@ -347,6 +384,23 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 
 				}
 
+			}
+			break;
+		}
+
+		//---------------------------------------------------------------------------------------------
+		// GeneralsX @feature Antigravity 10/12/2026 Exit shift-build placement mode cleanly when Shift is released
+		case GameMessage::MSG_RAW_KEY_UP:
+		{
+			if( m_placedWithShift && TheInGameUI->getPendingPlaceType() != nullptr )
+			{
+				Int key = msg->getArgument( 0 )->integer;
+				if( (key == KEY_LSHIFT || key == KEY_RSHIFT) &&
+						(TheKeyboard == nullptr || !TheKeyboard->isShift()) )
+				{
+					TheInGameUI->placeBuildAvailable( nullptr, nullptr );
+					m_placedWithShift = FALSE;
+				}
 			}
 			break;
 		}

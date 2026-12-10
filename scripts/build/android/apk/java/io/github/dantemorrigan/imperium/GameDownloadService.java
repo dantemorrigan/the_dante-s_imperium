@@ -30,6 +30,7 @@ import static io.github.dantemorrigan.imperium.LauncherStrings.Key.*;
 public final class GameDownloadService extends Service {
     private static final String START = "io.github.dantemorrigan.imperium.DOWNLOAD_GAME";
     private static final String STOP = "io.github.dantemorrigan.imperium.CANCEL_GAME_DOWNLOAD";
+    private static final String EXTRA_FIRESTORM = "firestorm";
     private static final String CHANNEL = "game-download";
     private static final int NOTICE = 1938;
 
@@ -68,14 +69,15 @@ public final class GameDownloadService extends Service {
         for (Observer observer : new ArrayList<>(observers)) observer.changed(next);
     }
 
-    static void begin(Context context) {
+    static void begin(Context context, boolean firestorm) {
         if (state.active) return;
         try {
-            context.startForegroundService(new Intent(context, GameDownloadService.class).setAction(START));
+            context.startForegroundService(new Intent(context, GameDownloadService.class).setAction(START)
+                    .putExtra(EXTRA_FIRESTORM, firestorm));
             publish(new State(true, GAME_CONNECTING, false, -1));
         } catch (RuntimeException e) {
             Log.w("Imperium", "Could not start background download", e);
-            publish(new State(false, GAME_DOWNLOAD_FAILED, true, -1));
+            publish(new State(false, firestorm ? OFS_DOWNLOAD_FAILED : GAME_DOWNLOAD_FAILED, true, -1));
         }
     }
 
@@ -94,6 +96,7 @@ public final class GameDownloadService extends Service {
     private volatile Process process;
     private volatile boolean cancelled;
     private boolean timedOut;
+    private boolean firestorm;
     private boolean stopped;
     private int latestStartId;
     private long lastNotificationAt;
@@ -117,6 +120,7 @@ public final class GameDownloadService extends Service {
         }
         if (worker != null) return START_NOT_STICKY;
 
+        firestorm = intent.getBooleanExtra(EXTRA_FIRESTORM, false);
         stopped = false;
         cancelled = false;
         timedOut = false;
@@ -134,11 +138,11 @@ public final class GameDownloadService extends Service {
             wakeLock.acquire(6 * 60 * 60 * 1000L);
         } catch (RuntimeException e) {
             Log.w("Imperium", "Could not promote background download", e);
-            finish(null, null);
+            finish(null, null, null);
             return START_NOT_STICKY;
         }
         publish(new State(true, GAME_CONNECTING, false, -1));
-        worker = new Thread(this::runDownload, "Imperium game download");
+        worker = new Thread(() -> runDownload(firestorm), "Imperium background download");
         worker.start();
         // Force-stop, Android's active-app Stop, or a process kill requires a new
         // user start. The bundled downloader resumes the retained partial file.
@@ -169,18 +173,20 @@ public final class GameDownloadService extends Service {
         return builder.build();
     }
 
-    private void runDownload() {
-        File root = LauncherGameFiles.downloadFolder(getFilesDir());
-        File status = new File(getCacheDir(), "game-download-status.json");
+    private void runDownload(boolean isOFS) {
+        LauncherPreferences preferences = new LauncherPreferences(this);
+        File root = isOFS ? preferences.defaultOFSFolder() : LauncherGameFiles.downloadFolder(getFilesDir());
+        File status = new File(getCacheDir(), isOFS ? "ofs-download-status.json" : "game-download-status.json");
         File exe = new File(getApplicationInfo().nativeLibraryDir, "libimperium_game_download.so");
         File generals = null;
         File zeroHour = null;
+        File mod = null;
         Process child = null;
         try {
             if (Files.isSymbolicLink(root.toPath())) throw new IOException("Download folder is a symbolic link");
             Files.deleteIfExists(status.toPath());
-            ProcessBuilder command = new ProcessBuilder(exe.getAbsolutePath(), "--download-game");
-            command.environment().put("IMPERIUM_GAME_DATA_DIR", root.getAbsolutePath());
+            ProcessBuilder command = new ProcessBuilder(exe.getAbsolutePath(), isOFS ? "--download-ofs" : "--download-game");
+            command.environment().put(isOFS ? "IMPERIUM_OFS_DATA_DIR" : "IMPERIUM_GAME_DATA_DIR", root.getAbsolutePath());
             command.environment().put("IMPERIUM_STATUS_FILE", status.getAbsolutePath());
             command.redirectOutput(new File("/dev/null"));
             command.redirectError(new File("/dev/null"));
@@ -196,9 +202,9 @@ public final class GameDownloadService extends Service {
                                 ? (int) Math.max(0, Math.min(100, 100 * update.getLong("done") / total)) : -1;
                         Key stage;
                         switch (update.optString("stage")) {
-                            case "download": stage = GAME_DOWNLOADING; break;
+                            case "download": stage = isOFS ? OFS_DOWNLOADING : GAME_DOWNLOADING; break;
                             case "verify": stage = GAME_VERIFYING; break;
-                            case "extract": stage = GAME_EXTRACTING; break;
+                            case "extract": stage = isOFS ? OFS_EXTRACTING : GAME_EXTRACTING; break;
                             default: stage = GAME_CONNECTING;
                         }
                         main.post(() -> update(stage, percent));
@@ -208,10 +214,19 @@ public final class GameDownloadService extends Service {
                 if (!cancelled && child.waitFor() == 0) {
                     JSONObject result = read(status);
                     if (!"done".equals(result.getString("type"))) throw new IOException("Missing download result");
-                    generals = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
-                            result.getString("generals"), SetupActivity.GENERALS_ARCHIVES);
-                    zeroHour = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
-                            result.getString("zeroHour"), SetupActivity.ZERO_HOUR_ARCHIVES);
+                    if (isOFS) {
+                        File candidate = new File(result.getString("mod")).getCanonicalFile();
+                        if (!candidate.toPath().startsWith(root.getCanonicalFile().toPath())
+                                || LauncherGameFiles.missingArchive(candidate, LauncherPreferences.OFS_ARCHIVES) != null) {
+                            throw new IOException("Invalid Firestorm data folder");
+                        }
+                        mod = candidate;
+                    } else {
+                        generals = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
+                                result.getString("generals"), SetupActivity.GENERALS_ARCHIVES);
+                        zeroHour = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
+                                result.getString("zeroHour"), SetupActivity.ZERO_HOUR_ARCHIVES);
+                    }
                 }
             }
         } catch (Exception e) {
@@ -227,8 +242,8 @@ public final class GameDownloadService extends Service {
             }
             process = null;
         }
-        final File base = generals, expansion = zeroHour;
-        main.post(() -> finish(base, expansion));
+        final File base = generals, expansion = zeroHour, installedMod = mod;
+        main.post(() -> finish(base, expansion, installedMod));
     }
 
     private static JSONObject read(File file) throws Exception {
@@ -256,15 +271,20 @@ public final class GameDownloadService extends Service {
         }
     }
 
-    private void finish(File generals, File zeroHour) {
+    private void finish(File generals, File zeroHour, File mod) {
         if (stopped) return;
         stopped = true;
-        if (!cancelled && generals != null && zeroHour != null) {
+        if (!cancelled && firestorm && mod != null) {
+            new LauncherPreferences(this).useDownloadedOFS(mod);
+            publish(new State(false, OFS_DOWNLOADED, false, -1));
+        } else if (!cancelled && !firestorm && generals != null && zeroHour != null) {
             new LauncherPreferences(this).useDownloadedGame(generals, zeroHour);
             publish(State.IDLE);
         } else {
-            Key detail = cancelled && !timedOut ? GAME_DOWNLOAD_CANCELLED : GAME_DOWNLOAD_FAILED;
-            publish(new State(false, detail, detail == GAME_DOWNLOAD_FAILED, -1));
+            boolean failed = !cancelled || timedOut;
+            Key detail = firestorm ? (failed ? OFS_DOWNLOAD_FAILED : OFS_DOWNLOAD_CANCELLED)
+                    : (failed ? GAME_DOWNLOAD_FAILED : GAME_DOWNLOAD_CANCELLED);
+            publish(new State(false, detail, failed, -1));
         }
         worker = null;
         releaseWakeLock();
@@ -275,14 +295,14 @@ public final class GameDownloadService extends Service {
     @Override public void onTimeout(int startId, int fgsType) {
         timedOut = true;
         stopDownload();
-        finish(null, null);
+        finish(null, null, null);
     }
 
     @Override public void onDestroy() {
         if (!stopped) {
             stopped = true;
             stopDownload();
-            publish(new State(false, GAME_DOWNLOAD_FAILED, true, -1));
+            publish(new State(false, firestorm ? OFS_DOWNLOAD_FAILED : GAME_DOWNLOAD_FAILED, true, -1));
         }
         releaseWakeLock();
         super.onDestroy();

@@ -11,6 +11,18 @@ final class LauncherPreferences {
     private static final String PREFS = "imperium-launcher";
     private static final String LAUNCHER_LANGUAGE = "launcher-language";
     private static final String GAME_LANGUAGE = "game-language";
+    private static final String OFS_ENABLED = "ofs-enabled";
+    private static final String OFS_PATH = "ofs-path";
+    static final String[] OFS_ARCHIVES = {
+            "!OFS_ALPHA_ini.big",
+            "!OFS_ALPHA_art.big",
+            "!OFS_ALPHA_media.big",
+            "!OFS_ALPHA_lang_EN.big",
+            "!OFS_ALPHA_Maps.big",
+            "!!OFS_ALPHA_Window_16_9.big",
+            "ControlBarHDBaseZH.big",
+            "ControlBarHDEnglishZH.big"
+    };
 
     private final Context context;
     private final SharedPreferences preferences;
@@ -78,5 +90,23 @@ final class LauncherPreferences {
     boolean russianGame() { return RU.equals(preferences.getString(GAME_LANGUAGE, EN)) && hasLanguageArchive(); }
     void russianGame(boolean enabled) {
         preferences.edit().putString(GAME_LANGUAGE, enabled ? RU : EN).apply();
+    }
+
+    File defaultOFSFolder() { return new File(new File(context.getFilesDir(), "Mods"), "OperationFirestorm"); }
+    File ofsFolder() {
+        String path = preferences.getString(OFS_PATH, null);
+        return path == null ? defaultOFSFolder() : new File(path);
+    }
+    boolean hasValidOFS() {
+        File folder = ofsFolder();
+        return folder.isDirectory() && LauncherGameFiles.missingArchive(folder, OFS_ARCHIVES) == null;
+    }
+    boolean ofsEnabled() { return preferences.getBoolean(OFS_ENABLED, false); }
+    void ofsEnabled(boolean enabled) { preferences.edit().putBoolean(OFS_ENABLED, enabled).apply(); }
+    void useDownloadedOFS(File folder) {
+        preferences.edit().putString(OFS_PATH, folder.getAbsolutePath()).putBoolean(OFS_ENABLED, true).apply();
+    }
+    void clearDownloadedOFS() {
+        preferences.edit().remove(OFS_PATH).putBoolean(OFS_ENABLED, false).apply();
     }
 }

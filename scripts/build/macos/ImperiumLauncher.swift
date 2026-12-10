@@ -13,6 +13,13 @@ private var launcherSupport: URL {
 
 private var gameDownloadLocation: URL { launcherSupport.appendingPathComponent("Game", isDirectory: true) }
 private var gameDownloadReceipt: URL { launcherSupport.appendingPathComponent("game-download-status.json") }
+private var ofsDownloadLocation: URL { launcherSupport.appendingPathComponent("Mods/OperationFirestorm", isDirectory: true) }
+private var ofsDownloadReceipt: URL { launcherSupport.appendingPathComponent("ofs-download-status.json") }
+private let ofsRequiredArchives = [
+    "!OFS_ALPHA_ini.big", "!OFS_ALPHA_art.big", "!OFS_ALPHA_media.big",
+    "!OFS_ALPHA_lang_EN.big", "!OFS_ALPHA_Maps.big", "!!OFS_ALPHA_Window_16_9.big",
+    "ControlBarHDBaseZH.big", "ControlBarHDEnglishZH.big"
+]
 
 private func defaultLanguagePackLocation() -> URL {
     launcherSupport.appendingPathComponent(defaultRussianPackFilename)
@@ -141,14 +148,39 @@ private func validLanguagePack(_ file: URL) -> URL? {
     return file.standardizedFileURL
 }
 
-private func engineArguments(generals: URL, zeroHour: URL, languagePack: URL?, extras: [String]) -> [String] {
+private func inspectOFSFolder(_ input: URL) -> URL? {
+    let candidate = input.resolvingSymlinksInPath()
+    var directory: ObjCBool = false
+    guard fm.fileExists(atPath: candidate.path, isDirectory: &directory), directory.boolValue,
+          let files = try? fm.contentsOfDirectory(at: candidate, includingPropertiesForKeys: nil,
+                                                  options: [.skipsHiddenFiles]) else { return nil }
+    let names = Dictionary(grouping: files, by: { $0.lastPathComponent.lowercased() })
+    for required in ofsRequiredArchives {
+        guard let matches = names[required.lowercased()], matches.count == 1,
+              readArchiveHeader(matches[0].resolvingSymlinksInPath()) else { return nil }
+    }
+    return candidate
+}
+
+private func validOFSFolder(_ root: URL) -> URL? {
+    if let direct = inspectOFSFolder(root) { return direct }
+    return inspectOFSFolder(root.appendingPathComponent("OperationFirestorm", isDirectory: true))
+}
+
+private func engineArguments(generals: URL, zeroHour: URL, languagePack: URL?, modDir: URL? = nil, extras: [String]) -> [String] {
     var result = ["-assetPath", zeroHour.path, "-generalsAssetPath", generals.path]
-    if let languagePack { result += ["-imperium-language-pack", languagePack.path] }
-    // The launcher owns this argument. Do not let a stale CLI argument enable Russian while English is selected.
+    if let modDir {
+        // Operation Firestorm is English-only; omit the vanilla Russian overlay so mod strings and voices stay intact.
+        result += ["-mod", modDir.path]
+    } else if let languagePack {
+        result += ["-imperium-language-pack", languagePack.path]
+    }
+    // The launcher owns these arguments. Do not let stale CLI arguments override the UI toggles.
     var skipValue = false
     for extra in extras {
         if skipValue { skipValue = false; continue }
-        if extra.caseInsensitiveCompare("-imperium-language-pack") == .orderedSame {
+        if extra.caseInsensitiveCompare("-imperium-language-pack") == .orderedSame ||
+           extra.caseInsensitiveCompare("-mod") == .orderedSame {
             skipValue = true
             continue
         }
@@ -162,6 +194,7 @@ private enum Notice {
     case invalidPack, packUnavailable, packSelected, packRemoved
     case downloadingPack(Int), packDownloaded, packDownloadFailed, packDownloadCancelled, packDownloadStalled
     case gameDownloadFailed, gameDownloadCancelled, gameFilesRemoved, gameFilesRemovalFailed
+    case ofsSelected, ofsInvalid, ofsUnavailable, ofsDownloaded, ofsDownloadFailed, ofsDownloadCancelled, ofsRemoved
     case runtimeUnavailable, ended(Int32), launchError(String)
     func text(_ ui: Language) -> String {
         switch self {
@@ -201,6 +234,27 @@ private enum Notice {
         case .gameFilesRemovalFailed:
             return ui.t("Could not move all downloaded files to Trash. No other folders were removed.",
                         "Не удалось переместить все скачанные файлы в Корзину. Другие папки не удалены.")
+        case .ofsSelected:
+            return ui.t("Operation Firestorm folder verified and ready.",
+                        "Папка Operation Firestorm проверена и готова к запуску.")
+        case .ofsInvalid:
+            return ui.t("Selected folder is missing required Operation Firestorm Alpha 0.3.18 BIG archives.",
+                        "В выбранной папке не хватает обязательных архивов BIG для Operation Firestorm Alpha 0.3.18.")
+        case .ofsUnavailable:
+            return ui.t("Operation Firestorm is enabled but not installed. Download it, choose its folder, or turn the toggle off.",
+                        "Operation Firestorm включён, но не установлен. Скачайте мод, укажите папку или выключите переключатель.")
+        case .ofsDownloaded:
+            return ui.t("Operation Firestorm Alpha 0.3.18 downloaded and ready.",
+                        "Operation Firestorm Alpha 0.3.18 загружен и готов к игре.")
+        case .ofsDownloadFailed:
+            return ui.t("Could not download Operation Firestorm. Check your connection, free space, or choose a local folder.",
+                        "Не удалось скачать Operation Firestorm. Проверьте интернет, свободное место или выберите локальную папку.")
+        case .ofsDownloadCancelled:
+            return ui.t("Operation Firestorm download cancelled.",
+                        "Загрузка Operation Firestorm отменена.")
+        case .ofsRemoved:
+            return ui.t("Operation Firestorm removed. Base game files and saves were not changed.",
+                        "Operation Firestorm удалён. Файлы базовой игры и сохранения не затронуты.")
         case .packDownloadFailed: return ui.t("Could not download the Russian language pack. Check your connection or choose a local BIG file.",
                                                "Не удалось скачать русский пакет. Проверьте интернет или выберите локальный файл BIG.")
         case .runtimeUnavailable: return ui.t("This application bundle is missing the game launcher.",
@@ -222,6 +276,7 @@ private struct GameDownloadStatus: Decodable {
     let total: Int64?
     let generals: String?
     let zeroHour: String?
+    let mod: String?
 
     var fraction: Double? {
         guard let done, let total, total > 0 else { return nil }
@@ -236,6 +291,19 @@ private struct GameDownloadStatus: Decodable {
             return ui.t("Verifying archive…", "Проверяем архив…")
         case "extract":
             return ui.t("Extracting game files…", "Распаковываем файлы игры…")
+        default:
+            return ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
+        }
+    }
+
+    func modText(_ ui: Language) -> String {
+        switch stage {
+        case "download":
+            return ui.t("Downloading Operation Firestorm…", "Скачиваем Operation Firestorm…")
+        case "verify":
+            return ui.t("Verifying Operation Firestorm archive…", "Проверяем архив Operation Firestorm…")
+        case "extract":
+            return ui.t("Extracting Operation Firestorm…", "Распаковываем Operation Firestorm…")
         default:
             return ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
         }
@@ -343,12 +411,34 @@ private enum Tone {
     @Published private(set) var downloadingPack = false
     @Published private(set) var downloadingGame = false
     @Published private(set) var gameDownloadStatus: GameDownloadStatus?
+    @Published var enableOFS: Bool {
+        didSet {
+            prefs.set(enableOFS, forKey: "enableOperationFirestorm")
+            if enableOFS && currentOFS == nil && !downloadingOFS {
+                if let local = validOFSFolder(ofsDownloadLocation) {
+                    savedOFS = local
+                    currentOFS = local
+                    prefs.set(local.path, forKey: "operationFirestormFolder")
+                    launchFailed = false
+                    notice = .ofsSelected
+                } else {
+                    downloadOFS()
+                }
+            }
+        }
+    }
+    @Published private(set) var savedOFS: URL?
+    @Published private(set) var currentOFS: URL?
+    @Published private(set) var downloadingOFS = false
+    @Published private(set) var ofsDownloadStatus: GameDownloadStatus?
     @Published var playing = false
     private var packDownload: Process?
     private var packDownloadCancelled = false
     private var gameDownload: Process?
     private var gameDownloadCancelled = false
-    var busy: Bool { playing || downloadingPack || downloadingGame }
+    private var ofsDownload: Process?
+    private var ofsDownloadCancelled = false
+    var busy: Bool { playing || downloadingPack || downloadingGame || downloadingOFS }
     var window: NSWindow?
     private var runningGame: Process?
     private let prefs: UserDefaults
@@ -359,6 +449,7 @@ private enum Tone {
         self.prefs = prefs
         uiLanguage = prefs.string(forKey: "launcherLanguage").flatMap(Language.init(rawValue:)) ?? .system
         gameLanguage = prefs.string(forKey: "gameLanguage").flatMap(Language.init(rawValue:)) ?? .english
+        enableOFS = prefs.bool(forKey: "enableOperationFirestorm")
         savedPack = prefs.string(forKey: "russianLanguagePack").map { URL(fileURLWithPath: $0) }
         currentPack = savedPack.flatMap(validLanguagePack)
         if currentPack == nil, let local = validLanguagePack(defaultLanguagePackLocation()) {
@@ -366,7 +457,17 @@ private enum Tone {
             currentPack = local
             prefs.set(local.path, forKey: "russianLanguagePack")
         }
-        if gameLanguage == .russian && currentPack == nil {
+        savedOFS = prefs.string(forKey: "operationFirestormFolder").map { URL(fileURLWithPath: $0) }
+        currentOFS = savedOFS.flatMap(validOFSFolder)
+        if currentOFS == nil, let local = validOFSFolder(ofsDownloadLocation) {
+            savedOFS = local
+            currentOFS = local
+            prefs.set(local.path, forKey: "operationFirestormFolder")
+        }
+        if enableOFS && currentOFS == nil {
+            notice = .ofsUnavailable
+            launchFailed = true
+        } else if !enableOFS && gameLanguage == .russian && currentPack == nil {
             notice = .packUnavailable
             launchFailed = true
         }
@@ -389,10 +490,17 @@ private enum Tone {
         locate(reportMissing: false)
     }
     var message: String { notice.text(uiLanguage) }
-    var canPlay: Bool { ready == 2 && !busy && (gameLanguage == .english || currentPack != nil) }
+    var canPlay: Bool {
+        ready == 2 && !busy && (enableOFS ? currentOFS != nil : (gameLanguage == .english || currentPack != nil))
+    }
     var ready: Int { Edition.allCases.filter { checks[$0]?.directory != nil }.count }
     var managedGameCopy: ManagedGameCopy? {
         ManagedGameCopy.locate(root: gameDownloadLocation, receipt: gameDownloadReceipt)
+    }
+    var isOFSManagedDownload: Bool {
+        guard let ofs = currentOFS?.standardizedFileURL else { return false }
+        let root = ofsDownloadLocation.standardizedFileURL
+        return ofs.pathComponents.starts(with: root.pathComponents)
     }
 
     private func completedDownloadReceipt() -> GameDownloadStatus? {
@@ -409,6 +517,13 @@ private enum Tone {
             }
         }
         if let pack = savedPack { currentPack = validLanguagePack(pack) }
+        if let ofs = savedOFS {
+            currentOFS = validOFSFolder(ofs)
+        } else if let local = validOFSFolder(ofsDownloadLocation) {
+            savedOFS = local
+            currentOFS = local
+            prefs.set(local.path, forKey: "operationFirestormFolder")
+        }
     }
 
     func showInFinder(_ url: URL) {
@@ -718,6 +833,129 @@ private enum Tone {
         launchFailed = false
     }
 
+    func chooseOFSFolder() {
+        guard let window else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Operation Firestorm"
+        panel.message = uiLanguage.t("Select the folder containing Operation Firestorm Alpha 0.3.18 BIG archives.",
+                                     "Выберите папку с архивами BIG для Operation Firestorm Alpha 0.3.18.")
+        panel.prompt = uiLanguage.t("Use This Folder", "Выбрать")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = savedOFS?.deletingLastPathComponent()
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                guard let folder = validOFSFolder(url) else {
+                    self.launchFailed = true
+                    self.notice = .ofsInvalid
+                    return
+                }
+                self.savedOFS = folder
+                self.currentOFS = folder
+                self.prefs.set(folder.path, forKey: "operationFirestormFolder")
+                self.enableOFS = true
+                self.launchFailed = false
+                self.notice = .ofsSelected
+            }
+        }
+    }
+
+    func downloadOFS() {
+        guard !busy else { return }
+        if let local = validOFSFolder(ofsDownloadLocation) {
+            savedOFS = local
+            currentOFS = local
+            prefs.set(local.path, forKey: "operationFirestormFolder")
+            enableOFS = true
+            launchFailed = false
+            notice = .ofsDownloaded
+            return
+        }
+        let process = Process()
+        process.executableURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/MacOS/ImperiumGameDownloader")
+        process.arguments = ["--download-ofs"]
+        process.standardError = FileHandle.nullDevice
+        let status = ofsDownloadReceipt
+        var environment = ProcessInfo.processInfo.environment
+        environment["IMPERIUM_OFS_DATA_DIR"] = ofsDownloadLocation.path
+        environment["IMPERIUM_STATUS_FILE"] = status.path
+        process.environment = environment
+        do {
+            try fm.createDirectory(at: launcherSupport, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: status.path) { try fm.removeItem(at: status) }
+            try process.run()
+        } catch {
+            notice = .ofsDownloadFailed
+            launchFailed = true
+            enableOFS = false
+            return
+        }
+        launchFailed = false
+        downloadingOFS = true
+        ofsDownloadStatus = nil
+        ofsDownloadCancelled = false
+        ofsDownload = process
+        Task {
+            let decoder = JSONDecoder()
+            while process.isRunning {
+                if let data = try? Data(contentsOf: status),
+                   let update = try? decoder.decode(GameDownloadStatus.self, from: data) {
+                    ofsDownloadStatus = update
+                }
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            downloadingOFS = false
+            ofsDownload = nil
+            ofsDownloadStatus = nil
+            if ofsDownloadCancelled {
+                enableOFS = false
+                notice = .ofsDownloadCancelled
+                return
+            }
+            guard process.terminationStatus == 0,
+                  let data = try? Data(contentsOf: status),
+                  let result = try? decoder.decode(GameDownloadStatus.self, from: data),
+                  result.type == "done",
+                  let modPath = result.mod, !modPath.isEmpty,
+                  let verified = validOFSFolder(URL(fileURLWithPath: modPath)) else {
+                enableOFS = false
+                notice = .ofsDownloadFailed
+                launchFailed = true
+                return
+            }
+            savedOFS = verified
+            currentOFS = verified
+            prefs.set(verified.path, forKey: "operationFirestormFolder")
+            enableOFS = true
+            launchFailed = false
+            notice = .ofsDownloaded
+        }
+    }
+
+    func cancelOFSDownload() {
+        guard let ofsDownload, ofsDownload.isRunning else { return }
+        ofsDownloadCancelled = true
+        ofsDownload.terminate()
+    }
+
+    func removeOFS() {
+        guard !busy else { return }
+        if isOFSManagedDownload, fm.fileExists(atPath: ofsDownloadLocation.path) {
+            try? fm.trashItem(at: ofsDownloadLocation, resultingItemURL: nil)
+            try? fm.removeItem(at: ofsDownloadReceipt)
+        }
+        savedOFS = nil
+        currentOFS = nil
+        prefs.removeObject(forKey: "operationFirestormFolder")
+        enableOFS = false
+        notice = .ofsRemoved
+        launchFailed = false
+    }
+
     func play() {
         for edition in Edition.allCases {
             if let url = checks[edition]?.directory { checks[edition] = inspect(url, for: edition) }
@@ -730,10 +968,19 @@ private enum Tone {
         }
         guard let generals = checks[.generals]?.directory, let zeroHour = checks[.zeroHour]?.directory else { return }
         currentPack = savedPack.flatMap(validLanguagePack)
-        guard gameLanguage == .english || currentPack != nil else {
-            notice = .packUnavailable
-            launchFailed = true
-            return
+        if let ofs = savedOFS { currentOFS = validOFSFolder(ofs) }
+        if enableOFS {
+            guard currentOFS != nil else {
+                notice = .ofsUnavailable
+                launchFailed = true
+                return
+            }
+        } else {
+            guard gameLanguage == .english || currentPack != nil else {
+                notice = .packUnavailable
+                launchFailed = true
+                return
+            }
         }
         let script = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/run.sh")
         guard fm.isExecutableFile(atPath: script.path) else {
@@ -744,7 +991,8 @@ private enum Tone {
         let child = Process()
         child.executableURL = script
         child.arguments = engineArguments(generals: generals, zeroHour: zeroHour,
-                                              languagePack: gameLanguage == .russian ? currentPack : nil, extras: extras)
+                                          languagePack: (!enableOFS && gameLanguage == .russian) ? currentPack : nil,
+                                          modDir: enableOFS ? currentOFS : nil, extras: extras)
         var env = ProcessInfo.processInfo.environment
         env["CNC_GENERALS_PATH"] = generals.path
         env["CNC_GENERALS_ZH_PATH"] = zeroHour.path
@@ -868,13 +1116,19 @@ private struct LauncherView: View {
                     }
                     Spacer()
                 }
-                languageSection.disabled(launcher.downloadingGame)
+                languageSection.disabled(launcher.downloadingGame || launcher.downloadingOFS)
+                modSection.disabled(launcher.downloadingGame || launcher.downloadingPack)
                 HStack(alignment: .center, spacing: 12) {
                     Button { launcher.locate() } label: { Label(ui.t("Find Installed Copies", "Найти установленную игру"), systemImage: "magnifyingglass") }
                         .buttonStyle(TacticalButton(prominent: false))
-                        .disabled(launcher.downloadingGame)
+                        .disabled(launcher.downloadingGame || launcher.downloadingOFS)
                     Spacer()
-                    Button { launcher.play() } label: { Label(ui.t("Launch Zero Hour", "Запустить Zero Hour"), systemImage: "play.fill") }
+                    Button { launcher.play() } label: {
+                        Label(launcher.enableOFS
+                              ? ui.t("Launch Operation Firestorm", "Запустить Operation Firestorm")
+                              : ui.t("Launch Zero Hour", "Запустить Zero Hour"),
+                              systemImage: "play.fill")
+                    }
                         .buttonStyle(TacticalButton(prominent: true))
                         .keyboardShortcut(.defaultAction)
                         .disabled(!launcher.canPlay)
@@ -883,6 +1137,8 @@ private struct LauncherView: View {
                     Image(systemName: launcher.launchFailed ? "exclamationmark.triangle" : "lock.shield")
                     Text(launcher.downloadingGame
                          ? launcher.gameDownloadStatus?.text(ui) ?? ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
+                         : launcher.downloadingOFS
+                         ? launcher.ofsDownloadStatus?.modText(ui) ?? ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
                          : launcher.message).lineLimit(2)
                     Spacer(minLength: 8)
                     Text("\(launcher.ready)/2 " + ui.t("READY", "ГОТОВО")).font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -892,8 +1148,8 @@ private struct LauncherView: View {
                 .foregroundStyle(launcher.launchFailed ? Tone.red : Tone.fog)
                 .frame(minHeight: 28, alignment: .topLeading)
                 .accessibilityElement(children: .combine)
-            }.padding(.horizontal, 34).padding(.vertical, 26)
-        }.frame(width: 782, height: 655)
+            }.padding(.horizontal, 34).padding(.vertical, 24)
+        }.frame(width: 782, height: 750)
             .preferredColorScheme(.dark)
             .sheet(isPresented: $launcher.showGameFiles) { filesSheet }
     }
@@ -1047,6 +1303,79 @@ private struct LauncherView: View {
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Tone.line))
     }
 
+    private var modSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Toggle(isOn: $launcher.enableOFS) {
+                    HStack(spacing: 8) {
+                        Text("Operation Firestorm")
+                            .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                        Text("ALPHA 0.3.18")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(Tone.amber)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Tone.base, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+                .toggleStyle(.checkbox)
+                .disabled(launcher.busy)
+                Spacer()
+                if launcher.downloadingOFS {
+                    if let fraction = launcher.ofsDownloadStatus?.fraction {
+                        ProgressView(value: fraction).frame(width: 140)
+                        Text(fraction.formatted(.percent.precision(.fractionLength(0))))
+                            .monospacedDigit().foregroundStyle(Tone.fog)
+                    } else {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button(ui.t("Cancel", "Отмена")) { launcher.cancelOFSDownload() }
+                        .buttonStyle(TacticalButton(prominent: false))
+                } else if let ofs = launcher.currentOFS {
+                    Button(ui.t("Choose Folder", "Выбрать папку")) { launcher.chooseOFSFolder() }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.busy)
+                    Button(launcher.isOFSManagedDownload
+                           ? ui.t("Remove", "Удалить")
+                           : ui.t("Unlink", "Отвязать")) { launcher.removeOFS() }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.busy)
+                        .help(ofs.path)
+                } else {
+                    Button { launcher.downloadOFS() } label: {
+                        Label(ui.t("Download Mod (725 MB)", "Скачать мод (725 МБ)"), systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(TacticalButton(prominent: false))
+                    .disabled(launcher.busy)
+                    Button(ui.t("Choose Folder", "Выбрать папку")) { launcher.chooseOFSFolder() }
+                        .buttonStyle(TacticalButton(prominent: false))
+                        .disabled(launcher.busy)
+                }
+            }
+            if let ofs = launcher.currentOFS, !launcher.downloadingOFS {
+                HStack(spacing: 6) {
+                    Image(systemName: launcher.enableOFS ? "checkmark.circle.fill" : "pause.circle.fill")
+                        .foregroundStyle(launcher.enableOFS ? Tone.mint : Tone.fog)
+                    Text(launcher.enableOFS
+                         ? ui.t("Enabled — launches in English (mod has no Russian localization).",
+                                "Включён — запускается на английском (у мода нет русской локализации).")
+                         : ui.t("Installed and disabled — base Zero Hour will launch.",
+                                "Установлен и выключен — запустится обычный Zero Hour."))
+                        .foregroundStyle(launcher.enableOFS ? Tone.mint : Tone.fog)
+                        .lineLimit(1).truncationMode(.middle).help(ofs.path)
+                }
+            } else if !launcher.downloadingOFS {
+                Text(ui.t("Optional total conversion mod. Check the box or click Download Mod to install from Yandex Disk without modifying base game files.",
+                          "Опциональный глобальный мод. Поставьте галочку или нажмите «Скачать мод» для загрузки с Яндекс Диска без изменения файлов игры."))
+                    .foregroundStyle(Tone.fog).lineLimit(2)
+            }
+        }
+        .font(.system(size: 11)).padding(12)
+        .background(launcher.enableOFS && launcher.currentOFS != nil ? Tone.readyPanel : Tone.panel,
+                    in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(
+            launcher.enableOFS && launcher.currentOFS != nil ? Tone.mint.opacity(0.65) : Tone.line))
+    }
+
     private func row(_ edition: Edition) -> some View {
         let check = launcher.checks[edition] ?? .unselected
         let color: Color
@@ -1086,7 +1415,7 @@ private struct LauncherView: View {
     private let launcher: Launcher
     init(_ extras: [String]) { launcher = Launcher(extras: extras) }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 782, height: 655),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 782, height: 750),
                               styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "Imperium Zero Hour"
@@ -1103,6 +1432,7 @@ private struct LauncherView: View {
     func applicationWillTerminate(_ notification: Notification) {
         launcher.cancelPackDownload()
         launcher.cancelGameDownload()
+        launcher.cancelOFSDownload()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !launcher.playing }
 }
@@ -1140,6 +1470,23 @@ private struct LauncherView: View {
             }
             print("Validated both game folders.")
             for arg in engineArguments(generals: generals, zeroHour: zeroHour, languagePack: languagePack, extras: []) { print(arg) }
+            return
+        }
+        // Used by smoke QA to exercise Operation Firestorm folder validation and argv isolation.
+        if args.first == "--verify-ofs" {
+            guard args.count == 5 else {
+                fputs("Usage: --verify-ofs GENERALS ZERO_HOUR RUSSIAN_PACK.big OFS_DIR\n", stderr); exit(2)
+            }
+            let g = verifiedFolder(URL(fileURLWithPath: args[1]), edition: .generals)
+            let z = verifiedFolder(URL(fileURLWithPath: args[2]), edition: .zeroHour)
+            guard let generals = g.directory, let zeroHour = z.directory else { exit(1) }
+            guard let pack = validLanguagePack(URL(fileURLWithPath: args[3])) else { exit(1) }
+            guard let modDir = validOFSFolder(URL(fileURLWithPath: args[4])) else { exit(1) }
+            for arg in engineArguments(generals: generals, zeroHour: zeroHour,
+                                       languagePack: pack, modDir: modDir,
+                                       extras: ["-mod", "/stale", "-imperium-language-pack", "/stale.big", "-win"]) {
+                print(arg)
+            }
             return
         }
         let app = NSApplication.shared

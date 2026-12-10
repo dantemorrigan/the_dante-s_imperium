@@ -1024,6 +1024,18 @@ void LANAPI::RequestGameAnnounce()
 			reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
 			sendMessage(&reply);
+			// Clients already waiting in the lobby have announced themselves.
+			// Send them the same update individually in case Wi-Fi filters
+			// unsolicited broadcast. Keep broadcast for undiscovered players.
+			if (!m_directLobbyOnly)
+			{
+				for (LANPlayer *player = m_lobbyPlayers; player; player = player->getNext())
+				{
+					const UnsignedInt ip = player->getIP();
+					if (ip != 0 && ip != m_localIP && !LANInterfaceDevice::isLocalHostAddress(ip))
+						m_transport->queueSend(ip, lobbyPort, reinterpret_cast<const UnsignedByte *>(&reply), sizeof(reply));
+				}
+			}
 		}
 	}
 }

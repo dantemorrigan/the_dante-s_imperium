@@ -62,5 +62,22 @@ save.write_text("not launcher data")
 os.utime(save, (2_000_000_001, 2_000_000_001))
 result(1)                             # Post-download additions must be preserved.
 assert save.exists() and (outside / "INI.big").exists()
-print("macOS launcher managed game folder checks passed")
+
+# Operation Firestorm validation and argv isolation (must pass -mod and omit -imperium-language-pack).
+ofs_dir = temp / "OFS" / "OperationFirestorm"
+ofs_names = [
+    "!OFS_ALPHA_ini.big", "!OFS_ALPHA_art.big", "!OFS_ALPHA_media.big",
+    "!OFS_ALPHA_lang_EN.big", "!OFS_ALPHA_Maps.big", "!!OFS_ALPHA_Window_16_9.big",
+    "ControlBarHDBaseZH.big", "ControlBarHDEnglishZH.big",
+]
+assets(ofs_dir, ofs_names)
+ru_pack = temp / "Russian.big"
+ru_pack.write_bytes(struct.pack(">4sIII", b"BIGF", 33, 1, 25) + b"x" * 17)
+p = subprocess.run([launcher, "--verify-ofs", str(base), str(zh), str(ru_pack), str(ofs_dir.parent)],
+                   check=True, capture_output=True, text=True)
+argv = p.stdout.splitlines()
+assert "-mod" in argv and Path(argv[argv.index("-mod") + 1]).resolve() == ofs_dir.resolve(), argv
+assert "-imperium-language-pack" not in argv, argv
+assert "-win" in argv, argv
+print("macOS launcher managed game folder and Operation Firestorm checks passed")
 PY

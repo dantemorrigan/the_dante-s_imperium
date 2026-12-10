@@ -63,7 +63,8 @@ public final class SetupActivity extends Activity {
                 () -> choose(ZERO_HOUR), () -> choose(ZERO_HOUR_MOVIES),
                 this::chooseLauncherLanguage, this::chooseGameLanguage,
                 () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE),
-                this::downloadGame, this::cancelGameDownload, this::showGameFiles);
+                this::downloadGame, this::cancelGameDownload, this::showGameFiles,
+                this::toggleOFS, this::downloadOFS, this::confirmRemoveOFS);
         ScrollView scroll = screen.view();
         getWindow().getDecorView().setSystemUiVisibility(0); // light icons on the dark launcher
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -156,7 +157,11 @@ public final class SetupActivity extends Activity {
 
     private void downloadGame() {
         if (isBusy() || (ready(GENERALS) && ready(ZERO_HOUR))) return;
-        GameDownloadService.begin(this);
+        beginBackgroundDownload(false);
+    }
+
+    private void beginBackgroundDownload(boolean firestorm) {
+        GameDownloadService.begin(this, firestorm);
         screen.revealStatus();
         if (gameDownload.active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -252,8 +257,66 @@ public final class SetupActivity extends Activity {
         GameDownloadService.cancel(this);
     }
 
+    private void toggleOFS() {
+        if (isBusy()) return;
+        boolean next = !preferences.ofsEnabled();
+        preferences.ofsEnabled(next);
+        if (next && !preferences.hasValidOFS()) {
+            refresh(OFS_NEED_DOWNLOAD, false);
+        } else {
+            refresh(null, false);
+        }
+    }
+
+    private void downloadOFS() {
+        if (isBusy() || preferences.hasValidOFS()) return;
+        beginBackgroundDownload(true);
+    }
+
+    private void confirmRemoveOFS() {
+        if (isBusy() || !preferences.hasValidOFS()) return;
+        new AlertDialog.Builder(this)
+                .setTitle(strings.tr(OFS_REMOVE))
+                .setMessage(strings.tr(OFS_REMOVE_CONFIRM))
+                .setNegativeButton(strings.tr(CANCEL), null)
+                .setPositiveButton(strings.tr(OFS_REMOVE), (dialog, button) -> removeOFS())
+                .show();
+    }
+
+    private void removeOFS() {
+        if (isBusy()) return;
+        importing = true;
+        refresh(OFS_REMOVE, false);
+        File root = preferences.defaultOFSFolder();
+        new Thread(() -> {
+            deleteRecursively(root);
+            preferences.clearDownloadedOFS();
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                importing = false;
+                refresh(OFS_REMOVED, false);
+            });
+        }, "Imperium remove OFS").start();
+    }
+
+    private static void deleteRecursively(File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory() && !Files.isSymbolicLink(target.toPath())) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) deleteRecursively(child);
+            }
+        }
+        target.delete();
+    }
+
     private void launchGame() {
         if (isBusy() || !ready(GENERALS) || !ready(ZERO_HOUR)) return;
+        if (preferences.ofsEnabled() && !preferences.hasValidOFS()) {
+            refresh(OFS_NEED_DOWNLOAD, true);
+            screen.revealStatus();
+            return;
+        }
         launching = true;
         refresh(PREPARE_FILES, false);
         new Thread(() -> {
@@ -282,6 +345,7 @@ public final class SetupActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        logRendererDiagnostics();
         if (engineStarted) {
             engineStarted = false;
             launching = false;
@@ -293,18 +357,16 @@ public final class SetupActivity extends Activity {
 
     // Print only recent renderer warnings, for a failed LAN QA launch.
     private void logRendererDiagnostics() {
-        File[] logs = getCacheDir().listFiles((dir, name) ->
-                name.endsWith("_d3d8.log") || name.endsWith("_d3d9.log"));
+        File[] logs = getCacheDir().listFiles((dir, name) -> name.endsWith(".log"));
         if (logs == null) return;
         for (File file : logs) {
             if (!file.isFile() || file.length() > 131072L) continue;
+            android.util.Log.w("ImperiumRenderer", "=== " + file.getName() + " (" + file.length() + " B) ===");
             try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(file))) {
                 int emitted = 0;
-                for (String line; emitted < 32 && (line = reader.readLine()) != null;) {
-                    if (line.startsWith("err:") || line.startsWith("warn:")) {
-                        android.util.Log.w("ImperiumRenderer", line);
-                        emitted++;
-                    }
+                for (String line; emitted < 48 && (line = reader.readLine()) != null;) {
+                    android.util.Log.w("ImperiumRenderer", line);
+                    emitted++;
                 }
             } catch (IOException ignored) { }
         }
@@ -360,7 +422,8 @@ public final class SetupActivity extends Activity {
                 preferences.launcherLanguage(), preferences.russianGame(), preferences.hasLanguageArchive(),
                 gameDownload.active, gameDownload.percent,
                 LauncherGameFiles.hasDownloadedCopy(getFilesDir())
-                        || LauncherGameFiles.hasPreservedFiles(getFilesDir()));
+                        || LauncherGameFiles.hasPreservedFiles(getFilesDir()),
+                preferences.hasValidOFS(), preferences.ofsEnabled());
     }
 
     private void choose(int request) {

@@ -440,13 +440,44 @@ Bool ArchiveFileSystem::isModArchive(ArchiveFile *archive, const Char *filename)
 	{
 		if (TheGlobalData->m_modDir.isNotEmpty())
 		{
-			const char* match = strstr(archiveName.str(), TheGlobalData->m_modDir.str());
-			if (match != nullptr)
+			// GeneralsX @bugfix Antigravity 10/12/2026 Compare normalized path prefixes and handle trailing separator on m_modDir so all archives in -mod dir (e.g. ControlBarHD*.big) are recognized as mod archives on all platforms.
+			auto isSep = [](char c) { return c == '/' || c == '\\'; };
+			const char* modStr = TheGlobalData->m_modDir.str();
+			size_t modLen = static_cast<size_t>(TheGlobalData->m_modDir.getLength());
+			while (modLen > 0 && isSep(modStr[modLen - 1]))
 			{
-				char nextChar = match[TheGlobalData->m_modDir.getLength()];
-				if (nextChar == '/' || nextChar == '\\' || nextChar == '\0')
+				--modLen;
+			}
+			const char* archStr = archiveName.str();
+			const size_t archLen = static_cast<size_t>(archiveName.getLength());
+			if (modLen > 0 && archLen >= modLen)
+			{
+				Bool prefixMatches = TRUE;
+				for (size_t i = 0; i < modLen; ++i)
 				{
-					return TRUE;
+					char a = archStr[i];
+					char b = modStr[i];
+					if (isSep(a) && isSep(b))
+					{
+						continue;
+					}
+#ifdef _WIN32
+					if (tolower(static_cast<unsigned char>(a)) != tolower(static_cast<unsigned char>(b)))
+#else
+					if (a != b)
+#endif
+					{
+						prefixMatches = FALSE;
+						break;
+					}
+				}
+				if (prefixMatches)
+				{
+					char nextChar = archStr[modLen];
+					if (nextChar == '\0' || isSep(nextChar))
+					{
+						return TRUE;
+					}
 				}
 			}
 		}

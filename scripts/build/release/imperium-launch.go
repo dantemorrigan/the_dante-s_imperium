@@ -319,6 +319,8 @@ type launcherSettings struct {
 	Generals     string
 	ZeroHour     string
 	Pack         string
+	OFSEnabled   bool
+	OFSPath      string
 	Launch       bool
 }
 
@@ -364,6 +366,13 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 	if !languagePackValid(settings.Pack) && configDir != "" {
 		if defaultPack := filepath.Join(configDir, russianPackName); languagePackValid(defaultPack) {
 			settings.Pack = defaultPack
+		}
+	}
+	if detectOFSDir(settings.OFSPath) == "" {
+		if ofsRoot, err := ofsDownloadRoot(); err == nil {
+			if found := detectOFSDir(ofsRoot); found != "" {
+				settings.OFSPath = found
+			}
 		}
 	}
 	if settings.GameLanguage != "ru" {
@@ -491,6 +500,15 @@ func ensureRussianPack(configDir string, uiLanguage string) (string, error) {
 
 func launcherArgs(settings launcherSettings) ([]string, error) {
 	args := []string{"-assetPath", settings.ZeroHour, "-generalsAssetPath", settings.Generals}
+	if settings.OFSEnabled {
+		ofsDir := detectOFSDir(settings.OFSPath)
+		if ofsDir == "" {
+			return nil, errors.New("Operation Firestorm mod files are missing or incomplete")
+		}
+		// Operation Firestorm Alpha 0.3.18 is English-only; omit vanilla Russian pack so it never overrides mod strings/audio.
+		args = append(args, "-mod", ofsDir)
+		return args, nil
+	}
 	if settings.GameLanguage == "ru" {
 		if !languagePackValid(settings.Pack) {
 			return nil, errors.New("Russian language pack is missing or is not a BIG file")
@@ -582,6 +600,14 @@ $copy = @{
 
     dlResolve='Contacting Yandex Disk…'; dlDownload='Downloading'; dlVerify='Verifying checksum…'; dlExtract='Extracting';
     dlDoneGame='Game installed. Choose the language and press Launch.'; dlDoneRu='Russian pack installed.';
+    dlDoneOfs='Operation Firestorm installed. Press Launch to play.';
+    ofsCheck='Operation Firestorm (Alpha 0.3.18 · EN only)';
+    dlOfs='Download Operation Firestorm (~725 MB)'; ofsReady='Operation Firestorm ready';
+    ofsPick='Choose the Operation Firestorm mod folder containing !OFS_ALPHA_ini.big.';
+    badOfs='The selected folder does not contain all Operation Firestorm .big archives.';
+    playOfs='Launch Operation Firestorm';
+    ofsNeedFiles='Download or select the Operation Firestorm folder to launch with the mod.';
+    ofsEnNote='Operation Firestorm Alpha 0.3.18 is English-only (Russian pack is automatically disabled).';
     dlCancelled='Cancelled. The download will resume from this point.'; dlFail='Download failed';
     dlNoGen='Zero Hour installed, but base Generals (INI.big) was not found — select its folder manually.'
   };
@@ -606,6 +632,14 @@ $copy = @{
 
     dlResolve='Подключение к Яндекс Диску…'; dlDownload='Загрузка'; dlVerify='Проверка контрольной суммы…'; dlExtract='Распаковка';
     dlDoneGame='Игра установлена. Выбери язык и нажми «Запустить».'; dlDoneRu='Русский пакет установлен.';
+    dlDoneOfs='Operation Firestorm установлен. Нажми «Запустить».';
+    ofsCheck='Operation Firestorm (Alpha 0.3.18 · только EN)';
+    dlOfs='Скачать Operation Firestorm (~725 МБ)'; ofsReady='Operation Firestorm готов';
+    ofsPick='Выбери папку мода Operation Firestorm с файлом !OFS_ALPHA_ini.big.';
+    badOfs='В выбранной папке нет всех архивов Operation Firestorm (.big).';
+    playOfs='Запустить Operation Firestorm';
+    ofsNeedFiles='Скачай или укажи папку Operation Firestorm для запуска с модом.';
+    ofsEnNote='Operation Firestorm Alpha 0.3.18 только на английском (русский пакет отключается автоматически).';
     dlCancelled='Отменено. Загрузка продолжится с этого места.'; dlFail='Ошибка загрузки';
     dlNoGen='Zero Hour установлен, но базовая Generals (INI.big) не найдена — укажи её папку вручную.'
   }
@@ -613,6 +647,14 @@ $copy = @{
 
 function Is-Original([string]$path, [string]$name) {
   return ($path -ne '' -and [IO.Path]::IsPathRooted($path) -and [IO.File]::Exists([IO.Path]::Combine($path, $name)))
+}
+$ofsArchives = @('!OFS_ALPHA_ini.big','!OFS_ALPHA_art.big','!OFS_ALPHA_media.big','!OFS_ALPHA_lang_EN.big','!OFS_ALPHA_Maps.big','!!OFS_ALPHA_Window_16_9.big','ControlBarHDBaseZH.big','ControlBarHDEnglishZH.big')
+function Is-OFS([string]$path) {
+  if ($path -eq '' -or -not [IO.Path]::IsPathRooted($path)) { return $false }
+  foreach ($f in $ofsArchives) {
+    if (-not [IO.File]::Exists([IO.Path]::Combine($path, $f))) { return $false }
+  }
+  return $true
 }
 function Is-Pack([string]$path) {
   if ($path -eq '' -or [IO.Path]::GetExtension($path) -ine '.big' -or -not [IO.Path]::IsPathRooted($path)) { return $false }
@@ -633,7 +675,7 @@ function Is-Pack([string]$path) {
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Imperium Zero Hour'
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = New-Object Drawing.Size(690,540)
+$form.ClientSize = New-Object Drawing.Size(690,625)
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.AutoScaleMode = 'Dpi'
@@ -692,19 +734,30 @@ $packPath.AutoEllipsis = $true
 $packButton = New-Button 552 285 114
 $dlGameButton = New-Button 24 337 300
 $dlRuButton = New-Button 340 337 326
+$ofsCheck = New-Object Windows.Forms.CheckBox
+$ofsCheck.Location = New-Object Drawing.Point(24,386)
+$ofsCheck.Size = New-Object Drawing.Size(505,24)
+$ofsCheck.ForeColor = [Drawing.ColorTranslator]::FromHtml('#FFAD5C')
+$ofsCheck.Font = New-Object Drawing.Font('Segoe UI',10,[Drawing.FontStyle]::Bold)
+$ofsCheck.Checked = [bool]$prefs.OFSEnabled
+$form.Controls.Add($ofsCheck)
+$ofsPath = New-Label 24 410 505 22
+$ofsPath.AutoEllipsis = $true
+$ofsButton = New-Button 552 388 114
+$dlOfsButton = New-Button 24 435 642
 $dlProgress = New-Object Windows.Forms.ProgressBar
-$dlProgress.Location = New-Object Drawing.Point(24,385)
+$dlProgress.Location = New-Object Drawing.Point(24,483)
 $dlProgress.Size = New-Object Drawing.Size(505,16)
 $form.Controls.Add($dlProgress)
-$dlStatus = New-Label 24 405 505 20
-$dlCancelButton = New-Button 552 381 114
+$dlStatus = New-Label 24 503 505 20
+$dlCancelButton = New-Button 552 479 114
 $dlCancelButton.Enabled = $false
-if (-not $env:IMPERIUM_LAUNCHER_EXE) { $dlGameButton.Enabled = $false; $dlRuButton.Enabled = $false }
-$help = New-Label 24 432 646 41
-$playButton = New-Button 452 480 214
+if (-not $env:IMPERIUM_LAUNCHER_EXE) { $dlGameButton.Enabled = $false; $dlRuButton.Enabled = $false; $dlOfsButton.Enabled = $false }
+$help = New-Label 24 528 646 38
+$playButton = New-Button 452 572 214
 $playButton.BackColor = [Drawing.ColorTranslator]::FromHtml('#FFAD5C')
 $playButton.ForeColor = [Drawing.ColorTranslator]::FromHtml('#10151A')
-$closeButton = New-Button 24 480 127
+$closeButton = New-Button 24 572 127
 $form.AcceptButton = $playButton
 $form.CancelButton = $closeButton
 
@@ -721,18 +774,26 @@ function Refresh-Paths {
   $genPath.Text = if ($prefs.Generals) { $prefs.Generals } else { $t.missing }
   $zhPath.Text = if ($prefs.ZeroHour) { $prefs.ZeroHour } else { $t.missing }
   $packPath.Text = if ($prefs.Pack) { $prefs.Pack } else { $t.missing }
+  $ofsPath.Text = if ($prefs.OFSPath) { $prefs.OFSPath } else { $t.missing }
   $gameReady = Game-Ready
   $packReady = Is-Pack $prefs.Pack
+  $ofsReady = Is-OFS $prefs.OFSPath
+  $ofsOn = [bool]$prefs.OFSEnabled
   $idle = -not $script:dlProc
-  $playButton.Enabled = $idle -and $gameReady
-  $genButton.Enabled = $zhButton.Enabled = $packButton.Enabled = $idle
+  $playButton.Enabled = $idle -and $gameReady -and (-not $ofsOn -or $ofsReady)
+  $playButton.Text = if ($ofsOn) { $t.playOfs } else { $t.play }
+  $genButton.Enabled = $zhButton.Enabled = $packButton.Enabled = $ofsButton.Enabled = $ofsCheck.Enabled = $idle
+  $gameCombo.Enabled = $idle -and (-not $ofsOn)
   $dlGameButton.Text = if ($gameReady) { $t.gameReady } else { $t.dlGame }
   $dlRuButton.Text = if ($packReady) { $t.ruReady } else { $t.dlRu }
+  $dlOfsButton.Text = if ($ofsReady) { $t.ofsReady } else { $t.dlOfs }
   $dlGameButton.Enabled = $idle -and ($gameReady -or [bool]$env:IMPERIUM_LAUNCHER_EXE)
   $dlRuButton.Enabled = $idle -and ($packReady -or [bool]$env:IMPERIUM_LAUNCHER_EXE)
+  $dlOfsButton.Enabled = $idle -and ($ofsReady -or [bool]$env:IMPERIUM_LAUNCHER_EXE)
   Paint-Status $dlGameButton $gameReady
   Paint-Status $dlRuButton $packReady
-  $help.Text = if ($prefs.GameLanguage -eq 'ru' -and -not $packReady) { $t.missingPack } elseif ($gameReady) { $t.readyHelp } else { $t.help }
+  Paint-Status $dlOfsButton $ofsReady
+  $help.Text = if ($ofsOn -and -not $ofsReady) { $t.ofsNeedFiles } elseif ($ofsOn) { $t.ofsEnNote } elseif ($prefs.GameLanguage -eq 'ru' -and -not $packReady) { $t.missingPack } elseif ($gameReady) { $t.readyHelp } else { $t.help }
 }
 function Translate {
   $t = $copy[$prefs.UILanguage]
@@ -742,11 +803,13 @@ function Translate {
   $genLabel.Text = $t.generals
   $zhLabel.Text = $t.zero
   $packLabel.Text = $t.pack
-  $genButton.Text = $zhButton.Text = $packButton.Text = $t.browse
+  $ofsCheck.Text = $t.ofsCheck
+  $genButton.Text = $zhButton.Text = $packButton.Text = $ofsButton.Text = $t.browse
   $closeButton.Text = $t.cancel
-  $playButton.Text = $t.play
+  $playButton.Text = if ($prefs.OFSEnabled) { $t.playOfs } else { $t.play }
   $dlGameButton.Text = $t.dlGame
   $dlRuButton.Text = $t.dlRu
+  $dlOfsButton.Text = $t.dlOfs
   $dlCancelButton.Text = $t.dlCancel
   $selectedGame = [int]($prefs.GameLanguage -eq 'ru')
   $gameCombo.Items.Clear()
@@ -794,6 +857,28 @@ $packButton.Add_Click({
       return
     }
     $prefs.Pack = $dialog.FileName
+    Refresh-Paths
+  } finally { $dialog.Dispose() }
+})
+$ofsCheck.Add_CheckedChanged({
+  $prefs.OFSEnabled = [bool]$ofsCheck.Checked
+  Refresh-Paths
+})
+$ofsButton.Add_Click({
+  $t = $copy[$prefs.UILanguage]
+  $dialog = New-Object Windows.Forms.FolderBrowserDialog
+  $dialog.ShowNewFolderButton = $false
+  $dialog.Description = $t.ofsPick
+  if ($prefs.OFSPath) { $dialog.SelectedPath = $prefs.OFSPath }
+  try {
+    if ($dialog.ShowDialog($form) -ne [Windows.Forms.DialogResult]::OK) { return }
+    if (-not (Is-OFS $dialog.SelectedPath)) {
+      [void][Windows.Forms.MessageBox]::Show($form,$t.badOfs,$form.Text)
+      return
+    }
+    $prefs.OFSPath = $dialog.SelectedPath
+    $prefs.OFSEnabled = $true
+    $ofsCheck.Checked = $true
     Refresh-Paths
   } finally { $dialog.Dispose() }
 })
@@ -849,7 +934,8 @@ function Find-DownloadedFolders {
 function Start-Download([string]$kind) {
   if ($script:dlProc -or -not $env:IMPERIUM_LAUNCHER_EXE) { return }
   if (($kind -eq '--download-game' -and (Game-Ready)) -or
-      ($kind -eq '--download-russian' -and (Is-Pack $prefs.Pack))) { return }
+      ($kind -eq '--download-russian' -and (Is-Pack $prefs.Pack)) -or
+      ($kind -eq '--download-ofs' -and (Is-OFS $prefs.OFSPath))) { return }
   if ($kind -eq '--download-game' -and (Use-DownloadedFolders (Find-DownloadedFolders))) {
     $dlStatus.Text = $copy[$prefs.UILanguage].dlDoneGame
     Refresh-Paths
@@ -918,6 +1004,14 @@ $dlTimer.Add_Tick({
     $prefs.Pack = $s.pack
     $gameCombo.SelectedIndex = 1
     $dlStatus.Text = $t.dlDoneRu
+    Refresh-Paths
+  } elseif ($code -eq 0 -and $script:dlKind -eq '--download-ofs' -and
+            $s -and $s.type -eq 'done' -and (Is-OFS $s.mod)) {
+    $dlProgress.Value = 100
+    $prefs.OFSPath = $s.mod
+    $prefs.OFSEnabled = $true
+    $ofsCheck.Checked = $true
+    $dlStatus.Text = $t.dlDoneOfs
     Refresh-Paths
   } else {
     $msg = if ($s -and $s.message) { $s.message } else { "exit $code" }
@@ -1009,6 +1103,12 @@ $dlRuButton.Add_Click({
     [void][Windows.Forms.MessageBox]::Show($form, $prefs.Pack, $t.ruReady)
   } else { Start-Download '--download-russian' }
 })
+$dlOfsButton.Add_Click({
+  if (Is-OFS $prefs.OFSPath) {
+    $t = $copy[$prefs.UILanguage]
+    [void][Windows.Forms.MessageBox]::Show($form, $prefs.OFSPath, $t.ofsReady)
+  } else { Start-Download '--download-ofs' }
+})
 $dlCancelButton.Add_Click({
   if ($script:dlProc) { $script:dlCancelled = $true; try { $script:dlProc.Kill() } catch {} }
 })
@@ -1072,6 +1172,24 @@ const gamePackSize int64 = 1820917523
 const gamePackSHA = "7cc46b5ba7fecedbfd34ba4b9f0a4177e75a3af696f0f4cb36d74719de471113"
 const gamePackShareURL = "https://disk.yandex.ru/d/fCwgj7L-153EYQ"
 
+// Operation Firestorm Alpha 0.3.18 (ENG) from a public Yandex Disk share.
+// Pinned by exact size + SHA-256 once published; override via IMPERIUM_OFS_SHARE_URL.
+const ofsPackName = "OFS_Alpha_0_3_18_EN.zip"
+const ofsPackSize int64 = 760381400
+const ofsPackSHA = "5c443feb2cb540eaa3619b9accad17b0839619dbd2eec9acc872aa9bde46ed66"
+const ofsPackShareURL = "https://disk.yandex.ru/d/-DKe-U7Enj9vUQ"
+
+var ofsRequiredArchives = []string{
+	"!OFS_ALPHA_ini.big",
+	"!OFS_ALPHA_art.big",
+	"!OFS_ALPHA_media.big",
+	"!OFS_ALPHA_lang_EN.big",
+	"!OFS_ALPHA_Maps.big",
+	"!!OFS_ALPHA_Window_16_9.big",
+	"ControlBarHDBaseZH.big",
+	"ControlBarHDEnglishZH.big",
+}
+
 var errRangeReset = errors.New("stale partial download")
 
 func yandexAPIHost(u *url.URL) bool {
@@ -1111,6 +1229,7 @@ type downloadStatus struct {
 	Generals string `json:"generals,omitempty"`
 	ZeroHour string `json:"zeroHour,omitempty"`
 	Pack     string `json:"pack,omitempty"`
+	Mod      string `json:"mod,omitempty"`
 	Message  string `json:"message,omitempty"`
 }
 
@@ -1172,6 +1291,13 @@ func gameShareURL() string {
 	return gamePackShareURL
 }
 
+func ofsShareURL() string {
+	if v := strings.TrimSpace(os.Getenv("IMPERIUM_OFS_SHARE_URL")); v != "" {
+		return v
+	}
+	return ofsPackShareURL
+}
+
 func yandexGet(cl *http.Client, apiURL string, limit int64, out any) error {
 	req, e := http.NewRequest("GET", apiURL, nil)
 	if e != nil {
@@ -1214,6 +1340,35 @@ func resolveGamePack(cl *http.Client, share string) (int64, string, error) {
 	}
 	if meta.Size <= 0 || len(meta.SHA256) != 64 {
 		return 0, "", errors.New("share metadata has no size/sha256")
+	}
+	return meta.Size, strings.ToLower(meta.SHA256), nil
+}
+
+func resolveOFSPack(cl *http.Client, share string) (int64, string, error) {
+	if share == "" {
+		return 0, "", errors.New("Operation Firestorm download URL is not configured")
+	}
+	var meta struct {
+		Name   string `json:"name"`
+		Type   string `json:"type"`
+		Size   int64  `json:"size"`
+		SHA256 string `json:"sha256"`
+	}
+	u := "https://cloud-api.yandex.net/v1/disk/public/resources?public_key=" + url.QueryEscape(share)
+	if e := yandexGet(cl, u, 1<<20, &meta); e != nil {
+		return 0, "", e
+	}
+	if meta.Type != "file" || !strings.HasSuffix(strings.ToLower(meta.Name), ".zip") {
+		return 0, "", errors.New("Operation Firestorm source changed: expected a .zip file")
+	}
+	if ofsPackShareURL != "" && share == ofsPackShareURL && ofsPackSize > 0 && ofsPackSHA != "" {
+		if meta.Size != ofsPackSize || !strings.EqualFold(meta.SHA256, ofsPackSHA) {
+			return 0, "", errors.New("Operation Firestorm pack pin mismatch (size/sha256)")
+		}
+		return ofsPackSize, ofsPackSHA, nil
+	}
+	if meta.Size <= 0 || len(meta.SHA256) != 64 {
+		return 0, "", errors.New("Operation Firestorm share metadata has no size/sha256")
 	}
 	return meta.Size, strings.ToLower(meta.SHA256), nil
 }
@@ -1581,6 +1736,69 @@ func gameDownloadRoot() (string, error) {
 	return filepath.Join(cache, "Imperium Zero Hour", "Game"), nil
 }
 
+func ofsDownloadRoot() (string, error) {
+	if root := os.Getenv("IMPERIUM_OFS_DATA_DIR"); root != "" {
+		return filepath.Abs(root)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cache, "Imperium Zero Hour", "Mods", "OperationFirestorm"), nil
+}
+
+func isValidOFSDir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	present := make(map[string]string, len(entries))
+	for _, en := range entries {
+		if en.IsDir() {
+			continue
+		}
+		present[strings.ToLower(en.Name())] = filepath.Join(dir, en.Name())
+	}
+	for _, req := range ofsRequiredArchives {
+		p, ok := present[strings.ToLower(req)]
+		if !ok || !languagePackValid(p) {
+			return false
+		}
+	}
+	return true
+}
+
+func detectOFSDir(root string) string {
+	type cand struct {
+		path  string
+		depth int
+	}
+	var found []cand
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		depth := strings.Count(strings.TrimPrefix(p, root), string(filepath.Separator))
+		if depth > 4 {
+			return filepath.SkipDir
+		}
+		if isValidOFSDir(p) {
+			found = append(found, cand{p, depth})
+		}
+		return nil
+	})
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Slice(found, func(i, j int) bool {
+		if found[i].depth != found[j].depth {
+			return found[i].depth < found[j].depth
+		}
+		return found[i].path < found[j].path
+	})
+	return found[0].path
+}
+
 func sameGamePath(a, b string) bool {
 	if runtime.GOOS == "windows" {
 		return strings.EqualFold(a, b)
@@ -1801,6 +2019,39 @@ func runGameDownload(st *statusWriter) error {
 	return nil
 }
 
+func runOFSDownload(st *statusWriter) error {
+	root, err := ofsDownloadRoot()
+	if err != nil {
+		return err
+	}
+	if e := os.MkdirAll(root, 0755); e != nil {
+		return e
+	}
+	cl := yandexClient()
+	share := ofsShareURL()
+	st.emit(downloadStatus{Type: "stage", Stage: "resolve"})
+	size, sha, e := resolveOFSPack(cl, share)
+	if e != nil {
+		return e
+	}
+	archive := filepath.Join(root, ofsPackName)
+	link := func() (string, error) { return yandexDirectLink(cl, share) }
+	if e := downloadGameArchiveWith(cl, link, size, sha, archive, st); e != nil {
+		return e
+	}
+	st.emit(downloadStatus{Type: "stage", Stage: "extract"})
+	if e := extractGameZip(archive, root, st); e != nil {
+		return e
+	}
+	modDir := detectOFSDir(root)
+	if modDir == "" {
+		return errors.New("complete Operation Firestorm archives were not found in the downloaded archive")
+	}
+	_ = os.Remove(archive) // reclaim archive space after a successful install
+	st.emit(downloadStatus{Type: "done", Mod: modDir})
+	return nil
+}
+
 type progressReader struct {
 	r           io.Reader
 	done, total int64
@@ -1854,6 +2105,8 @@ func runDownloadMode(mode string) error {
 	switch mode {
 	case "--download-game":
 		e = runGameDownload(st)
+	case "--download-ofs":
+		e = runOFSDownload(st)
 	case "--download-russian":
 		configDir, _ := os.UserConfigDir()
 		if configDir != "" {
@@ -1907,7 +2160,7 @@ func run() error {
 	if len(os.Args) == 4 && (os.Args[1] == "--managed-game-files" || os.Args[1] == "--trash-game-files") {
 		return manageDownloadedGame(os.Args[1], os.Args[2], os.Args[3])
 	}
-	if len(os.Args) == 2 && (os.Args[1] == "--download-game" || os.Args[1] == "--download-russian") {
+	if len(os.Args) == 2 && (os.Args[1] == "--download-game" || os.Args[1] == "--download-russian" || os.Args[1] == "--download-ofs") {
 		return runDownloadMode(os.Args[1])
 	}
 	home, e := os.UserHomeDir()
@@ -1954,7 +2207,7 @@ func run() error {
 		}
 		return errors.New("original Generals and Zero Hour data folders are required")
 	}
-	if settings.GameLanguage == "ru" && !languagePackValid(settings.Pack) {
+	if !settings.OFSEnabled && settings.GameLanguage == "ru" && !languagePackValid(settings.Pack) {
 		packPath, err := ensureRussianPack(configDir, settings.UILanguage)
 		if err != nil {
 			if settings.UILanguage == "ru" {
@@ -1968,6 +2221,9 @@ func run() error {
 	args, e := launcherArgs(settings)
 	if e != nil {
 		if settings.UILanguage == "ru" {
+			if settings.OFSEnabled {
+				return errors.New("файлы мода Operation Firestorm отсутствуют или повреждены")
+			}
 			return errors.New("русский языковой пакет отсутствует или не является архивом BIG")
 		}
 		return e

@@ -3434,6 +3434,7 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 	case GameMessage::MSG_CLEAR_GAME_DATA:
 	case GameMessage::MSG_LOGIC_CRC_PLAYBACK:
 	case GameMessage::MSG_META_OPTIONS:
+	case GameMessage::MSG_META_VIEW_LAST_RADAR_EVENT:
 	case GameMessage::MSG_META_DEMO_INSTANT_QUIT:
 	case GameMessage::MSG_DESTROY_SELECTED_GROUP:
 	case GameMessage::MSG_SET_REPLAY_CAMERA:
@@ -3971,19 +3972,12 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
+		// GeneralsX @feature Antigravity 10/12/2026 Space toggles the pause/quit menu
 		case GameMessage::MSG_META_VIEW_LAST_RADAR_EVENT:
 		{
-			// You don't need radar for the space bar. That's silly.
-			Coord3D lastEvent;
-
-			if( TheRadar->getLastEventLoc( &lastEvent ) )
-			{
-				TheTacticalView->userLookAt( &lastEvent );
-			}
-
+			ToggleQuitMenu();
 			disp = DESTROY_MESSAGE;
 			break;
-
 		}
 
 		//-----------------------------------------------------------------------------------------
@@ -4214,11 +4208,20 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
+		// GeneralsX @feature Antigravity 10/12/2026 Esc deselects units (or closes pause menu if open)
 		case GameMessage::MSG_META_OPTIONS:
-
-			ToggleQuitMenu();
+		{
+			if( TheInGameUI->isQuitMenuVisible() )
+			{
+				ToggleQuitMenu();
+			}
+			else if( TheInGameUI->getSelectCount() > 0 )
+			{
+				TheInGameUI->deselectAllDrawables();
+			}
 			disp = DESTROY_MESSAGE;
 			break;
+		}
 
 		//-----------------------------------------------------------------------------------------
 		case GameMessage::MSG_META_INCREASE_MAX_RENDER_FPS:

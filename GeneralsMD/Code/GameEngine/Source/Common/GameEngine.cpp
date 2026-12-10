@@ -919,6 +919,15 @@ void GameEngine::init()
 		xferCRC.close();
 		TheWritableGlobalData->m_iniCRC = xferCRC.getCRC();
 		DEBUG_LOG(("INI CRC is 0x%8.8X", TheGlobalData->m_iniCRC));
+		if (TheGlobalData->m_modDir.isNotEmpty() || TheGlobalData->m_modBIG.isNotEmpty())
+		{
+			// GeneralsX @feature Antigravity 10/12/2026 Log mod INI CRC in release builds for cross-platform parity verification.
+			fprintf(stderr, "[Mod] INI CRC: 0x%08X\n", TheGlobalData->m_iniCRC);
+#if defined(__ANDROID__)
+			traceAndroidMatch("Mod INI CRC 0x%08X", TheGlobalData->m_iniCRC);
+#endif
+			fflush(stderr);
+		}
 
 		TheSubsystemList->postProcessLoadAll();
 

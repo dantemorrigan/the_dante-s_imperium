@@ -27,7 +27,13 @@ jobs:
           $dest = Join-Path $env:RUNNER_TEMP 'Play Imperium.exe'
           $env:CGO_ENABLED = '0'
           go vet ./scripts/build/release/imperium-launch.go
-          go build -trimpath -o $dest ./scripts/build/release/imperium-launch.go
+          Push-Location ./scripts/build/release
+          try {
+            $env:GO111MODULE = 'off'
+            go build -trimpath -o $dest .
+          } finally {
+            Pop-Location
+          }
           $env:IMPERIUM_SMOKE_LAUNCHER = $dest
           go test -timeout 10m -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
       - name: Save the verified launcher

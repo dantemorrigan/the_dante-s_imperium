@@ -136,7 +136,29 @@ final class LauncherStrings {
                 "Не удалось прочитать файл %s."),
         PICKER_FAILED("Android's file picker is unavailable.",
                 "Системное окно выбора файлов Android недоступно."),
-        CANCEL("Cancel", "Отмена");
+        CANCEL("Cancel", "Отмена"),
+        MODS_SECTION("MODS", "МОДЫ"),
+        OFS_TITLE("Operation Firestorm (Alpha 0.3.18)", "Operation Firestorm (Alpha 0.3.18)"),
+        OFS_DESC("English-only mod. Toggle on or off anytime.",
+                "Мод только на английском. Можно включать и выключать в любой момент."),
+        OFS_ENABLED_ON("Operation Firestorm: ON", "Operation Firestorm: ВКЛ"),
+        OFS_ENABLED_OFF("Operation Firestorm: OFF", "Operation Firestorm: ВЫКЛ"),
+        DOWNLOAD_OFS("Download Operation Firestorm (725 MB)", "Скачать Operation Firestorm (725 МБ)"),
+        OFS_READY("INSTALLED", "УСТАНОВЛЕН"),
+        OFS_REMOVE("Remove Operation Firestorm", "Удалить Operation Firestorm"),
+        OFS_REMOVE_CONFIRM("Remove downloaded Operation Firestorm mod files? Base game files and saves will not be affected.",
+                "Удалить скачанные файлы мода Operation Firestorm? Базовая игра и сохранения не пострадают."),
+        OFS_REMOVED("Operation Firestorm removed.", "Operation Firestorm удалён."),
+        OFS_DOWNLOADING("Downloading Operation Firestorm…", "Скачиваем Operation Firestorm…"),
+        OFS_EXTRACTING("Extracting Operation Firestorm…", "Распаковываем Operation Firestorm…"),
+        OFS_DOWNLOADED("Operation Firestorm installed and enabled.", "Operation Firestorm установлен и включён."),
+        OFS_DOWNLOAD_FAILED("Could not download Operation Firestorm. Check connection and free space.",
+                "Не удалось скачать Operation Firestorm. Проверь интернет и свободное место."),
+        OFS_DOWNLOAD_CANCELLED("Operation Firestorm download cancelled.", "Загрузка Operation Firestorm отменена."),
+        PLAY_OFS("Play Operation Firestorm", "Играть в Operation Firestorm"),
+        OFS_NEED_DOWNLOAD("Download Operation Firestorm first or turn it off to launch Zero Hour.",
+                "Сначала скачай Operation Firestorm или отключи мод для запуска Zero Hour."),
+        NOTIF_CHANNEL_DOWNLOADS("Downloads", "Загрузки");
 
         final String en, ru;
         Key(String en, String ru) { this.en = en; this.ru = ru; }

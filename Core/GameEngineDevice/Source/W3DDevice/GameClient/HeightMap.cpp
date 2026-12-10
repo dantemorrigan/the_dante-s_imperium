@@ -168,6 +168,134 @@ VERTEX_FORMAT *HeightMapRenderObjClass::getVertexBufferBackup(Int x, Int y)
 //=============================================================================
 /** Calculates the diffuse lighting as affected by dynamic lighting. */
 //=============================================================================
+// GeneralsX @performance Antigravity 10/12/2026 Pre-extracted dynamic light data and hardware sqrtf
+// for client-only terrain lighting (eliminates per-vertex software gm_sqrtf and Validate_Transform overhead).
+struct CachedTerrainDynamicLight
+{
+	LightClass::LightType type;
+	Vector3 pos;
+	Vector3 spotDir;
+	Vector3 diffuse;
+	Vector3 ambient;
+	float midRange;
+	float rangeSq;
+	float invRangeSpan;
+	Int minX, maxX, minY, maxY;
+	Int prevMinX, prevMaxX, prevMinY, prevMaxY;
+	Bool active;
+};
+
+static inline void computeTerrainNormalFast(Real dzX, Real dzY, Vector3 &outNormal)
+{
+	const float span = 2.0f * MAP_XY_FACTOR;
+	const float nx = -span * dzX;
+	const float ny = -span * dzY;
+	const float nz = span * span;
+	const float lenSq = nx * nx + ny * ny + nz * nz;
+	const float invLen = (lenSq > 0.0f) ? (1.0f / std::sqrt(lenSq)) : 1.0f;
+	outNormal.Set(nx * invLen, ny * invLen, nz * invLen);
+}
+
+static inline UnsignedInt doTheDynamicLightCached(
+	VERTEX_FORMAT *vb,
+	const VERTEX_FORMAT *vbMirror,
+	const Vector3 *normal,
+	const CachedTerrainDynamicLight *const *lights,
+	Int numLights)
+{
+	const Int origDiffuse = vbMirror->diffuse;
+	if (numLights <= 0)
+	{
+		vb->diffuse = origDiffuse;
+		return origDiffuse;
+	}
+
+	const float oo255 = (1.0f / 255.0f);
+	float shadeR = ((origDiffuse >> 16) & 0x00FF) * oo255;
+	float shadeG = ((origDiffuse >> 8) & 0x00FF) * oo255;
+	float shadeB = (origDiffuse & 0x00FF) * oo255;
+	const Int alpha = (origDiffuse >> 24) & 0x00FF;
+
+	const float vx = vbMirror->x;
+	const float vy = vbMirror->y;
+	const float vz = vbMirror->z;
+	const float nx = normal->X;
+	const float ny = normal->Y;
+	const float nz = normal->Z;
+
+	for (Int k = 0; k < numLights; ++k)
+	{
+		const CachedTerrainDynamicLight *L = lights[k];
+		float ldx, ldy, ldz;
+		float factor = 1.0f;
+
+		if (L->type == LightClass::POINT || L->type == LightClass::SPOT)
+		{
+			const float dx = vx - L->pos.X;
+			const float dy = vy - L->pos.Y;
+			const float dz = vz - L->pos.Z;
+			const float distSq = dx * dx + dy * dy + dz * dz;
+			if (distSq >= L->rangeSq)
+				continue;
+
+			const float dist = std::sqrt(distSq);
+			if (dist > L->midRange)
+			{
+				factor = 1.0f - (dist - L->midRange) * L->invRangeSpan;
+				if (factor <= 0.0f)
+					continue;
+				if (factor > 1.0f)
+					factor = 1.0f;
+			}
+			if (dist > 0.0001f)
+			{
+				const float invDist = 1.0f / dist;
+				ldx = dx * invDist;
+				ldy = dy * invDist;
+				ldz = dz * invDist;
+			}
+			else
+			{
+				ldx = 0.0f;
+				ldy = 0.0f;
+				ldz = 1.0f;
+			}
+		}
+		else if (L->type == LightClass::DIRECTIONAL)
+		{
+			ldx = L->spotDir.X;
+			ldy = L->spotDir.Y;
+			ldz = L->spotDir.Z;
+		}
+		else
+		{
+			continue;
+		}
+
+		float shade = (-ldx * nx - ldy * ny - ldz * nz) * factor;
+		if (shade > 1.0f) shade = 1.0f;
+		if (shade < 0.0f) shade = 0.0f;
+		shadeR += shade * L->diffuse.X + factor * L->ambient.X;
+		shadeG += shade * L->diffuse.Y + factor * L->ambient.Y;
+		shadeB += shade * L->diffuse.Z + factor * L->ambient.Z;
+	}
+
+	if (shadeR > 1.0f) shadeR = 1.0f;
+	if (shadeR < 0.0f) shadeR = 0.0f;
+	if (shadeG > 1.0f) shadeG = 1.0f;
+	if (shadeG < 0.0f) shadeG = 0.0f;
+	if (shadeB > 1.0f) shadeB = 1.0f;
+	if (shadeB < 0.0f) shadeB = 0.0f;
+
+	const UnsignedInt light_val =
+		WWMath::Float_To_Int_Chop(shadeB * 255.0f) |
+		(WWMath::Float_To_Int_Chop(shadeG * 255.0f) << 8) |
+		(WWMath::Float_To_Int_Chop(shadeR * 255.0f) << 16) |
+		(static_cast<UnsignedInt>(alpha) << 24);
+	vb->diffuse = light_val;
+	return light_val;
+}
+
 UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX_FORMAT *vbMirror, Vector3*light, Vector3*normal,  W3DDynamicLight *pLights[], Int numLights)
 {
 #ifdef USE_NORMALS
@@ -201,9 +329,11 @@ UnsignedInt HeightMapRenderObjClass::doTheDynamicLight(VERTEX_FORMAT *vb, VERTEX
 				lightDirection -= lightLoc;
 				double range, midRange;
 				pLight->Get_Far_Attenuation_Range(midRange, range);
-				Real dist = lightDirection.Length();
 				// GeneralsX @bugfix fbraz3 08/10/2026 Allow dynamic lights with zero or small inner radius
 				if (range <= 0.1 || range <= midRange) continue;
+				const float distSq = lightDirection.X * lightDirection.X + lightDirection.Y * lightDirection.Y + lightDirection.Z * lightDirection.Z;
+				if (distSq >= static_cast<float>(range * range)) continue;
+				Real dist = std::sqrt(distSq);
 				if (midRange < 0.0) midRange = 0.0;
 				if (dist <= midRange)
 				{
@@ -717,38 +847,69 @@ Int HeightMapRenderObjClass::updateVBForLightOptimized(DX8VertexBufferClass	*pVB
 		assert(x0 >= originX && y0 >= originY && x1>x0 && y1>y0 && x1<=originX+VERTEX_BUFFER_TILE_LENGTH && y1<=originY+VERTEX_BUFFER_TILE_LENGTH);
 #endif
 
+		// GeneralsX @performance Antigravity 10/12/2026 Pre-extract dynamic light parameters once per VB tile
+		// and filter active lights per quad so night maps with many headlights stay at 60 FPS.
+		std::vector<CachedTerrainDynamicLight> cachedLights(static_cast<size_t>(numLights));
+		for (k = 0; k < numLights; ++k)
+		{
+			W3DDynamicLight *pLight = pLights[k];
+			CachedTerrainDynamicLight &dst = cachedLights[static_cast<size_t>(k)];
+			dst.minX = pLight->m_minX;
+			dst.maxX = pLight->m_maxX;
+			dst.minY = pLight->m_minY;
+			dst.maxY = pLight->m_maxY;
+			dst.prevMinX = pLight->m_prevMinX;
+			dst.prevMaxX = pLight->m_prevMaxX;
+			dst.prevMinY = pLight->m_prevMinY;
+			dst.prevMaxY = pLight->m_prevMaxY;
+			dst.active = FALSE;
+			if (!pLight->isEnabled())
+				continue;
+			dst.type = pLight->Get_Type();
+			if (dst.type == LightClass::POINT || dst.type == LightClass::SPOT)
+			{
+				double range = 0.0, midRange = 0.0;
+				pLight->Get_Far_Attenuation_Range(midRange, range);
+				if (range <= 0.1 || range <= midRange)
+					continue;
+				if (midRange < 0.0)
+					midRange = 0.0;
+				dst.pos = pLight->Get_Position();
+				dst.midRange = static_cast<float>(midRange);
+				dst.rangeSq = static_cast<float>(range * range);
+				dst.invRangeSpan = static_cast<float>(1.0 / (range - midRange));
+				pLight->Get_Diffuse(&dst.diffuse);
+				pLight->Get_Ambient(&dst.ambient);
+				dst.active = TRUE;
+			}
+			else if (dst.type == LightClass::DIRECTIONAL)
+			{
+				pLight->Get_Spot_Direction(dst.spotDir);
+				pLight->Get_Diffuse(&dst.diffuse);
+				pLight->Get_Ambient(&dst.ambient);
+				dst.active = TRUE;
+			}
+		}
+		std::vector<const CachedTerrainDynamicLight*> quadLights(static_cast<size_t>(numLights));
+
 		DX8VertexBufferClass::WriteLockClass lockVtxBuffer(pVB);
 		VERTEX_FORMAT *vBase = (VERTEX_FORMAT*)lockVtxBuffer.Get_Vertex_Array();
 		VERTEX_FORMAT *vb;
 
-		//
-		// (gth) the optimization in this function is to take advantage of verts in the same
-		// x,y position who have already computed their lighting.  To do this, we need to set up
-		// some offsets in the vertex buffer.  I've computed these offsets to be consistent with
-		// the formula's that Generals is using but in the case of the "half-res-mesh" I'm not
-		// sure things are correct...
-		//
 		constexpr const Int quad_right_offset = 4;
 		constexpr const Int quad_below_offset = vertsPerRow;
-		//constexpr const Int quad_below_right_offset = vertsPerRow + 4;
 
-		//
-		// i,j loop over the quads affected by the light.  Each quad has its *own* 4 vertices.  This
-		// means that for any vertex position on the map, there are actually 4 copies of the vertex.
-		//
 		for (j=y0; j<y1; j++)
 		{
 			const Int mapY = getYWithOrigin(j);
 			const Int yCoord = mapY+m_map->getDrawOrgY()-m_map->getBorderSizeInline();
 			Bool intersect = false;
 			for (k=0; k<numLights; k++) {
-				if (pLights[k]->m_minY <= yCoord+1 &&
-					pLights[k]->m_maxY >= yCoord) {
+				const CachedTerrainDynamicLight &L = cachedLights[static_cast<size_t>(k)];
+				if ((L.minY <= yCoord+1 && L.maxY >= yCoord) ||
+					(L.prevMinY <= yCoord+1 && L.prevMaxY >= yCoord)) {
 					intersect = true;
-				}
-				if (pLights[k]->m_prevMinY <= yCoord+1 &&
-					pLights[k]->m_prevMaxY >= yCoord) {
-					intersect = true;
+					break;
 				}
 			}
 			if (!intersect) {
@@ -766,30 +927,25 @@ Int HeightMapRenderObjClass::updateVBForLightOptimized(DX8VertexBufferClass	*pVB
 				const Int mapX = getXWithOrigin(i);
 				const Int xCoord = mapX+m_map->getDrawOrgX()-m_map->getBorderSizeInline();
 				Bool intersect = false;
+				Int quadLightCount = 0;
 				for (k=0; k<numLights; k++) {
-					if (pLights[k]->m_minX <= xCoord+1 &&
-						pLights[k]->m_maxX >= xCoord &&
-						pLights[k]->m_minY <= yCoord+1 &&
-						pLights[k]->m_maxY >= yCoord) {
+					const CachedTerrainDynamicLight &L = cachedLights[static_cast<size_t>(k)];
+					if (L.minX <= xCoord+1 && L.maxX >= xCoord &&
+						L.minY <= yCoord+1 && L.maxY >= yCoord) {
 						intersect = true;
-					}
-					if (pLights[k]->m_prevMinX <= xCoord+1 &&
-						pLights[k]->m_prevMaxX >= xCoord &&
-						pLights[k]->m_prevMinY <= yCoord+1 &&
-						pLights[k]->m_prevMaxY >= yCoord) {
+						if (L.active) {
+							quadLights[static_cast<size_t>(quadLightCount++)] = &L;
+						}
+					} else if (L.prevMinX <= xCoord+1 && L.prevMaxX >= xCoord &&
+						L.prevMinY <= yCoord+1 && L.prevMaxY >= yCoord) {
 						intersect = true;
 					}
 				}
 				if (!intersect) {
 					continue;
 				}
-				// vb is the pointer to the vertex in the hardware dx8 vertex buffer.
 				Int offset = (j-originY)*vertsPerRow+4*(i-originX);
-				vb = vBase + offset;	//skip to correct row in vertex buffer
-				// vbMirror is the pointer to the vertex in our memory based copy.
-				// The important point is that we can read out of our copy to get the original
-				// diffuse color, and xyz location.  It is VERY SLOW to read out of the
-				// hardware vertex buffer, possibly worse... jba.
+				vb = vBase + offset;
 				VERTEX_FORMAT *vbMirror = data + offset;
 				VERTEX_FORMAT *vbaseMirror = data;
 				un0 = mapX-1;
@@ -799,73 +955,67 @@ Int HeightMapRenderObjClass::updateVBForLightOptimized(DX8VertexBufferClass	*pVB
 				if (up1 >= m_map->getXExtent()-m_map->getDrawOrgX())
 					up1=m_map->getXExtent()-m_map->getDrawOrgX()-1;
 
-				Vector3 lightRay(0,0,0);
-
-				//
-				// (gth) Following the set of rules below lets us take advantage of lighting values that have
-				// been previously computed.  The idea is to copy them ahead to future quads that will need them
-				// and then not compute them when we get to those quads.  This also avoids having to read-back
-				// from the vertex buffer but we do jump around in memory... probably bad anyway, maybe we should
-				// compute into a temporary buffer and copy all at once...
-				//
 				unsigned long light_copy;
 
 				// top-left sample -> only compute when i==0 and j==0
 				if ((i==x0) && (j==y0)) {
-					l2r.Set(2*MAP_XY_FACTOR,0,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1, mapY) - m_map->getDisplayHeight(un0, mapY)));
-					n2f.Set(0,2*MAP_XY_FACTOR,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX, (mapY+1)) - m_map->getDisplayHeight(mapX, vn0)));
-					Vector3::Normalized_Cross_Product(l2r, n2f, &normalAtTexel);
-					doTheDynamicLight(vb, vbMirror, &lightRay, &normalAtTexel, pLights, numLights);
+					if (quadLightCount > 0) {
+						computeTerrainNormalFast(
+							MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1, mapY) - m_map->getDisplayHeight(un0, mapY)),
+							MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX, (mapY+1)) - m_map->getDisplayHeight(mapX, vn0)),
+							normalAtTexel);
+					}
+					doTheDynamicLightCached(vb, vbMirror, &normalAtTexel, quadLights.data(), quadLightCount);
 				}
 				vb++;	vbMirror++;
 
 				//top-right sample -> compute when j==0, then copy to (right,0)
 				if (j==y0) {
-					l2r.Set(2*MAP_XY_FACTOR,0,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(up1 , mapY ) - m_map->getDisplayHeight(mapX , mapY )));
-					n2f.Set(0,2*MAP_XY_FACTOR,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1 , (mapY+1) ) - m_map->getDisplayHeight(mapX+1 , vn0 )));
-					Vector3::Normalized_Cross_Product(l2r, n2f, &normalAtTexel);
-					light_copy = doTheDynamicLight(vb, vbMirror, &lightRay, &normalAtTexel, pLights, numLights);
+					if (quadLightCount > 0) {
+						computeTerrainNormalFast(
+							MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(up1 , mapY ) - m_map->getDisplayHeight(mapX , mapY )),
+							MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1 , (mapY+1) ) - m_map->getDisplayHeight(mapX+1 , vn0 )),
+							normalAtTexel);
+					}
+					light_copy = doTheDynamicLightCached(vb, vbMirror, &normalAtTexel, quadLights.data(), quadLightCount);
 
 					if (i < x1-1) {
-						// copy light to (right,0)
 						(vBase + offset + quad_right_offset)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_right_offset)->diffuse&0xff000000) ;
 					}
 				}
 				vb++;	vbMirror++;
 
 				//bottom-right sample -> always compute, then copy to (right,3), (down,1), (down+right,0)
-				l2r.Set(2*MAP_XY_FACTOR,0,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(up1 , (mapY+1) ) - m_map->getDisplayHeight(mapX , (mapY+1) )));
-				n2f.Set(0,2*MAP_XY_FACTOR,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1 , vp1 ) - m_map->getDisplayHeight(mapX+1 , mapY )));
-				Vector3::Normalized_Cross_Product(l2r, n2f, &normalAtTexel);
-				light_copy = doTheDynamicLight(vb, vbMirror, &lightRay, &normalAtTexel, pLights, numLights);
+				if (quadLightCount > 0) {
+					computeTerrainNormalFast(
+						MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(up1 , (mapY+1) ) - m_map->getDisplayHeight(mapX , (mapY+1) )),
+						MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1 , vp1 ) - m_map->getDisplayHeight(mapX+1 , mapY )),
+						normalAtTexel);
+				}
+				light_copy = doTheDynamicLightCached(vb, vbMirror, &normalAtTexel, quadLights.data(), quadLightCount);
 
 				if (i < x1-1) {
-					// copy light to (right,3)
-					//(vBase + offset + quad_right_offset + 3)->diffuse = light_copy;
 					(vBase + offset + quad_right_offset + 3)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_right_offset + 3)->diffuse&0xff000000) ;
 				}
 				if (j < y1-1) {
-					// copy light to (down,1)
-					//(vBase + offset + quad_below_offset + 1)->diffuse = light_copy;
 					(vBase + offset + quad_right_offset + 1)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_right_offset + 1)->diffuse&0xff000000) ;
 				}
 				if ((i < x1-1) && (j < y1-1)) {
-					// copy light to (right+down,0)
-					//(vBase + offset + quad_below_right_offset)->diffuse = light_copy;
 					(vBase + offset + quad_right_offset)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_right_offset)->diffuse&0xff000000) ;
 				}
 				vb++;	vbMirror++;
 
 				//bottom-left sample -> compute when i==0, otherwise copy from (left,2)
 				if (i==x0) {
-					l2r.Set(2*MAP_XY_FACTOR,0,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1 , (mapY+1) ) - m_map->getDisplayHeight(un0 , (mapY+1) )));
-					n2f.Set(0,2*MAP_XY_FACTOR,MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX , vp1 ) - m_map->getDisplayHeight(mapX , mapY )));
-					Vector3::Normalized_Cross_Product(l2r, n2f, &normalAtTexel);
-					light_copy = doTheDynamicLight(vb, vbMirror, &lightRay, &normalAtTexel, pLights, numLights);
+					if (quadLightCount > 0) {
+						computeTerrainNormalFast(
+							MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX+1 , (mapY+1) ) - m_map->getDisplayHeight(un0 , (mapY+1) )),
+							MAP_HEIGHT_SCALE*(m_map->getDisplayHeight(mapX , vp1 ) - m_map->getDisplayHeight(mapX , mapY )),
+							normalAtTexel);
+					}
+					light_copy = doTheDynamicLightCached(vb, vbMirror, &normalAtTexel, quadLights.data(), quadLightCount);
 
 					if (j < y1-1) {
-						// copy light to (down,0)
-						//(vBase + offset + quad_below_offset)->diffuse = light_copy;
 						(vBase + offset + quad_below_offset)->diffuse = (light_copy&0x00FFFFFF) | ((vbaseMirror + offset + quad_below_offset)->diffuse&0xff000000) ;
 					}
 				}
