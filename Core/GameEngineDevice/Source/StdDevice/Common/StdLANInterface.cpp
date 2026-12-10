@@ -290,7 +290,31 @@ Bool StdLANInterface::isLocalHostAddress(UnsignedInt ip)
 		return TRUE;
 	}
 
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+	// An interface may be unsuitable for LAN discovery (for example a VPN
+	// tunnel) and still be the source of a packet echoed back to this socket.
+	// Recognize all assigned active IPv4 addresses without offering those
+	// interfaces as choices for LAN broadcast, or truncating the lookup.
+	struct ifaddrs *interfaces = nullptr;
+	if (getifaddrs(&interfaces) != 0)
+		return FALSE;
+
+	Bool found = FALSE;
+	for (const struct ifaddrs *ifa = interfaces; ifa; ifa = ifa->ifa_next)
+	{
+		if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET
+			&& (ifa->ifa_flags & IFF_UP) != 0
+			&& ntohl(reinterpret_cast<const sockaddr_in *>(ifa->ifa_addr)->sin_addr.s_addr) == ip)
+		{
+			found = TRUE;
+			break;
+		}
+	}
+	freeifaddrs(interfaces);
+	return found;
+#else
 	return isRealLocalInterfaceAddress(ip);
+#endif
 }
 
 // GeneralsX @feature Mr. Meesseeks 17/09/2026 Discover per-interface IPv4 subnet broadcast addresses for LAN discovery on POSIX.

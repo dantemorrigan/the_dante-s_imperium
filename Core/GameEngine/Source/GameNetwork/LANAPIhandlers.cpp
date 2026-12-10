@@ -87,6 +87,9 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 {
 	/* 	fprintf(stderr, "[LAN86] handleRequestLocations sender=%d.%d.%d.%d inLobby=%d currentGame=%d\n",
 		PRINTF_IP_AS_4_INTS(senderIP), m_inLobby, (m_currentGame != nullptr)); */
+	if (senderIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(senderIP))
+		return;
+
 	if (m_inLobby)
 	{
 		LANMessage reply;
@@ -113,7 +116,7 @@ void LANAPI::handleRequestLocations( LANMessage *msg, UnsignedInt senderIP )
 				reply.GameInfo.inProgress = m_currentGame->isGameInProgress();
 				reply.GameInfo.isDirectConnect = m_currentGame->getIsDirectConnect();
 
-				sendMessage(&reply);
+				sendMessage(&reply, senderIP);
 			}
 		}
 		else
@@ -245,6 +248,9 @@ void LANAPI::handleGameAnnounce( LANMessage *msg, UnsignedInt senderIP, Bool com
 
 void LANAPI::handleLobbyAnnounce( LANMessage *msg, UnsignedInt senderIP )
 {
+	if (senderIP == m_localIP || LANInterfaceDevice::isLocalHostAddress(senderIP))
+		return;
+
 	/* 	fprintf(stderr, "[LAN86] handleLobbyAnnounce sender=%d.%d.%d.%d name=%ls host=%s login=%s\n",
 		PRINTF_IP_AS_4_INTS(senderIP), GetWindowsWideCharAsWchar(msg->name), msg->hostName, msg->userName); */
 	LANPlayer *player = LookupPlayer(senderIP);
