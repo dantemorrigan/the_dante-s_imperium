@@ -29,6 +29,7 @@
 // GeneralsX @feature fbraz 26/11/2026 Enable SDL3 windowing and input on Windows builds
 #if defined(SAGE_USE_SDL3) || !defined(_WIN32)
 
+#include "Common/ImperiumControlProfile.h"
 #include "SDL3GameEngine.h"
 #include "NullAudioDevice/NullAudioManager.h"
 #include "Common/AudioSettings.h"
@@ -710,7 +711,9 @@ void SDL3GameEngine::pollSDL3Events(void)
 						if (TheGameLogic->isInGame() && !TheGameLogic->isInShellGame()) {
 							SDL3TouchControls::cancel();
 							if (TheMessageStream)
-								TheMessageStream->appendMessage(GameMessage::MSG_META_OPTIONS);
+								TheMessageStream->appendMessage(
+									ImperiumControls::action(ImperiumControls::Input::Escape) == ImperiumControls::Action::ToggleMenu
+										? GameMessage::MSG_META_OPTIONS : GameMessage::MSG_META_VIEW_LAST_RADAR_EVENT);
 						} else {
 							// Preserve Android's previous Back action outside a match.
 							SDL_SendAndroidBackButton();

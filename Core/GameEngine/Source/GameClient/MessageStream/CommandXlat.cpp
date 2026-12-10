@@ -26,6 +26,7 @@
 // Translate raw input events into tactical commands
 // Author: Michael S. Booth, February 2001
 
+#include "Common/ImperiumControlProfile.h"
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "stdlib.h"				// VC++ wants this here, or gives compile error...
@@ -3972,10 +3973,19 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 			break;
 
 		//-----------------------------------------------------------------------------------------
-		// GeneralsX @feature Antigravity 10/12/2026 Space toggles the pause/quit menu
+		// Classic Zero Hour centers the last radar event; Modern uses Space for the menu.
 		case GameMessage::MSG_META_VIEW_LAST_RADAR_EVENT:
 		{
-			ToggleQuitMenu();
+			if (ImperiumControls::action(ImperiumControls::Input::Pause) == ImperiumControls::Action::ToggleMenu)
+			{
+				ToggleQuitMenu();
+			}
+			else if (TheInGameUI->getInputEnabled())
+			{
+				Coord3D lastEvent;
+				if (TheRadar->getLastEventLoc(&lastEvent))
+					TheTacticalView->userLookAt(&lastEvent);
+			}
 			disp = DESTROY_MESSAGE;
 			break;
 		}
@@ -4211,7 +4221,8 @@ GameMessageDisposition CommandTranslator::translateGameMessage(const GameMessage
 		// GeneralsX @feature Antigravity 10/12/2026 Esc deselects units (or closes pause menu if open)
 		case GameMessage::MSG_META_OPTIONS:
 		{
-			if( TheInGameUI->isQuitMenuVisible() )
+			if (ImperiumControls::action(ImperiumControls::Input::Escape) == ImperiumControls::Action::ToggleMenu
+				|| TheInGameUI->isQuitMenuVisible())
 			{
 				ToggleQuitMenu();
 			}

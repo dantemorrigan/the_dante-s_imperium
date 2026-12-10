@@ -74,7 +74,7 @@ public final class SetupActivity extends Activity {
                 this::downloadGame, this::cancelGameDownload, this::showGameFiles,
                 this::toggleOFS, this::downloadOFS, this::confirmRemoveOFS,
                 this::confirmRemoveLanguage, this::toggleFullscreen, preferences.lightTheme(), this::toggleTheme,
-                this::navigate);
+                this::chooseControlProfile, this::navigate);
         ScrollView scroll = screen.view();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             scroll.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -186,6 +186,21 @@ public final class SetupActivity extends Activity {
                             dialog.dismiss();
                             preferences.launcherLanguage(language[index]);
                             showLauncher(screen.view().getScrollY());
+                        })
+                .setNegativeButton(strings.tr(CANCEL), null).show();
+    }
+
+    private void chooseControlProfile() {
+        if (isBusy()) return;
+        int selected = preferences.controlProfile() == LauncherControlProfile.CLASSIC ? 1 : 0;
+        new AlertDialog.Builder(dialogContext()).setTitle(strings.tr(CONTROL_SETTINGS))
+                .setSingleChoiceItems(new String[]{strings.tr(CONTROL_MODERN), strings.tr(CONTROL_CLASSIC)}, selected,
+                        (dialog, index) -> {
+                            dialog.dismiss();
+                            if (isBusy()) return;
+                            preferences.controlProfile(index == 1 ? LauncherControlProfile.CLASSIC
+                                    : LauncherControlProfile.MODERN);
+                            updateScreen();
                         })
                 .setNegativeButton(strings.tr(CANCEL), null).show();
     }
@@ -512,6 +527,7 @@ public final class SetupActivity extends Activity {
     private void updateScreen() {
         if (isDestroyed() || screen == null) return;
         boolean zhReady = ready(ZERO_HOUR);
+        screen.setControlProfile(preferences.controlProfile(), isBusy());
         screen.update(ready(GENERALS), zhReady, zhReady && moviesReady(),
                 isBusy(), launching, detailFailed,
                 detail == null ? null : strings.tr(detail, detailArgs),

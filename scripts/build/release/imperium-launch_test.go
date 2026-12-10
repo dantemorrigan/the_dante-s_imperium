@@ -114,7 +114,7 @@ func TestLanguagePackArgumentIsOptInAndSingle(t *testing.T) {
 
 func TestLauncherSettingsPersistChoiceAndNotLaunchIntent(t *testing.T) {
 	dir := t.TempDir()
-	settings := launcherSettings{UILanguage: "ru", GameLanguage: "en", Launch: true}
+	settings := launcherSettings{UILanguage: "ru", GameLanguage: "en", Launch: true, ControlProfile: "classic"}
 	if err := saveLauncherSettings(dir, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -123,8 +123,35 @@ func TestLauncherSettingsPersistChoiceAndNotLaunchIntent(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded := loadLauncherSettings(t.TempDir(), dir)
-	if loaded.UILanguage != "en" || loaded.GameLanguage != "en" || loaded.Launch {
+	if loaded.UILanguage != "en" || loaded.GameLanguage != "en" || loaded.ControlProfile != "classic" || loaded.Launch {
 		t.Fatalf("unexpected persisted result: %+v", loaded)
+	}
+}
+
+func TestLauncherControlProfileArgument(t *testing.T) {
+	dir := t.TempDir()
+	validBig := append([]byte{'B', 'I', 'G', 'F', 32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 31}, make([]byte, 16)...)
+	for _, name := range ofsRequiredArchives {
+		if err := os.WriteFile(filepath.Join(dir, name), validBig, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mod := range []bool{false, true} {
+		for _, profile := range []string{"", "modern", "classic", "invalid"} {
+			settings := launcherSettings{ControlProfile: profile, OFSEnabled: mod, OFSPath: dir}
+			args, err := launcherArgs(settings)
+			if err != nil {
+				t.Fatalf("profile %q, mod %t: %v", profile, mod, err)
+			}
+			got := strings.Count(strings.Join(args, " "), "-imperium-control-profile classic")
+			want := 0
+			if profile == "classic" {
+				want = 1
+			}
+			if got != want {
+				t.Fatalf("profile %q, mod %t: got %q", profile, mod, args)
+			}
+		}
 	}
 }
 
@@ -540,7 +567,11 @@ $form.Add_Shown({
       ($displayFont.Name -ne 'Russo One' -or $bodyFont.Name -ne 'Liberation Sans' -or $tagFont.Name -ne 'Liberation Mono')) {
       throw ('Expected packaged fonts but saw '+$displayFont.Name+'/'+$bodyFont.Name+'/'+$tagFont.Name)
     }
+    if ($controlProfileCombo.Visible) { throw 'Control profile should only appear in Settings' }
     $settingsButton.PerformClick()
+    if (-not $controlProfileCombo.Visible -or $controlProfileCombo.Text -ne 'Modern') { throw 'Modern profile is not the Settings default' }
+    $controlProfileCombo.SelectedIndex=1
+    if ($prefs.ControlProfile -ne 'classic' -or $controlProfileHint.Text -notmatch 'Arrows') { throw 'Classic profile not applied' }
     if (-not $dlGameButton.Enabled -or $dlGameButton.Text -ne $copy.en.gameReady) { throw 'Missing Manage button' }
     $dlGameButton.PerformClick()
     $themeCombo.SelectedIndex=1
@@ -552,6 +583,7 @@ $form.Add_Shown({
     if ($script:page -ne 'faq' -or $faqPanel.Text -notmatch 'UDP 8086 and 8088') { throw 'English FAQ missing' }
     $homeButton.PerformClick(); $settingsButton.PerformClick()
     $uiCombo.SelectedIndex=1
+    if ($controlProfileCombo.Text -ne 'Классическое' -or $prefs.ControlProfile -ne 'classic') { throw 'Control profile did not survive re-render and language change' }
     $faqButton.PerformClick()
     if ($faqPanel.Text -notmatch 'Кроссплей') { throw 'Russian FAQ missing' }
     $homeButton.PerformClick(); $settingsButton.PerformClick()

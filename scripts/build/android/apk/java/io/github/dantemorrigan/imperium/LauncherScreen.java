@@ -64,7 +64,8 @@ final class LauncherScreen {
     private final LinearLayout banner, status, filesSection, languageSection, dashboard, wizardHeader, navigation;
     private final LinearLayout primaryColumn, secondaryColumn, faqContent, settingsHeader;
     private final TextView stepCounter, stepTitle, stepHint, filesChip, packChip, modChip, heroTag;
-    private final Button next, previous, skip, fullscreen;
+    private final Button next, previous, skip, fullscreen, controlProfileButton;
+    private final TextView controlProfileHint;
     private final View[] stepMarks = new View[6];
     private int page = -1;
     private boolean baseReady, hasPack, ofsReady, busy;
@@ -99,6 +100,7 @@ final class LauncherScreen {
             Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles,
             Runnable toggleOfsAction, Runnable startOfsDownload, Runnable removeOfsAction,
             Runnable removePackAction, Runnable toggleFullscreen, boolean lightTheme, Runnable toggleTheme,
+            Runnable chooseControlProfile,
             java.util.function.IntConsumer navigate) {
         this.context = context;
         this.strings = strings;
@@ -280,6 +282,13 @@ final class LauncherScreen {
         add(settingsHeader, fullscreen, 8);
         add(settingsHeader, tag(strings.tr(THEME), palette.accent()), 14);
         add(settingsHeader, button(strings.tr(lightTheme ? SWITCH_DARK : SWITCH_LIGHT), toggleTheme, false), 6);
+
+        add(settingsHeader, tag(strings.tr(CONTROL_SETTINGS), palette.accent()), 14);
+        controlProfileButton = button("", chooseControlProfile, false);
+        add(settingsHeader, controlProfileButton, 6);
+        controlProfileHint = text("", 14, palette.muted(), sans);
+        add(settingsHeader, controlProfileHint, 4);
+        add(settingsHeader, text(strings.tr(CONTROL_TOUCH_UNCHANGED), 13, palette.muted(), sans), 4);
         welcomeFaq = button(strings.tr(FAQ), () -> navigate.accept(FAQ_PAGE), false);
 
         faqContent = panel();
@@ -442,6 +451,13 @@ final class LauncherScreen {
         previous.setEnabled(!busy);
         skip.setVisibility((page == RUSSIAN && !hasPack || page == FIRESTORM && !ofsReady) ? View.VISIBLE : View.GONE);
         skip.setEnabled(!busy);
+    }
+
+    void setControlProfile(LauncherControlProfile profile, boolean busy) {
+        boolean classic = profile == LauncherControlProfile.CLASSIC;
+        controlProfileButton.setText(strings.tr(CONTROL_CURRENT, strings.tr(classic ? CONTROL_CLASSIC : CONTROL_MODERN)));
+        controlProfileButton.setEnabled(!busy);
+        controlProfileHint.setText(strings.tr(classic ? CONTROL_CLASSIC_HELP : CONTROL_MODERN_HELP));
     }
 
     void setFullscreen(boolean enabled) {
