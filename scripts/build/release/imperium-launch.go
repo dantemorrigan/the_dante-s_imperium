@@ -8,6 +8,8 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -25,6 +27,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -447,51 +450,20 @@ func supportedLanguagePackHeader(header [16]byte, size int64) bool {
 		count >= 1 && count <= 20000 && start > 16 && start <= size && start <= 8<<20
 }
 
-func downloadRussianPackFrom(cl *http.Client, rawURL string, expectedSize int64, expectedSHA string, destination string, progress ...func(done, total int64)) error {
-	req, err := http.NewRequest("GET", rawURL, nil)
-	if err != nil {
-		return err
-	}
-	resp, err := cl.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download HTTP %d", resp.StatusCode)
-	}
+func downloadRussianPackFrom(cl *http.Client, rawURL string, expectedSize int64, expectedSHA string, destination string, st *statusWriter) error {
 	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(destination), "imperium-pack-*.big")
-	if err != nil {
+	pending := destination + ".download.big"
+	link := func() (string, error) { return rawURL, nil }
+	if err := downloadGameArchiveWith(cl, link, expectedSize, expectedSHA, pending, st); err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	hasher := sha256.New()
-	var body io.Reader = io.LimitReader(resp.Body, expectedSize+1)
-	if len(progress) > 0 && progress[0] != nil {
-		body = &progressReader{r: body, total: expectedSize, cb: progress[0]}
-	}
-	written, err := io.Copy(io.MultiWriter(tmp, hasher), body)
-	closeErr := tmp.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if written != expectedSize {
-		return fmt.Errorf("unexpected Russian pack size: got %d, want %d", written, expectedSize)
-	}
-	if got := fmt.Sprintf("%x", hasher.Sum(nil)); got != expectedSHA {
-		return errors.New("Russian pack checksum mismatch")
-	}
-	if !languagePackValid(tmpName) {
+	if !languagePackValid(pending) {
+		_ = os.Remove(pending)
 		return errors.New("downloaded Russian pack failed BIG validation")
 	}
-	return os.Rename(tmpName, destination)
+	return os.Rename(pending, destination)
 }
 
 func ensureRussianPack(configDir string, uiLanguage string) (string, error) {
@@ -629,7 +601,7 @@ $copy = @{
     removeAsk='Move only the launcher-installed game files to the Recycle Bin? Saves and language packs will stay.';
     removed='Downloaded game files moved to the Recycle Bin.'; removeFailed='Game files could not be moved to the Recycle Bin.';
 
-    dlResolve='Connecting to download source…'; dlMirror='Trying Google Drive…'; dlDownload='Downloading'; dlVerify='Verifying checksum…'; dlExtract='Extracting';
+    dlResolve='Connecting to download source…'; dlMirror='Trying Google Drive…'; dlRetry='Connection interrupted. Retrying…'; dlDownload='Downloading'; dlVerify='Verifying checksum…'; dlExtract='Extracting';
     dlDoneGame='Game installed. Choose the language and press Launch.'; dlDoneRu='Russian pack installed.';
     dlDoneOfs='Operation Firestorm installed. Press Launch to play.';
     ofsCheck='Operation Firestorm (Alpha 0.3.18 · EN only)';
@@ -662,7 +634,7 @@ $copy = @{
     removeAsk='Переместить в корзину файлы, скачанные лаунчером? Сохранения и языковые пакеты останутся.';
     removed='Скачанные файлы игры перемещены в корзину.'; removeFailed='Не удалось переместить файлы в корзину.';
 
-    dlResolve='Подключение к источнику загрузки…'; dlMirror='Пробуем Google Диск…'; dlDownload='Загрузка'; dlVerify='Проверка контрольной суммы…'; dlExtract='Распаковка';
+    dlResolve='Подключение к источнику загрузки…'; dlMirror='Пробуем Google Диск…'; dlRetry='Связь прервалась. Повторяем…'; dlDownload='Загрузка'; dlVerify='Проверка контрольной суммы…'; dlExtract='Распаковка';
     dlDoneGame='Игра установлена. Выбери язык и нажми «Запустить».'; dlDoneRu='Русский пакет установлен.';
     dlDoneOfs='Operation Firestorm установлен. Нажми «Запустить».';
     ofsCheck='Operation Firestorm (Alpha 0.3.18 · только EN)';
@@ -1554,7 +1526,7 @@ function Show-Progress($s) {
   } elseif ($s.type -eq 'stage') {
     $dlProgress.Style = 'Marquee'
     $dlStatus.Text = switch ($s.stage) {
-      'verify' { $t.dlVerify } 'extract' { $t.dlExtract } 'resolve' { $t.dlResolve } 'mirror' { $t.dlMirror } default { $t.dlDownload }
+      'verify' { $t.dlVerify } 'extract' { $t.dlExtract } 'resolve' { $t.dlResolve } 'mirror' { $t.dlMirror } 'retry' { $t.dlRetry } default { $t.dlDownload }
     }
   }
 }
@@ -1779,8 +1751,73 @@ var ofsRequiredArchives = []string{
 }
 
 var errRangeReset = errors.New("stale partial download")
-var errArchiveChecksum = errors.New("game archive checksum mismatch")
+var errArchiveChecksum = errors.New("downloaded file checksum mismatch")
 var errArchiveSource = errors.New("archive source unavailable")
+var errUntrustedDownloadRedirect = errors.New("unexpected download redirect")
+
+type archiveHTTPError struct {
+	code       int
+	retryAfter time.Duration
+}
+
+func (e archiveHTTPError) Error() string { return fmt.Sprintf("HTTP %d", e.code) }
+
+func archiveResponseError(resp *http.Response) error {
+	var delay time.Duration
+	if value := strings.TrimSpace(resp.Header.Get("Retry-After")); value != "" {
+		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+			delay = time.Duration(seconds) * time.Second
+		} else if until, err := http.ParseTime(value); err == nil {
+			delay = time.Until(until)
+		}
+	}
+	return archiveHTTPError{code: resp.StatusCode, retryAfter: delay}
+}
+
+// Resume transient failures, but do not hammer a throttled server or retry an
+// invalid certificate. Auto mode may try a different verified HTTPS provider.
+func archiveRetryDelay(err error, attempt int) (time.Duration, bool) {
+	var file *os.PathError
+	var certificate *tls.CertificateVerificationError
+	var unknownCA x509.UnknownAuthorityError
+	var dns *net.DNSError
+	switch {
+	case errors.Is(err, errArchiveSource), errors.Is(err, errUntrustedDownloadRedirect),
+		errors.As(err, &file), errors.As(err, &certificate), errors.As(err, &unknownCA):
+		return 0, false
+	case errors.Is(err, errRangeReset):
+		return 0, true
+	case errors.As(err, &dns) && dns.IsNotFound:
+		return 0, false
+	}
+	delay := 250 * time.Millisecond << attempt
+	var response archiveHTTPError
+	if errors.As(err, &response) {
+		code := response.code
+		if code != http.StatusRequestTimeout && code != http.StatusTooManyRequests && (code < 500 || code > 599) {
+			return 0, false
+		}
+		if response.retryAfter > 5*time.Second {
+			return 0, false // honor a longer cooldown by switching sources instead
+		}
+		if response.retryAfter > delay {
+			delay = response.retryAfter
+		}
+	}
+	return delay, true
+}
+
+func waitArchiveRetry(err error, attempt, maxAttempts int, st *statusWriter) bool {
+	delay, retry := archiveRetryDelay(err, attempt)
+	if !retry || attempt+1 >= maxAttempts {
+		return false
+	}
+	if delay > 0 {
+		st.emit(downloadStatus{Type: "stage", Stage: "retry"})
+		time.Sleep(delay)
+	}
+	return true
+}
 
 func yandexAPIHost(u *url.URL) bool {
 	return u.Scheme == "https" && u.User == nil && strings.EqualFold(u.Hostname(), "cloud-api.yandex.net")
@@ -1819,7 +1856,7 @@ func archiveClient(trusted func(*url.URL) bool) *http.Client {
 		},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) > 5 || !trusted(r.URL) {
-				return errors.New("unexpected download redirect")
+				return errUntrustedDownloadRedirect
 			}
 			return nil
 		},
@@ -1917,7 +1954,7 @@ func yandexGet(cl *http.Client, apiURL string, limit int64, out any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Yandex Disk API HTTP %d", resp.StatusCode)
+		return archiveResponseError(resp)
 	}
 	data, e := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if e != nil {
@@ -1938,7 +1975,7 @@ func resolveGamePack(cl *http.Client, share string) (int64, string, error) {
 		return 0, "", e
 	}
 	if meta.Type != "file" || !strings.EqualFold(meta.Name, gamePackName) {
-		return 0, "", errors.New("game source changed: expected a cnc.zip file")
+		return 0, "", fmt.Errorf("%w: expected cnc.zip", errArchiveSource)
 	}
 	if share == gamePackShareURL {
 		if meta.Size != gamePackSize || !strings.EqualFold(meta.SHA256, gamePackSHA) {
@@ -1967,7 +2004,7 @@ func resolveOFSPack(cl *http.Client, share string) (int64, string, error) {
 		return 0, "", e
 	}
 	if meta.Type != "file" || !strings.HasSuffix(strings.ToLower(meta.Name), ".zip") {
-		return 0, "", errors.New("Operation Firestorm source changed: expected a .zip file")
+		return 0, "", fmt.Errorf("%w: expected an Operation Firestorm ZIP", errArchiveSource)
 	}
 	if ofsPackShareURL != "" && share == ofsPackShareURL && ofsPackSize > 0 && ofsPackSHA != "" {
 		if meta.Size != ofsPackSize || !strings.EqualFold(meta.SHA256, ofsPackSHA) {
@@ -2024,10 +2061,7 @@ func fetchGameRange(cl *http.Client, link func() (string, error), part string, o
 		off = 0 // server ignored Range: restart from the beginning
 	case resume:
 	default:
-		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
-			return fmt.Errorf("%w: HTTP %d", errArchiveSource, resp.StatusCode)
-		}
-		return fmt.Errorf("download HTTP %d", resp.StatusCode)
+		return archiveResponseError(resp)
 	}
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
 		return fmt.Errorf("%w: provider returned a web page instead of the archive", errArchiveSource)
@@ -2133,7 +2167,7 @@ func verifyFileSHA(path string, size int64, sha string, st *statusWriter) error 
 		}
 	}
 	if done != size {
-		return fmt.Errorf("unexpected game archive size: got %d, want %d", done, size)
+		return fmt.Errorf("unexpected downloaded file size: got %d, want %d", done, size)
 	}
 	if got := fmt.Sprintf("%x", h.Sum(nil)); !strings.EqualFold(got, sha) {
 		return errArchiveChecksum
@@ -2161,7 +2195,8 @@ func downloadGameArchiveWith(cl *http.Client, link func() (string, error), size 
 		_ = os.Remove(part)
 	}
 	var e error
-	for attempt := 0; attempt < 4; attempt++ {
+	const maxAttempts = 4
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		var off int64
 		if info, statErr := os.Stat(part); statErr == nil {
 			off = info.Size()
@@ -2174,12 +2209,13 @@ func downloadGameArchiveWith(cl *http.Client, link func() (string, error), size 
 		if e == nil {
 			break
 		}
-		var fsErr *os.PathError
-		if errors.Is(e, errArchiveSource) || errors.As(e, &fsErr) {
-			return e
-		}
 		if errors.Is(e, errRangeReset) {
-			_ = os.Remove(part)
+			if err := os.Remove(part); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		if !waitArchiveRetry(e, attempt, maxAttempts, st) {
+			return e
 		}
 	}
 	if e != nil {
@@ -2652,9 +2688,18 @@ func downloadSharedArchive(share, defaultShare, driveID, dst string, pinnedSize 
 	resolve func(*http.Client, string) (int64, string, error), st *statusWriter) error {
 	primary := func() error {
 		cl := yandexClient()
-		size, sha, err := resolve(cl, share)
-		if err != nil {
-			return err
+		var size int64
+		var sha string
+		const attempts = 3
+		for i := 0; i < attempts; i++ {
+			var err error
+			size, sha, err = resolve(cl, share)
+			if err == nil {
+				break
+			}
+			if !waitArchiveRetry(err, i, attempts, st) {
+				return err
+			}
 		}
 		return downloadGameArchiveWith(cl, func() (string, error) { return yandexDirectLink(cl, share) }, size, sha, dst, st)
 	}
@@ -2735,21 +2780,6 @@ func runOFSDownload(st *statusWriter) error {
 	return nil
 }
 
-type progressReader struct {
-	r           io.Reader
-	done, total int64
-	cb          func(done, total int64)
-}
-
-func (p *progressReader) Read(b []byte) (int, error) {
-	n, e := p.r.Read(b)
-	if n > 0 {
-		p.done += int64(n)
-		p.cb(p.done, p.total)
-	}
-	return n, e
-}
-
 func ensureRussianPackProgress(configDir string, st *statusWriter) (string, error) {
 	if configDir == "" {
 		return "", errors.New("configuration folder unavailable")
@@ -2764,19 +2794,8 @@ func ensureRussianPackProgress(configDir string, st *statusWriter) (string, erro
 		}
 	}
 	st.emit(downloadStatus{Type: "stage", Stage: "download", Total: russianPackSize})
-	cl := &http.Client{
-		Timeout: 15 * time.Minute,
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) > 5 || !githubAssetHost(r.URL) {
-				return errors.New("unexpected download redirect")
-			}
-			return nil
-		},
-	}
-	progress := func(done, total int64) {
-		st.emit(downloadStatus{Type: "progress", Stage: "download", Done: done, Total: total})
-	}
-	if err := downloadRussianPackFrom(cl, russianPackURL, russianPackSize, russianPackSHA, destination, progress); err != nil {
+	cl := archiveClient(githubAssetHost)
+	if err := downloadRussianPackFrom(cl, russianPackURL, russianPackSize, russianPackSHA, destination, st); err != nil {
 		return "", err
 	}
 	return destination, nil

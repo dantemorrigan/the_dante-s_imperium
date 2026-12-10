@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -285,13 +287,13 @@ func TestDownloadRussianPackVerifiesSizeHashAndHeader(t *testing.T) {
 
 	dir := t.TempDir()
 	dest := filepath.Join(dir, russianPackName)
-	if err := downloadRussianPackFrom(srv.Client(), srv.URL, int64(len(payload)), "0000", dest); err == nil {
+	if err := downloadRussianPackFrom(srv.Client(), srv.URL, int64(len(payload)), "0000", dest, nil); err == nil {
 		t.Fatal("mismatched SHA-256 was accepted")
 	}
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		t.Fatal("failed download left destination file behind")
 	}
-	if err := downloadRussianPackFrom(srv.Client(), srv.URL, int64(len(payload)), goodSHA, dest); err != nil {
+	if err := downloadRussianPackFrom(srv.Client(), srv.URL, int64(len(payload)), goodSHA, dest, nil); err != nil {
 		t.Fatalf("valid download failed: %v", err)
 	}
 	loaded := loadLauncherSettings(t.TempDir(), dir)
@@ -937,5 +939,81 @@ if ($script:smokeError) { throw $script:smokeError }
 				t.Fatalf("wizard did not retain installed Firestorm: %+v", settings)
 			}
 		})
+	}
+}
+
+func TestArchiveRetriesThrottlingAndServerOutage(t *testing.T) {
+	payload := []byte("complete payload")
+	sum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	var attempts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		switch attempts {
+		case 1:
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+		case 2:
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.Write(payload)
+		}
+	}))
+	defer srv.Close()
+	dst := filepath.Join(t.TempDir(), "pack.zip")
+	if err := downloadGameArchiveWith(srv.Client(), func() (string, error) { return srv.URL, nil }, int64(len(payload)), sum, dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 3 {
+		t.Fatalf("want 3 attempts, got %d", attempts)
+	}
+}
+
+func TestArchiveRetryRespectsCooldownAndSecurityFailure(t *testing.T) {
+	if wait, ok := archiveRetryDelay(archiveHTTPError{code: 429, retryAfter: 3 * time.Second}, 0); !ok || wait != 3*time.Second {
+		t.Fatalf("did not respect short cooldown: %v %v", wait, ok)
+	}
+	for _, err := range []error{
+		archiveHTTPError{code: 429, retryAfter: time.Minute},
+		archiveHTTPError{code: 404},
+		errUntrustedDownloadRedirect,
+		&tls.CertificateVerificationError{},
+		&net.DNSError{IsNotFound: true},
+	} {
+		if _, ok := archiveRetryDelay(err, 0); ok {
+			t.Errorf("unexpected retry for %T", err)
+		}
+	}
+}
+
+func TestRussianPackResumesAndChecksHeader(t *testing.T) {
+	payload := append([]byte{'B', 'I', 'G', 'F', 32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 31}, make([]byte, 16)...)
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "russian.big")
+	if err := os.WriteFile(dest+".download.big.part", payload[:12], 0600); err != nil {
+		t.Fatal(err)
+	}
+	var gotRange string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRange = r.Header.Get("Range")
+		w.Header().Set("Content-Range", "bytes 12-31/32")
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(payload[12:])
+	}))
+	defer srv.Close()
+	if err := downloadRussianPackFrom(srv.Client(), srv.URL, 32, fmt.Sprintf("%x", sha256.Sum256(payload)), dest, nil); err != nil {
+		t.Fatal(err)
+	}
+	if gotRange != "bytes=12-" || !languagePackValid(dest) {
+		t.Fatalf("range %q, valid pack %v", gotRange, languagePackValid(dest))
+	}
+}
+
+func TestWindowsRussianPackLiveDownload(t *testing.T) {
+	if runtime.GOOS != "windows" || os.Getenv("IMPERIUM_SMOKE_LIVE_FIRESTORM") != "true" {
+		t.Skip("requires live Windows download QA")
+	}
+	path, err := ensureRussianPackProgress(t.TempDir(), nil)
+	if err != nil || verifyFileSHA(path, russianPackSize, russianPackSHA, nil) != nil || !languagePackValid(path) {
+		t.Fatalf("Russian pack download failed: %v", err)
 	}
 }
