@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Prepare and replace this one launcher bundle; never touch its external data.
+import AppKit
+import Darwin
+import Foundation
+import Security
+
+enum MacUpdateInstallError: String, Error {
+    case signatureMissing, badSignature, cannotWrite, unsafeArchive, appInvalid
+    case gameActive, privateData, helperUnavailable, systemLaunch, rollbackFailed
+}
+
+private struct MacUpdateTransaction: Codable {
+    let path: String
+    let oldInode: UInt64
+    let device: Int64
+    let previousVersion: String
+    let candidateVersion: String
+    let codeHash: Data
+    let token: String
+    let russian: Bool
+}
+
+final class MacUpdateLease {
+    // Keep the write end open until this exact launcher exits.
+    private let input: FileHandle
+    private let process: Process
+    init(_ input: FileHandle, _ process: Process) {
+        self.input = input
+        self.process = process
+    }
+}
+
+enum MacUpdateInstall {
+    private static let bundleName = "Imperium Zero Hour.app"
+    private static let bundleID = "com.generalsx.generalsxzh"
+    private static let prefix = ".imperium-update-"
+    private static let launcherName = "ImperiumLauncher"
+
+    private static func metadata(_ url: URL) throws -> stat {
+        var result = stat()
+        guard lstat(url.path, &result) == 0 else { throw MacUpdateInstallError.cannotWrite }
+        return result
+    }
+
+    private static func plainDirectory(_ url: URL) throws -> stat {
+        let info = try metadata(url)
+        guard (info.st_mode & S_IFMT) == S_IFDIR, info.st_uid == geteuid() else {
+            throw MacUpdateInstallError.cannotWrite
+        }
+        return info
+    }
+
+    private static func isWithin(_ item: URL, _ folder: URL) -> Bool {
+        let path = item.resolvingSymlinksInPath().standardizedFileURL.path
+        let root = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        return path == root || path.hasPrefix(root + "/")
+    }
+
+    private static func appLocation() throws -> URL {
+        let raw = Bundle.main.bundleURL.standardizedFileURL
+        // Refuse a symlink at the app itself, while accepting macOS system
+        // aliases for parents, e.g. /var and /tmp are under /private.
+        _ = try plainDirectory(raw)
+        let app = raw.resolvingSymlinksInPath().standardizedFileURL
+        guard Bundle.main.bundleIdentifier == bundleID, app.pathExtension == "app",
+              !app.path.contains("/AppTranslocation/"),
+              !app.path.hasPrefix("/System/") else { throw MacUpdateInstallError.cannotWrite }
+        return app
+    }
+
+    static func canPrepare(protectedPaths: [URL]) throws {
+        let app = try appLocation()
+        guard FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path) else {
+            throw MacUpdateInstallError.cannotWrite
+        }
+        guard !protectedPaths.contains(where: { isWithin($0, app) }) else {
+            throw MacUpdateInstallError.privateData
+        }
+    }
+
+    private static func run(_ executable: URL, _ args: [String]) throws -> Int32 {
+        let p = Process()
+        p.executableURL = executable
+        p.arguments = args
+        p.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") }
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+
+    private static func signedHash(_ app: URL, version: String) throws -> Data {
+        guard let bundle = Bundle(url: app), bundle.bundleIdentifier == bundleID,
+              bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String == "APPL",
+              bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String == launcherName,
+              MacLauncherUpdates.installedTag(bundle) == version,
+              try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--deep", "--strict", app.path]) == 0 else {
+            throw MacUpdateInstallError.appInvalid
+        }
+        var code: SecStaticCode?
+        var attributes: CFDictionary?
+        guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &attributes) == errSecSuccess,
+              let hash = (attributes as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
+              !hash.isEmpty else { throw MacUpdateInstallError.appInvalid }
+        return hash
+    }
+
+    private static func processPath(_ pid: Int32) -> String? {
+        var space = [CChar](repeating: 0, count: 4096)
+        let count = space.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
+        guard count > 0 else { return nil }
+        return String(cString: space)
+    }
+
+    private static func containsRunningProcess(_ app: URL, except: Int32) -> Bool {
+        let estimate = proc_listallpids(nil, 0)
+        // Do not continue if a kernel enumeration to check for live bundle
+        // processes is unavailable.
+        guard estimate > 0 && estimate < 65536 else { return true }
+        var pids = [Int32](repeating: 0, count: Int(estimate) + 128)
+        let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+        guard count > 0 && count < pids.count else { return true }
+        return pids.prefix(Int(count)).contains { pid in
+            guard pid > 0, pid != except, let executable = processPath(pid) else { return false }
+            return executable.hasPrefix(app.path + "/")
+        }
+    }
+
+    private static func processStart(_ pid: Int32) -> String? {
+        var record = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &record, size) == size else { return nil }
+        return "\(record.pbi_start_tvsec):\(record.pbi_start_tvusec)"
+    }
+
+    private static func quarantined(_ url: URL) throws {
+        let value = Array("0083;\(String(Int(Date().timeIntervalSince1970), radix: 16));Imperium;".utf8)
+        let result = value.withUnsafeBytes { bytes in
+            setxattr(url.path, "com.apple.quarantine", bytes.baseAddress, bytes.count, 0, 0)
+        }
+        guard result == 0 else { throw MacUpdateInstallError.appInvalid }
+    }
+
+    private static func stage(_ app: URL, at folder: URL) throws -> URL {
+        let source = try plainDirectory(app)
+        let place = try plainDirectory(folder)
+        guard source.st_dev == place.st_dev,
+              folder.path == folder.resolvingSymlinksInPath().path,
+              folder.deletingLastPathComponent() == app.deletingLastPathComponent(),
+              folder.lastPathComponent.hasPrefix(prefix),
+              UUID(uuidString: String(folder.lastPathComponent.dropFirst(prefix.count))) != nil,
+              place.st_mode & 0o077 == 0 else { throw MacUpdateInstallError.cannotWrite }
+        return folder.appendingPathComponent(bundleName, isDirectory: true)
+    }
+
+    // Called after explicit UI confirmation. The caller has supplied verified
+    // release metadata, ZIP and Ed25519 companion, not a local arbitrary archive.
+    static func prepare(candidate: MacUpdateCandidate, archive: URL, signature: Data,
+                        protectedPaths: [URL], russian: Bool) async throws -> MacUpdateLease {
+        try canPrepare(protectedPaths: protectedPaths)
+        let app = try appLocation()
+        guard let previousVersion = MacLauncherUpdates.installedTag(),
+              let old = MacUpdateVersion(previousVersion),
+              let new = MacUpdateVersion(candidate.tag), new > old else { throw MacUpdateInstallError.appInvalid }
+        try MacLauncherUpdates.verifyPublisher(signature, candidate: candidate)
+        guard let executable = Bundle.main.executableURL,
+              !containsRunningProcess(app, except: getpid()) else { throw MacUpdateInstallError.gameActive }
+        let folder = app.deletingLastPathComponent().appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch { throw MacUpdateInstallError.cannotWrite }
+        var keep = false
+        defer { if !keep { try? FileManager.default.removeItem(at: folder) } }
+        let unpacked = try stage(app, at: folder)
+        let copied = folder.appendingPathComponent("official.zip")
+        try FileManager.default.copyItem(at: archive, to: copied)
+        try MacLauncherUpdates.verify(copied, candidate: candidate)
+        let extractor = executable.deletingLastPathComponent().appendingPathComponent("ImperiumUpdateExtract")
+        let exit = try run(extractor, [copied.path, folder.path])
+        guard exit == 0 else { throw MacUpdateInstallError.unsafeArchive }
+        try FileManager.default.removeItem(at: copied)
+        _ = try plainDirectory(unpacked)
+        let codeHash = try signedHash(unpacked, version: candidate.tag)
+        try quarantined(unpacked)
+        let current = try plainDirectory(app)
+        let request = MacUpdateTransaction(path: app.path, oldInode: UInt64(current.st_ino), device: Int64(current.st_dev),
+                                           previousVersion: previousVersion, candidateVersion: candidate.tag,
+                                           codeHash: codeHash, token: UUID().uuidString, russian: russian)
+        try JSONEncoder().encode(request).write(to: folder.appendingPathComponent("transaction.json"), options: .atomic)
+        try Task.checkCancellation()
+
+        let child = Process()
+        let input = Pipe(), output = Pipe()
+        child.standardInput = input
+        child.standardOutput = output
+        child.standardError = FileHandle.nullDevice
+        child.executableURL = executable
+        child.arguments = ["--finish-launcher-update", folder.path, String(getpid())]
+        child.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") }
+        do { try child.run() } catch { throw MacUpdateInstallError.helperUnavailable }
+        let reader = output.fileHandleForReading
+        defer { try? reader.close() }
+        var fd = pollfd(fd: reader.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        guard poll(&fd, 1, 15000) == 1, try reader.read(upToCount: 1) == Data([0x55]) else {
+            if child.isRunning { child.terminate() }
+            throw MacUpdateInstallError.helperUnavailable
+        }
+        keep = true
+        return MacUpdateLease(input.fileHandleForWriting, child)
+    }
+
+    private static func swap(_ a: URL, _ b: URL) throws {
+        guard renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0 else { throw MacUpdateInstallError.cannotWrite }
+    }
+
+    @MainActor private static func open(_ at: URL, arguments: [String]) async throws -> NSRunningApplication {
+        let config = NSWorkspace.OpenConfiguration()
+        config.arguments = arguments
+        config.createsNewApplicationInstance = true
+        config.activates = true
+        // Leave the native LaunchServices prompt and Gatekeeper in control.
+        return try await NSWorkspace.shared.openApplication(at: at, configuration: config)
+    }
+
+    @MainActor private static func report(_ error: MacUpdateInstallError, folder: URL, russian: Bool) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = russian ? "Не удалось завершить обновление Imperium" : "Imperium could not finish updating"
+        if error == .rollbackFailed {
+            alert.informativeText = russian
+                ? "Старая сборка сохранена в папке восстановления. Файлы игры не изменены."
+                : "The previous build is in the recovery folder. Your game data was not changed."
+        } else if error == .systemLaunch {
+            alert.informativeText = russian
+                ? "macOS не запустила новую сборку. Старая сборка возвращена. Проверьте раздел «Конфиденциальность и безопасность» или установите подписанную сборку с GitHub обычным способом."
+                : "macOS did not launch the new build. The previous build is restored. Check Privacy & Security, or install the signed release from GitHub normally."
+        } else {
+            alert.informativeText = russian
+                ? "Обновление не применено. Закройте другие окна игры и проверьте, что приложение доступно для записи."
+                : "The update was not applied. Close any other game instances and check that the application folder is writable."
+        }
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: russian ? "Папка восстановления" : "Recovery folder")
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+    }
+
+    @MainActor static func finish(_ folderArgument: String, parentPID: Int32) async -> Int32 {
+        var ready = false
+        var attemptedSwap = false
+        var transaction: MacUpdateTransaction?
+        let folder = URL(fileURLWithPath: folderArgument, isDirectory: true).standardizedFileURL
+        do {
+            let app = try appLocation()
+            let extracted = try stage(app, at: folder)
+            guard parentPID == getppid(), let parentStart = processStart(parentPID),
+                  processPath(parentPID) == Bundle.main.executableURL?.resolvingSymlinksInPath().path else {
+                throw MacUpdateInstallError.helperUnavailable
+            }
+            let request = try JSONDecoder().decode(MacUpdateTransaction.self, from: Data(contentsOf: folder.appendingPathComponent("transaction.json")))
+            transaction = request
+            let current = try plainDirectory(app)
+            let next = try plainDirectory(extracted)
+            guard request.path == app.path, request.device == Int64(current.st_dev),
+                  request.oldInode == UInt64(current.st_ino), next.st_dev == current.st_dev,
+                  request.previousVersion == MacLauncherUpdates.installedTag(),
+                  let before = MacUpdateVersion(request.previousVersion),
+                  let after = MacUpdateVersion(request.candidateVersion), after > before,
+                  try signedHash(extracted, version: request.candidateVersion) == request.codeHash else {
+                throw MacUpdateInstallError.appInvalid
+            }
+            try FileHandle.standardOutput.write(contentsOf: Data([0x55]))
+            ready = true
+            // Do not swap if a caller closes stdin but stays alive.
+            guard (try FileHandle.standardInput.read(upToCount: 1) ?? Data()).isEmpty else {
+                throw MacUpdateInstallError.helperUnavailable
+            }
+            for _ in 0..<120 {
+                if processStart(parentPID) != parentStart { break }
+                try await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let final = try plainDirectory(app)
+            guard processStart(parentPID) != parentStart,
+                  final.st_ino == current.st_ino, final.st_dev == current.st_dev,
+                  !containsRunningProcess(app, except: getpid()) else { throw MacUpdateInstallError.gameActive }
+            // One same-volume swap: the previous complete .app is now the
+            // recovery copy. Sudden termination never leaves an absent bundle.
+            try swap(app, extracted)
+            attemptedSwap = true
+
+            let witness = folder.appendingPathComponent("launch.complete")
+            var newProcess: NSRunningApplication?
+            do {
+                newProcess = try await open(app, arguments: ["--imperium-update-resumed", folder.path, request.token])
+                for _ in 0..<100 {
+                    if newProcess?.isTerminated != false { break }
+                    if (try? String(contentsOf: witness, encoding: .utf8)) == request.token {
+                        // Only delete the previous bundle after the new
+                        // launcher proves it has opened its first window.
+                        try? FileManager.default.removeItem(at: folder)
+                        return 0
+                    }
+                    try await Task.sleep(nanoseconds: 150_000_000)
+                }
+            } catch {
+                // A policy-denied or failed launch is handled identically.
+            }
+            if let newProcess, !newProcess.isTerminated {
+                _ = newProcess.terminate()
+                for _ in 0..<50 {
+                    if newProcess.isTerminated { break }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                // Never swap files out from under an active new process.
+                if !newProcess.isTerminated { throw MacUpdateInstallError.rollbackFailed }
+            }
+            guard !containsRunningProcess(app, except: getpid()) else { throw MacUpdateInstallError.rollbackFailed }
+            do { try swap(app, extracted) } catch { throw MacUpdateInstallError.rollbackFailed }
+            attemptedSwap = false
+            _ = try? await open(app, arguments: [])
+            throw MacUpdateInstallError.systemLaunch
+        } catch {
+            if ready {
+                let reason = attemptedSwap ? .rollbackFailed : ((error as? MacUpdateInstallError) ?? .cannotWrite)
+                report(reason, folder: folder, russian: transaction?.russian ?? Locale.preferredLanguages.first?.hasPrefix("ru") == true)
+            }
+            return 1
+        }
+    }
+
+    // The restarted candidate marks success only after constructing its first
+    // window. The ticket is constrained to one private sibling transaction.
+    static func markStarted(folderArgument: String, token: String) {
+        let folder = URL(fileURLWithPath: folderArgument, isDirectory: true).standardizedFileURL
+        guard UUID(uuidString: token) != nil, let app = try? appLocation(),
+              (try? stage(app, at: folder)) != nil,
+              let bytes = try? Data(contentsOf: folder.appendingPathComponent("transaction.json")),
+              let request = try? JSONDecoder().decode(MacUpdateTransaction.self, from: bytes),
+              request.token == token, request.path == app.path,
+              request.candidateVersion == MacLauncherUpdates.installedTag() else { return }
+        try? Data(token.utf8).write(to: folder.appendingPathComponent("launch.complete"), options: .atomic)
+    }
+}
+

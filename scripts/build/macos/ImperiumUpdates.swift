@@ -54,6 +54,13 @@ struct MacUpdateCandidate: Equatable {
     let url: URL
     let size: Int
     let digest: String
+    var signatureAsset: MacUpdateSignatureAsset?
+}
+
+struct MacUpdateSignatureAsset: Equatable {
+    let url: URL
+    let size: Int
+    let digest: String
 }
 
 enum MacUpdateError: Error, Equatable {
@@ -97,6 +104,48 @@ enum MacLauncherUpdates {
     private static let feed = URL(string: "https://api.github.com/repos/dantemorrigan/the_dante-s_imperium/releases?per_page=30")!
     private static let downloadHosts: Set<String> = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
     private static let maxArchive = 250 * 1024 * 1024
+    private static let publisherPin = "9U/GB/wrznqKxJAgcyMb6U7hW+BneKYCcHDgUynctJY="
+
+    private static func digestHex(_ raw: String?) -> String? {
+        guard let raw, raw.hasPrefix("sha256:") else { return nil }
+        let hash = String(raw.dropFirst(7)).lowercased()
+        guard hash.utf8.count == 64, hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        return hash
+    }
+
+    static func verifyPublisher(_ signature: Data, candidate: MacUpdateCandidate) throws {
+        try verifyPublisher(signature, candidate: candidate, pin: publisherPin)
+    }
+
+    private static func verifyPublisher(_ signature: Data, candidate: MacUpdateCandidate, pin: String) throws {
+        guard signature.count <= 100,
+              let encoded = String(data: signature, encoding: .ascii)?.trimmingCharacters(in: .newlines),
+              let raw = Data(base64Encoded: encoded), raw.count == 64, raw.base64EncodedString() == encoded,
+              let pk = Data(base64Encoded: pin),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pk) else {
+            throw MacUpdateInstallError.badSignature
+        }
+        let signed = "Imperium Desktop Update v1\n\(candidate.tag)\n\(candidate.url.lastPathComponent)\n\(candidate.size)\n\(candidate.digest)\n"
+        guard key.isValidSignature(raw, for: Data(signed.utf8)) else { throw MacUpdateInstallError.badSignature }
+    }
+
+    static func signedCompanion(_ candidate: MacUpdateCandidate) async throws -> Data {
+        guard let companion = candidate.signatureAsset else { throw MacUpdateInstallError.signatureMissing }
+        let session = makeSession()
+        defer { session.invalidateAndCancel() }
+        let (stream, reply) = try await session.bytes(from: companion.url, delegate: MacUpdateRedirects(downloadHosts))
+        guard let reply = reply as? HTTPURLResponse, reply.statusCode == 200,
+              MacUpdateRedirects.allows(reply.url, hosts: downloadHosts) else { throw MacUpdateError.network }
+        var data = Data()
+        for try await byte in stream {
+            guard data.count < companion.size else { throw MacUpdateInstallError.badSignature }
+            data.append(byte)
+        }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        guard data.count == companion.size, digest == companion.digest else { throw MacUpdateInstallError.badSignature }
+        try verifyPublisher(data, candidate: candidate)
+        return data
+    }
 
     static func installedTag(_ bundle: Bundle = .main) -> String? {
         guard let file = bundle.url(forResource: "ImperiumReleaseTag", withExtension: "txt"),
@@ -130,13 +179,23 @@ enum MacLauncherUpdates {
         let names = release.prerelease ? [firestorm, normal] : [normal]
         let candidates = release.assets.filter { names.contains($0.name) && $0.state == "uploaded" }
         guard candidates.count == 1, let asset = candidates.first, (1...maxArchive).contains(asset.size),
-              let digest = asset.digest, digest.hasPrefix("sha256:") else { throw MacUpdateError.invalidMetadata }
-        let hash = String(digest.dropFirst(7)).lowercased()
-        let expected = releasesURL.appendingPathComponent("download").appendingPathComponent(release.tag_name)
-            .appendingPathComponent(asset.name)
-        guard hash.utf8.count == 64, hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
-              asset.browser_download_url == expected.absoluteString else { throw MacUpdateError.invalidMetadata }
-        return MacUpdateCandidate(tag: release.tag_name, preview: release.prerelease, url: expected, size: asset.size, digest: hash)
+              let hash = digestHex(asset.digest) else { throw MacUpdateError.invalidMetadata }
+        let releasePath = releasesURL.appendingPathComponent("download").appendingPathComponent(release.tag_name)
+        let expected = releasePath.appendingPathComponent(asset.name)
+        guard asset.browser_download_url == expected.absoluteString else { throw MacUpdateError.invalidMetadata }
+
+        let signatureName = asset.name + ".ed25519"
+        let signatures = release.assets.filter { $0.name == signatureName }
+        var signature: MacUpdateSignatureAsset?
+        if !signatures.isEmpty {
+            let expectedSignature = releasePath.appendingPathComponent(signatureName)
+            guard signatures.count == 1, let sidecar = signatures.first, sidecar.state == "uploaded",
+                  (88...90).contains(sidecar.size), let digest = digestHex(sidecar.digest),
+                  sidecar.browser_download_url == expectedSignature.absoluteString else { throw MacUpdateError.invalidMetadata }
+            signature = MacUpdateSignatureAsset(url: expectedSignature, size: sidecar.size, digest: digest)
+        }
+        return MacUpdateCandidate(tag: release.tag_name, preview: release.prerelease, url: expected, size: asset.size, digest: hash,
+                                  signatureAsset: signature)
     }
 
     static func check(installedTag: String?, channel: MacUpdateChannel) async throws -> MacUpdateCandidate? {
@@ -154,7 +213,7 @@ enum MacLauncherUpdates {
         return try select(JSONDecoder().decode([GitHubRelease].self, from: data), installedTag: installedTag, channel: channel)
     }
 
-    private static func verify(_ url: URL, candidate: MacUpdateCandidate) throws {
+    static func verify(_ url: URL, candidate: MacUpdateCandidate) throws {
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, values.fileSize == candidate.size else {
             throw MacUpdateError.unableToVerify
@@ -171,9 +230,9 @@ enum MacLauncherUpdates {
     }
 
     private static func markDownloaded(_ url: URL) throws {
-        // Preserve the usual macOS quarantine/Gatekeeper path on the staged archive.
-        // The current public app is ad hoc signed, so the launcher never unpacks,
-        // executes or replaces applications from this feed.
+        // A verified update is still a downloaded archive: preserve quarantine.
+        // The installer independently verifies the publisher signature and lets
+        // LaunchServices apply the same system policy to the extracted bundle.
         let result = url.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { return -1 }
             let timestamp = String(Int(Date().timeIntervalSince1970), radix: 16)
@@ -243,6 +302,23 @@ enum MacLauncherUpdates {
                 GitHubReleaseAsset(name: name, browser_download_url: path, size: 10, digest: "sha256:" + sampleDigest, state: "uploaded")
             ])
         }
+        do {
+            let candidate = MacUpdateCandidate(tag: "v1.1.0", preview: false,
+                url: releasesURL.appendingPathComponent("download/v1.1.0/Imperium-Zero-Hour-macOS-arm64.zip"),
+                size: 10, digest: sampleDigest)
+            let key = Curve25519.Signing.PrivateKey()
+            let pin = key.publicKey.rawRepresentation.base64EncodedString()
+            let expected = ["Imperium Desktop Update v1", "v1.1.0", candidate.url.lastPathComponent, "10", sampleDigest, ""]
+                .joined(separator: "\n")
+            let signature = try key.signature(for: Data(expected.utf8)).base64EncodedString()
+            let wire = Data((signature + "\n").utf8)
+            try verifyPublisher(wire, candidate: candidate, pin: pin)
+            let tampered = MacUpdateCandidate(tag: "v1.1.1", preview: false, url: candidate.url, size: 10, digest: sampleDigest)
+            do { try verifyPublisher(wire, candidate: tampered, pin: pin); return false }
+            catch MacUpdateInstallError.badSignature {}
+            do { try verifyPublisher(wire, candidate: candidate); return false }
+            catch MacUpdateInstallError.badSignature {}
+        } catch { return false }
         let fixture = [release("v1.0.5"), release("v1.1.0-firestorm-pre.2", preview: true), release("v1.1.0-firestorm-pre.10", preview: true),
                        release("v9.0.0", draft: true), release("v1.0.1")]
         do {

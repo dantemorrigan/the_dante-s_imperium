@@ -470,12 +470,19 @@ private enum LauncherPage: Int, Hashable {
     @Published private(set) var updateStatus: UpdateStatus = .idle
     private var updateWork: Task<Void, Never>?
     private var updateGeneration = 0
+    private var updateLease: MacUpdateLease?
+    @Published var updateConfirmation: MacUpdateCandidate?
+    @Published var confirmUpdateInstall = false
 
     enum UpdateStatus {
-        case idle, checking, current, available(MacUpdateCandidate), downloading(MacUpdateCandidate)
-        case staged(MacUpdateCandidate, URL), failed(MacUpdateError)
+        case idle, checking, current, available(MacUpdateCandidate), installing(MacUpdateCandidate)
+        case staged(MacUpdateCandidate, URL), failed(MacUpdateError), installFailed(MacUpdateInstallError)
         var busy: Bool {
-            switch self { case .checking, .downloading: true; default: false }
+            switch self { case .checking, .installing: true; default: false }
+        }
+        var isInstalling: Bool {
+            if case .installing = self { return true }
+            return false
         }
     }
 
@@ -519,18 +526,32 @@ private enum LauncherPage: Int, Hashable {
         }
     }
 
-    func downloadUpdate(_ candidate: MacUpdateCandidate) {
-        guard !updateStatus.busy else { return }
+    func installUpdate(_ candidate: MacUpdateCandidate) {
+        guard !updateStatus.busy, !busy else { return }
         let generation = updateGeneration
-        updateStatus = .downloading(candidate)
+        let protected = Edition.allCases.compactMap {
+            prefs.string(forKey: "originalGameFolder." + $0.rawValue).map { URL(fileURLWithPath: $0) }
+        } + [savedPack, savedOFS].compactMap { $0 }
+        let russian = uiLanguage == .russian
+        updateStatus = .installing(candidate)
         updateWork = Task {
             do {
+                try MacUpdateInstall.canPrepare(protectedPaths: protected)
+                let signature = try await MacLauncherUpdates.signedCompanion(candidate)
                 let file = try await MacLauncherUpdates.stage(candidate, root: updateFolder)
                 guard !Task.isCancelled, generation == updateGeneration else { return }
-                updateStatus = .staged(candidate, file)
+                let handoff = try await MacUpdateInstall.prepare(candidate: candidate, archive: file, signature: signature,
+                                                                 protectedPaths: protected, russian: russian)
+                guard !Task.isCancelled, generation == updateGeneration else { return }
+                updateLease = handoff
+                NSApp.terminate(nil)
             } catch {
                 guard !Task.isCancelled, generation == updateGeneration else { return }
-                updateStatus = .failed((error as? MacUpdateError) ?? .network)
+                if let failure = error as? MacUpdateInstallError {
+                    updateStatus = .installFailed(failure)
+                } else {
+                    updateStatus = .failed((error as? MacUpdateError) ?? .network)
+                }
             }
         }
     }
@@ -605,7 +626,7 @@ private enum LauncherPage: Int, Hashable {
     private var gameDownloadCancelled = false
     private var ofsDownload: Process?
     private var ofsDownloadCancelled = false
-    var busy: Bool { playing || downloadingPack || downloadingGame || downloadingOFS }
+    var busy: Bool { playing || downloadingPack || downloadingGame || downloadingOFS || updateStatus.isInstalling }
     var window: NSWindow?
     private var runningGame: Process?
     private let prefs: UserDefaults
@@ -1325,6 +1346,7 @@ private struct TacticalButton: ButtonStyle {
 }
 
 private struct LauncherView: View {
+
     @ObservedObject var launcher: Launcher
     private var ui: Language { launcher.uiLanguage }
     private var tone: Tone { Tone(light: launcher.theme == .light) }
@@ -1368,6 +1390,16 @@ private struct LauncherView: View {
         }
         .preferredColorScheme(launcher.theme.scheme)
         .sheet(isPresented: $launcher.showGameFiles) { filesSheet }
+        .confirmationDialog(ui.t("Install the update and restart Imperium?", "Установить обновление и перезапустить Imperium?"),
+                            isPresented: $launcher.confirmUpdateInstall, titleVisibility: .visible) {
+            if let candidate = launcher.updateConfirmation {
+                Button(ui.t("Install and restart", "Установить и перезапустить")) { launcher.installUpdate(candidate) }
+            }
+            Button(ui.t("Cancel", "Отмена"), role: .cancel) {}
+        } message: {
+            Text(ui.t("The launcher will verify the publisher and replace only this app. Game files and settings will stay in place.",
+                      "Лаунчер проверит подпись издателя и заменит только это приложение. Файлы игры и настройки останутся на месте."))
+        }
         .confirmationDialog(ui.t("Remove Operation Firestorm?", "Убрать Operation Firestorm?"),
                             isPresented: $launcher.showModRemoval, titleVisibility: .visible) {
             Button(launcher.isOFSManagedDownload ? ui.t("Move to Trash", "В Корзину") : ui.t("Unlink", "Отвязать"),
@@ -1568,35 +1600,39 @@ private struct LauncherView: View {
                     .font(LauncherTypography.body.at(13)).foregroundStyle(tone.fog)
             }
             Toggle(ui.t("Automatically check at startup", "Автоматически проверять обновления при запуске"),
-                   isOn: $launcher.autoUpdates)
+                   isOn: $launcher.autoUpdates).disabled(launcher.updateStatus.isInstalling)
             Picker(ui.t("Update channel", "Канал обновлений"), selection: $launcher.updateChannel) {
                 Text(ui.t("Stable releases", "Только релизы")).tag(MacUpdateChannel.stable)
                 Text(ui.t("Stable and previews", "Релизы и пре-релизы")).tag(MacUpdateChannel.previews)
-            }.frame(maxWidth: 455)
+            }.frame(maxWidth: 455).disabled(launcher.updateStatus.isInstalling)
             HStack(spacing: 10) {
                 Button(ui.t("Check for updates", "Проверить обновления")) { launcher.checkForUpdates() }
                     .buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.updateStatus.busy)
                 if launcher.updateStatus.busy { ProgressView().controlSize(.small) }
-                if case .available(let candidate) = launcher.updateStatus {
-                    Button(ui.t("Download update", "Скачать обновление")) { launcher.downloadUpdate(candidate) }
-                        .buttonStyle(TacticalButton(prominent: true, tone: tone))
-                }
-                if case .staged(_, let file) = launcher.updateStatus {
-                    Button(ui.t("Show update in Finder", "Показать обновление в Finder")) {
-                        NSWorkspace.shared.activateFileViewerSelecting([file])
-                    }.buttonStyle(TacticalButton(prominent: true, tone: tone))
+                if let candidate = installableUpdate, candidate.signatureAsset != nil {
+                    Button(ui.t("Update and restart", "Обновить и перезапустить")) {
+                        launcher.updateConfirmation = candidate
+                        launcher.confirmUpdateInstall = true
+                    }.buttonStyle(TacticalButton(prominent: true, tone: tone)).disabled(launcher.busy)
                 }
             }
             Text(updateMessage)
                 .font(LauncherTypography.body.at(13)).foregroundStyle(tone.fog)
                 .fixedSize(horizontal: false, vertical: true)
-            if case .failed = launcher.updateStatus {
+            if !launcher.updateStatus.busy && (installableUpdate?.signatureAsset == nil) {
                 Link(ui.t("GitHub releases", "Релизы на GitHub"), destination: MacLauncherUpdates.releasesURL)
             }
         }
         .padding(13).frame(maxWidth: .infinity, alignment: .leading)
         .background(tone.panel, in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tone.line))
+    }
+
+    private var installableUpdate: MacUpdateCandidate? {
+        switch launcher.updateStatus {
+        case .available(let candidate), .staged(let candidate, _): return candidate
+        default: return nil
+        }
     }
 
     private var updateMessage: String {
@@ -1607,14 +1643,35 @@ private struct LauncherView: View {
             return ui.t("Checking GitHub…", "Проверяем GitHub…")
         case .current:
             return ui.t("No newer version on this channel.", "На этом канале нет более новой версии.")
-        case .available(let candidate):
+        case .available(let candidate), .staged(let candidate, _):
+            if candidate.signatureAsset == nil {
+                return candidate.tag + " · " + ui.t(
+                    "This release has no publisher signature for in-app installation. The installed version was not changed.",
+                    "У этого релиза нет подписи издателя для установки из лаунчера. Установленная версия не изменилась.")
+            }
             return ui.t("Update available: ", "Доступно обновление: ") + candidate.tag
-        case .downloading(let candidate):
-            return ui.t("Downloading and verifying ", "Скачиваем и проверяем ") + candidate.tag + "…"
-        case .staged(let candidate, _):
-            return candidate.tag + " · " + ui.t(
-                "Downloaded and verified. Quit Imperium, then open the ZIP in Finder and replace the old app. Game files and settings stay in place.",
-                "Архив скачан и проверен. Закройте Imperium, затем откройте ZIP в Finder и замените старое приложение. Файлы игры и настройки сохранятся.")
+        case .installing(let candidate):
+            return ui.t("Downloading and preparing ", "Скачиваем и подготавливаем ") + candidate.tag + "…"
+        case .installFailed(let failure):
+            switch failure {
+            case .signatureMissing, .badSignature:
+                return ui.t("The publisher signature could not be verified. No update was installed.",
+                            "Не удалось проверить подпись издателя. Обновление не установлено.")
+            case .cannotWrite:
+                return ui.t("This app cannot be replaced here. Move it to a writable Applications folder and reopen it.",
+                            "Здесь нельзя заменить приложение. Переместите его в доступную для записи папку «Программы» и откройте заново.")
+            case .unsafeArchive, .appInvalid:
+                return ui.t("The package layout, version, or code signature is invalid. No update was installed.",
+                            "Структура пакета, версия или подпись приложения не прошла проверку. Обновление не установлено.")
+            case .gameActive:
+                return ui.t("Close other Imperium or game processes before updating.", "Закройте другие окна Imperium или игры перед обновлением.")
+            case .privateData:
+                return ui.t("A game data folder is inside the app. Move it outside the app before updating.",
+                            "Папка с файлами игры находится внутри приложения. Перед обновлением переместите её наружу.")
+            case .helperUnavailable, .systemLaunch, .rollbackFailed:
+                return ui.t("The update could not be started. The installed app was not replaced.",
+                            "Не удалось запустить обновление. Установленное приложение не заменено.")
+            }
         case .failed(.notVersioned):
             return ui.t("This local build has no release version. Install a tagged release to use updates.",
                         "У локальной сборки нет номера релиза. Для обновлений нужна сборка с номером релиза.")
@@ -2023,7 +2080,11 @@ private struct LauncherView: View {
 
 @MainActor private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let launcher: Launcher
-    init(_ extras: [String]) { launcher = Launcher(extras: extras) }
+    private let resumedUpdate: (folder: String, token: String)?
+    init(_ extras: [String], resumedUpdate: (folder: String, token: String)? = nil) {
+        launcher = Launcher(extras: extras)
+        self.resumedUpdate = resumedUpdate
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 650),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -2057,6 +2118,7 @@ private struct LauncherView: View {
         launcher.window = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if let resumedUpdate { MacUpdateInstall.markStarted(folderArgument: resumedUpdate.folder, token: resumedUpdate.token) }
         launcher.checkForUpdates(background: true)
     }
     func applicationDidBecomeActive(_ notification: Notification) { launcher.refreshGameFiles() }
@@ -2072,6 +2134,15 @@ private struct LauncherView: View {
 @main private struct EntryPoint {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args.count == 3, args[0] == "--finish-launcher-update", let parent = Int32(args[2]) {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                exit(await MacUpdateInstall.finish(args[1], parentPID: parent))
+            }
+            app.run()
+            return
+        }
         if args == ["--verify-control-profiles"] {
             let folder = URL(fileURLWithPath: "/launcher-control-smoke")
             let modern = engineArguments(generals: folder, zeroHour: folder, languagePack: nil,
@@ -2141,7 +2212,8 @@ private struct LauncherView: View {
         }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        let delegate = AppDelegate(args)
+        let resumed = args.count == 3 && args[0] == "--imperium-update-resumed" ? (folder: args[1], token: args[2]) : nil
+        let delegate = AppDelegate(resumed == nil ? args : [], resumedUpdate: resumed)
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }
