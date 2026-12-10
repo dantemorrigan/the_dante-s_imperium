@@ -24,7 +24,9 @@
 
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include <cstdio>
 #include <cstdlib>
+#include "Common/AndroidMatchTrace.h"
 
 #include "Compression.h"
 #include "WWLib/strtok_r.h"
@@ -1642,7 +1644,14 @@ void ConnectionManager::initTransport() {
 	delete m_transport;
 	m_transport = new Transport;
 	m_transport->reset();
-	m_transport->init(m_localAddr, m_localPort);
+	const bool bound = m_transport->init(m_localAddr, m_localPort);
+#if defined(__ANDROID__)
+	traceAndroidMatch("Network transport: bind %u.%u.%u.%u:%u success=%d",
+		PRINTF_IP_AS_4_INTS(m_localAddr), unsigned(m_localPort), int(bound));
+#endif
+	if (std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
+		std::fprintf(stderr, "[NetLoad] bind %u.%u.%u.%u:%u success=%d\n",
+			PRINTF_IP_AS_4_INTS(m_localAddr), unsigned(m_localPort), int(bound));
 }
 
 /**
@@ -2100,6 +2109,14 @@ void ConnectionManager::parseUserList(const GameInfo *game)
 //				UnsignedShort port = (TheNAT)?TheNAT->getSlotPort(i):8088;
 				UnsignedShort port = slot->getPort();
 				m_connections[i]->setUser(newInstance(User)(slot->getName(), slot->getIP(), port));
+				const UnsignedInt ip = slot->getIP();
+#if defined(__ANDROID__)
+				traceAndroidMatch("Network transport: peer slot=%d %u.%u.%u.%u:%u", i,
+					PRINTF_IP_AS_4_INTS(ip), unsigned(port));
+#endif
+				if (std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
+					std::fprintf(stderr, "[NetLoad] peer slot=%d %u.%u.%u.%u:%u\n", i,
+						PRINTF_IP_AS_4_INTS(ip), unsigned(port));
 				m_frameData[i] = newInstance(FrameDataManager)(FALSE);
 				DEBUG_LOG(("Remote user is at %X:%d", slot->getIP(), slot->getPort()));
 			}

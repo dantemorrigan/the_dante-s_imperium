@@ -2423,22 +2423,59 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 #endif
 	updateLoadProgress(LOAD_PROGRESS_END);
 
-	if(isInMultiplayerGame() && TheNetwork)
+	// Keep the diagnosis outside lockstep; this only observes the existing load barrier.
+	const bool traceNetworkLoad = isInMultiplayerGame() && TheNetwork;
+	const bool traceNetworkLoadToStderr = traceNetworkLoad &&
+		std::getenv("IMPERIUM_NETWORK_CRC_TRACE") != nullptr;
+	auto logNetworkLoad = [&](const char* stage) {
+		if (!traceNetworkLoad || !TheNetwork)
+			return;
+		UnsignedInt pendingMask = 0;
+		for (Int slot = 0; slot < MAX_SLOTS; ++slot)
+		{
+			if (!m_progressComplete[slot])
+				pendingMask |= 1U << slot;
+		}
+#if defined(__ANDROID__)
+		traceAndroidMatch("Network load: %s local=%u pending=0x%02x timedOut=%d", stage,
+			TheNetwork->getLocalPlayerID(), pendingMask, int(m_forceGameStartByTimeOut));
+#endif
+		if (traceNetworkLoadToStderr)
+			std::fprintf(stderr, "[NetLoad] %s local=%u pending=0x%02x timedOut=%d\n", stage,
+				TheNetwork->getLocalPlayerID(), pendingMask, int(m_forceGameStartByTimeOut));
+	};
+
+	if(traceNetworkLoad)
 	{
+		logNetworkLoad("before sending load complete");
 		TheNetwork->loadProgressComplete();
+		logNetworkLoad("load complete queued");
 		TheNetwork->liteupdate();
+		logNetworkLoad("first network pump returned");
 	}
 
+	auto nextLoadTrace = std::chrono::steady_clock::time_point::min();
 	while(!isProgressComplete())
 	{
+		const auto now = std::chrono::steady_clock::now();
+		const bool traceThisWait = now >= nextLoadTrace;
+		if (traceThisWait)
+		{
+			logNetworkLoad("before wait-screen update");
+			nextLoadTrace = now + std::chrono::seconds(5);
+		}
 		updateLoadProgress(101); // keep greater then 100
+		if (traceThisWait)
+			logNetworkLoad("wait-screen update returned");
 		testTimeOut();
 		Sleep(100);
 	}
+	logNetworkLoad("load barrier exited");
 
 	// if we're in a load game, don't fade yet
 	if(loadingSaveGame == FALSE && TheTransitionHandler != nullptr && m_loadScreen)
 	{
+		logNetworkLoad("begin load-screen fade");
 		TheFramePacer->reset();
 		TheTransitionHandler->setGroup("FadeWholeScreen");
 		while(!TheTransitionHandler->isFinished())
@@ -2485,6 +2522,7 @@ void GameLogic::tryStartNewGame( Bool loadingSaveGame )
 			}
 #endif
 			deleteLoadScreen();
+			logNetworkLoad("load screen removed");
 #if defined(__EMSCRIPTEN__)
 			fprintf(stderr, "GENERALSX_LOAD_DONE\n");
 #endif

@@ -923,6 +923,9 @@ void GameEngine::init()
 		{
 			// GeneralsX @feature Antigravity 10/12/2026 Log mod INI CRC in release builds for cross-platform parity verification.
 			fprintf(stderr, "[Mod] INI CRC: 0x%08X\n", TheGlobalData->m_iniCRC);
+#if defined(__ANDROID__)
+			traceAndroidMatch("Mod INI CRC 0x%08X", TheGlobalData->m_iniCRC);
+#endif
 			fflush(stderr);
 		}
 
