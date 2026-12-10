@@ -608,6 +608,22 @@ func TestWindowsUpdateSettingsPersist(t *testing.T) {
 	if s.AutoUpdate == nil || *s.AutoUpdate || s.UpdateChannel != "preview" {
 		t.Fatalf("update settings not saved: %+v", s)
 	}
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, winUpdateMarker), []byte("v1.1.0-firestorm-pre.3"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadLauncherSettings(base, t.TempDir()).UpdateChannel; got != "preview" {
+		t.Fatalf("preview package default = %s", got)
+	}
+	if got := loadLauncherSettings(t.TempDir(), t.TempDir()).UpdateChannel; got != "stable" {
+		t.Fatalf("unknown package default = %s", got)
+	}
+	if err := saveLauncherSettings(dir, launcherSettings{AutoUpdate: &auto, UpdateChannel: "stable"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadLauncherSettings(base, dir).UpdateChannel; got != "stable" {
+		t.Fatalf("explicit stable channel must override the preview default: %s", got)
+	}
 }
 
 // Opt-in CI smoke: the real launcher child uses GitHub HTTPS to check both
