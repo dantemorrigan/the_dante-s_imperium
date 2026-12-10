@@ -77,6 +77,21 @@ The official GeneralsX QuickMatch pack installs automatically on first launch wi
 For friends, use Multiplayer > Online > Custom Match on both platforms.
 Experimental pre-release: Internet crossplay between Mac and Windows is not yet playtested.
 EON
+if [[ -n "$release_tag" ]]; then
+    python3 - "$stage" <<'PYINV'
+import hashlib, json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+files = []
+for p in sorted(root.rglob('*')):
+    if p.is_file():
+        with p.open('rb') as f:
+            h = hashlib.sha256()
+            while chunk := f.read(1024 * 1024):
+                h.update(chunk)
+        files.append({'name': p.relative_to(root).as_posix(), 'size': p.stat().st_size, 'sha256': h.hexdigest()})
+(root / 'IMPERIUM-INSTALL.json').write_text(json.dumps({'version': 1, 'files': files}, indent=2) + '\n')
+PYINV
+fi
 archive="$out/Imperium-Zero-Hour-Windows-x64.zip"
 if [[ -n "${IMPERIUM_PRIVATE_ZH_ICON:-}" ]]; then
     archive="$out/Imperium-Zero-Hour-Windows-x64-PRIVATE.zip"
