@@ -75,7 +75,8 @@ For Russian, choose the Russian language or download the Russian pack in the lau
 The ZIP contains the engine and launcher. Use a legitimate copy of the original games.
 The official GeneralsX QuickMatch pack installs automatically on first launch with Internet.
 For friends, use Multiplayer > Online > Custom Match on both platforms.
-Experimental pre-release: Internet crossplay between Mac and Windows is not yet playtested.
+Launcher updates: use Settings > Updates > Install and restart. Keep this ZIP's files together in a writable folder. Auto-install keeps game data and other files outside the managed package.
+Обновления: Настройки > Обновления > Обновить и перезапустить. Распакуйте сборку в отдельную папку с правом записи.
 EON
 if [[ -n "$release_tag" ]]; then
     python3 - "$stage" <<'PYINV'
