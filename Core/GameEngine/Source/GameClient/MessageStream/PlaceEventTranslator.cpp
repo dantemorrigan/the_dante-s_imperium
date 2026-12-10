@@ -25,6 +25,7 @@
 // FILE: PlaceEventTranslator.cpp ///////////////////////////////////////////////////////////
 // Author: Steven Johnson, Dec 2001
 
+#include "Common/ImperiumControlProfile.h"
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/BuildAssistant.h"
@@ -287,7 +288,8 @@ GameMessageDisposition PlaceEventTranslator::translateGameMessage(const GameMess
 					}
 
 					// GeneralsX @feature Antigravity 10/12/2026 Shift-queue building construction (up to 5 orders per builder)
-					Bool shiftHeld = (!isLineBuild && TheKeyboard != nullptr && TheKeyboard->isShift());
+					Bool shiftHeld = !isLineBuild && TheKeyboard && TheKeyboard->isShift()
+						&& ImperiumControls::action(ImperiumControls::Input::ShiftBuild) == ImperiumControls::Action::QueueBuild;
 					if( shiftHeld )
 					{
 						placeMsg->appendBooleanArgument( TRUE );

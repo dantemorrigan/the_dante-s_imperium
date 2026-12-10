@@ -206,6 +206,7 @@ public final class GameActivity extends SDLActivity {
             arguments.add("-imperium-language-pack");
             arguments.add(preferences.languageArchive().getAbsolutePath());
         }
+        preferences.controlProfile().appendArguments(arguments);
         return arguments.toArray(new String[0]);
     }
 }

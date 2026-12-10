@@ -168,8 +168,25 @@ private func validOFSFolder(_ root: URL) -> URL? {
     return inspectOFSFolder(root.appendingPathComponent("OperationFirestorm", isDirectory: true))
 }
 
-private func engineArguments(generals: URL, zeroHour: URL, languagePack: URL?, modDir: URL? = nil, extras: [String]) -> [String] {
+private enum ControlProfile: String, CaseIterable, Identifiable {
+    case modern, classic
+    var id: String { rawValue }
+    func title(_ ui: Language) -> String {
+        self == .classic ? ui.t("Classic", "Классическое") : ui.t("Modern", "Современное")
+    }
+    func help(_ ui: Language) -> String {
+        if self == .classic {
+            return ui.t("Original Zero Hour shortcuts: arrows move the camera, Esc opens the menu, and Space jumps to the last radar event. Shift does not queue buildings.",
+                        "Клавиши Zero Hour: стрелки двигают камеру, Esc открывает меню, пробел переносит к последнему событию радара. Shift не ставит здания в очередь.")
+        }
+        return ui.t("WASD moves the camera, Space opens the menu, Esc clears selection, and Shift queues buildings.",
+                    "WASD двигает камеру, пробел открывает меню, Esc снимает выделение, а Shift ставит здания в очередь.")
+    }
+}
+
+private func engineArguments(generals: URL, zeroHour: URL, languagePack: URL?, modDir: URL? = nil, controls: ControlProfile = .modern, extras: [String]) -> [String] {
     var result = ["-assetPath", zeroHour.path, "-generalsAssetPath", generals.path]
+    if controls == .classic { result += ["-imperium-control-profile", controls.rawValue] }
     if let modDir {
         // Operation Firestorm is English-only; omit the vanilla Russian overlay so mod strings and voices stay intact.
         result += ["-mod", modDir.path]
@@ -181,6 +198,7 @@ private func engineArguments(generals: URL, zeroHour: URL, languagePack: URL?, m
     for extra in extras {
         if skipValue { skipValue = false; continue }
         if extra.caseInsensitiveCompare("-imperium-language-pack") == .orderedSame ||
+           extra.caseInsensitiveCompare("-imperium-control-profile") == .orderedSame ||
            extra.caseInsensitiveCompare("-mod") == .orderedSame {
             skipValue = true
             continue
@@ -422,6 +440,9 @@ private enum LauncherPage: Int, Hashable {
     @Published var checks: [Edition: DataCheck] = [:]
     @Published private var notice = Notice.initial
     @Published private(set) var launchFailed = false
+    @Published var controls: ControlProfile {
+        didSet { prefs.set(controls.rawValue, forKey: "launcherControls.v1") }
+    }
     @Published var theme: LauncherTheme {
         didSet {
             prefs.set(theme.rawValue, forKey: "launcherTheme.v1")
@@ -495,6 +516,7 @@ private enum LauncherPage: Int, Hashable {
         let needsSetup = !prefs.bool(forKey: "launcherSetup.v1.complete") && (savedStep != nil || !established)
         let requestedPage = savedStep.flatMap(LauncherPage.init(rawValue:)).flatMap { $0.setup ? $0 : nil }
         page = extras.contains("--launcher-setup-preview") ? .welcome : needsSetup ? requestedPage ?? .welcome : .home
+        controls = prefs.string(forKey: "launcherControls.v1").flatMap(ControlProfile.init(rawValue:)) ?? .modern
         theme = prefs.string(forKey: "launcherTheme.v1").flatMap(LauncherTheme.init(rawValue:)) ?? .dark
         uiLanguage = prefs.string(forKey: "launcherLanguage").flatMap(Language.init(rawValue:)) ?? .system
         gameLanguage = prefs.string(forKey: "gameLanguage").flatMap(Language.init(rawValue:)) ?? .english
@@ -1062,7 +1084,7 @@ private enum LauncherPage: Int, Hashable {
         child.executableURL = script
         child.arguments = engineArguments(generals: generals, zeroHour: zeroHour,
                                           languagePack: (!enableOFS && gameLanguage == .russian) ? currentPack : nil,
-                                          modDir: enableOFS ? currentOFS : nil, extras: extras)
+                                          modDir: enableOFS ? currentOFS : nil, controls: controls, extras: extras)
         var env = ProcessInfo.processInfo.environment
         env["CNC_GENERALS_PATH"] = generals.path
         env["CNC_GENERALS_ZH_PATH"] = zeroHour.path
@@ -1394,6 +1416,13 @@ private struct LauncherView: View {
             }
             .pickerStyle(.segmented).frame(maxWidth: 350)
             .help(ui.t("Changes only the launcher.", "Меняет только оформление лаунчера."))
+            VStack(alignment: .leading, spacing: 8) {
+                Picker(ui.t("Game controls", "Управление в игре"), selection: $launcher.controls) {
+                    ForEach(ControlProfile.allCases) { Text($0.title(ui)).tag($0) }
+                }.pickerStyle(.segmented).frame(maxWidth: 425)
+                Text(launcher.controls.help(ui)).font(LauncherTypography.body.at(13))
+                    .foregroundStyle(tone.fog).fixedSize(horizontal: false, vertical: true)
+            }
             gameSection
             languageSection.disabled(launcher.downloadingGame || launcher.downloadingOFS)
             modSection.disabled(launcher.downloadingGame || launcher.downloadingPack)
@@ -1840,6 +1869,18 @@ private struct LauncherView: View {
 @main private struct EntryPoint {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["--verify-control-profiles"] {
+            let folder = URL(fileURLWithPath: "/launcher-control-smoke")
+            let modern = engineArguments(generals: folder, zeroHour: folder, languagePack: nil,
+                                         extras: ["-IMPERIUM-CONTROL-PROFILE", "classic", "-win"])
+            let classic = engineArguments(generals: folder, zeroHour: folder, languagePack: nil,
+                                          modDir: folder, controls: .classic,
+                                          extras: ["-imperium-control-profile", "modern", "-win"])
+            guard modern.count == 5, modern.last == "-win",
+                  classic.suffix(5) == ["-imperium-control-profile", "classic", "-mod", folder.path, "-win"] else { exit(1) }
+            print("Mac launcher control-profile arguments verified")
+            return
+        }
         if args == ["--verify-launcher-fonts"] { exit(LauncherTypography.verify() ? 0 : 1) }
         // Used by smoke QA to exercise the exact read-only ownership check used before moving data.
         if args.first == "--verify-managed-game-copy" {

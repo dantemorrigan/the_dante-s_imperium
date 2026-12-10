@@ -23,6 +23,7 @@
 ////////////////////////////////////////////////////////////////////////////////
 
 
+#include "Common/ImperiumControlProfile.h"
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #ifndef _WIN32
@@ -1424,6 +1425,14 @@ static CommandLineParam paramsForModInit[] =
 #endif
 };
 
+static Int parseImperiumControlProfile(char *args[], int num)
+{
+	if (num < 2 || args[1][0] == '-')
+		return 1;
+	ImperiumControls::profile = ImperiumControls::parseProfile(args[1]);
+	return 2;
+}
+
 // These Params are parsed during Engine Init after GameData.ini is loaded
 static CommandLineParam paramsForEngineInit[] =
 {
@@ -1438,6 +1447,7 @@ static CommandLineParam paramsForEngineInit[] =
 	{ "-playStats", parsePlayStats },
 	{ "-noshaders", parseNoShaders },
 	{ "-quickstart", parseQuickStart },
+	{ "-imperium-control-profile", parseImperiumControlProfile },
 #if RTS_ZEROHOUR && !defined(__EMSCRIPTEN__)
 	{ "-imperiumQaSpawn", parseImperiumQaSpawn },
 	{ "-imperiumQaSpeed", parseImperiumQaSpeed },

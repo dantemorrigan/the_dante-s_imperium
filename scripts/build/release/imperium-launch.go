@@ -314,18 +314,19 @@ func find(base, configDir string, zero bool) string {
 }
 
 type launcherSettings struct {
-	UILanguage   string
-	GameLanguage string
-	Generals     string
-	ZeroHour     string
-	Pack         string
-	OFSEnabled   bool
-	OFSPath      string
-	Launch       bool
-	SetupPage    string
-	Theme        string
-	PackDetached bool
-	OFSDetached  bool
+	UILanguage     string
+	GameLanguage   string
+	Generals       string
+	ZeroHour       string
+	Pack           string
+	OFSEnabled     bool
+	OFSPath        string
+	Launch         bool
+	SetupPage      string
+	Theme          string
+	ControlProfile string
+	PackDetached   bool
+	OFSDetached    bool
 }
 
 // Prefer an explicit, still-valid selection, but recover complete downloads
@@ -385,6 +386,7 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 	if settings.GameLanguage != "ru" {
 		settings.GameLanguage = "en"
 	}
+	settings.ControlProfile = normalizedControlProfile(settings.ControlProfile)
 	return settings
 }
 
@@ -396,6 +398,7 @@ func saveLauncherSettings(configDir string, settings launcherSettings) error {
 		return err
 	}
 	settings.Launch = false
+	settings.ControlProfile = normalizedControlProfile(settings.ControlProfile)
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err
@@ -505,8 +508,18 @@ func ensureRussianPack(configDir string, uiLanguage string) (string, error) {
 	return ensureRussianPackProgress(configDir, nil)
 }
 
+func normalizedControlProfile(profile string) string {
+	if profile == "classic" {
+		return "classic"
+	}
+	return "modern"
+}
+
 func launcherArgs(settings launcherSettings) ([]string, error) {
 	args := []string{"-assetPath", settings.ZeroHour, "-generalsAssetPath", settings.Generals}
+	if normalizedControlProfile(settings.ControlProfile) == "classic" {
+		args = append(args, "-imperium-control-profile", "classic")
+	}
 	if settings.OFSEnabled {
 		ofsDir := detectOFSDir(settings.OFSPath)
 		if ofsDir == "" {
@@ -582,6 +595,8 @@ $prefs.Launch = $false
 if (-not $prefs.PSObject.Properties['SetupPage']) { $prefs | Add-Member NoteProperty SetupPage '' }
 if (-not $prefs.PSObject.Properties['Theme']) { $prefs | Add-Member NoteProperty Theme '' }
 if ($prefs.Theme -ne 'light') { $prefs.Theme = 'dark' }
+if (-not $prefs.PSObject.Properties['ControlProfile']) { $prefs | Add-Member NoteProperty ControlProfile 'modern' }
+if ($prefs.ControlProfile -ne 'classic') { $prefs.ControlProfile = 'modern' }
 if (-not $prefs.PSObject.Properties['PackDetached']) { $prefs | Add-Member NoteProperty PackDetached $false }
 if (-not $prefs.PSObject.Properties['OFSDetached']) { $prefs | Add-Member NoteProperty OFSDetached $false }
 if ($prefs.UILanguage -notin @('en','ru')) {
@@ -787,6 +802,9 @@ $form.CancelButton = $closeButton
 $lex = @{
   en = @{
     home='Home'; settings='Settings'; theme='Theme'; light='Light'; dark='Dark'; back='Back';
+    controls='Game controls'; modern='Modern'; classic='Classic';
+    modernHint='WASD: camera · Space: pause menu · Esc: deselect · Shift: queue buildings';
+    classicHint='Arrows: camera · Esc: pause menu · Space: last radar event · No Shift building queue';
     next='Next'; skip='Skip for now'; finish='Finish'; full='Full screen (F11)'; fullOff='Exit full screen (F11)';
     again='Run setup again'; check='Check files'; checked='Both game folders passed verification.';
     checkBad='Check both folders. Some required archives are missing.';
@@ -808,6 +826,9 @@ $lex = @{
   };
   ru = @{
     home='Главная'; settings='Настройки'; theme='Тема'; light='Светлая'; dark='Тёмная'; back='Назад';
+    controls='Управление в игре'; modern='Современное'; classic='Классическое';
+    modernHint='WASD: камера · Пробел: меню паузы · Esc: снять выделение · Shift: очередь построек';
+    classicHint='Стрелки: камера · Esc: меню паузы · Пробел: последнее событие радара · Без очереди построек через Shift';
     next='Далее'; skip='Пропустить'; finish='Финиш'; full='Полный экран (F11)'; fullOff='Выйти из полного экрана (F11)';
     again='Пройти настройку заново'; check='Проверить файлы'; checked='Обе игровые папки прошли проверку.';
     checkBad='Проверьте обе папки: некоторых обязательных архивов не хватает.';
@@ -878,6 +899,9 @@ $nextButton = New-Button 0 0 165
 $backButton = New-Button 0 0 120
 $themeLabel = New-Label 0 0 100 24
 $themeCombo = New-Combo 0 0
+$controlProfileLabel = New-Label 0 0 215 24
+$controlProfileCombo = New-Combo 0 0
+$controlProfileHint = New-Label 0 0 340 48
 $fullscreenButton = New-Button 0 0 240
 $againButton = New-Button 0 0 240
 $verifyButton = New-Button 0 0 168
@@ -1008,6 +1032,11 @@ $themeCombo.Add_SelectedIndexChanged({
   $prefs.Theme = if ($themeCombo.SelectedIndex -eq 1) { 'light' } else { 'dark' }
   Render-Page
 })
+$controlProfileCombo.Add_SelectedIndexChanged({
+  if ($script:themeRendering -or $controlProfileCombo.SelectedIndex -lt 0) { return }
+  $prefs.ControlProfile = if ($controlProfileCombo.SelectedIndex -eq 1) { 'classic' } else { 'modern' }
+  Refresh-Paths
+})
 function Confirm-Unlink {
   $v = $lex[$prefs.UILanguage]
   return ([Windows.Forms.MessageBox]::Show($form,$v.detachAsk,$v.settings,
@@ -1130,6 +1159,9 @@ function Render-Page {
           $themeCombo.Items.Clear()
           [void]$themeCombo.Items.AddRange(@($v.dark,$v.light))
           $themeCombo.SelectedIndex=[int]($prefs.Theme -eq 'light')
+          $controlProfileCombo.Items.Clear()
+          [void]$controlProfileCombo.Items.AddRange(@($v.modern,$v.classic))
+          $controlProfileCombo.SelectedIndex=[int]($prefs.ControlProfile -eq 'classic')
         } finally { $script:themeRendering=$false }
         Position-Control $themeLabel ($left+222) $y 158 23
         Position-Control $themeCombo ($left+222) ($y+25) 158 30
@@ -1137,6 +1169,15 @@ function Render-Page {
         Position-Control $fullscreenButton ($left+395) ($y+19) ([Math]::Min(240,$width-395)) 38
       }
       $y+=78
+    }
+    if ($script:page -eq 'settings') {
+      $controlProfileLabel.Text=$v.controls
+      $controlProfileCombo.AccessibleName=$v.controls
+      $controlProfileHint.ForeColor=Color 'fog'
+      Position-Control $controlProfileLabel $left $y 215 24
+      Position-Control $controlProfileCombo $left ($y+25) 215 30
+      Position-Control $controlProfileHint ($left+232) ($y+17) ($width-232) 48
+      $y+=76
     }
     if ($script:page -in @('files','settings')) {
       Position-Control $genLabel $left $y ($width-150) 23
@@ -1261,6 +1302,8 @@ function Refresh-Paths {
   Paint-Status $dlOfsButton $ofsReady
   $help.Text = if ($ofsOn -and -not $ofsReady) { $t.ofsNeedFiles } elseif ($ofsOn) { $t.ofsEnNote } elseif ($prefs.GameLanguage -eq 'ru' -and -not $packReady) { $t.missingPack } elseif ($gameReady) { $t.readyHelp } else { $t.help }
   $v=$lex[$prefs.UILanguage]
+  $controlProfileHint.Text=if ($prefs.ControlProfile -eq 'classic') {$v.classicHint} else {$v.modernHint}
+  $controlProfileCombo.Enabled=$idle
   $nextButton.Enabled=$idle -and ($script:page -notin @('files','finish') -or $gameReady)
   $skip=($script:page -eq 'russian' -and -not $packReady) -or ($script:page -eq 'firestorm' -and -not $ofsReady)
   $nextButton.Text=if ($script:page -eq 'finish') {$v.finish} elseif ($skip) {$v.skip} else {$v.next}

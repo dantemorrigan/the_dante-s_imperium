@@ -26,6 +26,7 @@
 // Translate raw input events into camera movement commands
 // Author: Michael S. Booth, April 2001
 
+#include "Common/ImperiumControlProfile.h"
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 #include "Common/FramePacer.h"
@@ -228,6 +229,8 @@ Bool LookAtTranslator::canUseWasd() const
 
 Bool LookAtTranslator::handleWasdKey(UnsignedByte key, Int state)
 {
+	if (ImperiumControls::action(ImperiumControls::Input::Wasd) != ImperiumControls::Action::Pan)
+		return FALSE;
 	UnsignedInt direction;
 	switch (key)
 	{

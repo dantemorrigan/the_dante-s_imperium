@@ -46,6 +46,7 @@
 ///////////////////////////////////////////////////////////////////////////////
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
+#include "Common/ImperiumControlProfile.h"
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
@@ -359,7 +360,8 @@ GameMessageDisposition WindowTranslator::translateGameMessage(const GameMessage 
 			// GeneralsX @feature Antigravity 10/12/2026 Also allow Space to toggle the pause/quit menu while paused.
 			// Otherwise it would be possible to call user camera actions during scripted camera scenes.
 			if(returnCode != WIN_INPUT_USED &&
-				(key != KEY_ESC && key != KEY_SPACE) &&
+				(key != KEY_ESC && (key != KEY_SPACE ||
+					ImperiumControls::action(ImperiumControls::Input::Pause) != ImperiumControls::Action::ToggleMenu)) &&
 				(TheInGameUI && (TheInGameUI->getInputEnabled() == FALSE)) )
 			{
 				returnCode = WIN_INPUT_USED;
