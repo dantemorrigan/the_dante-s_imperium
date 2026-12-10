@@ -5,6 +5,9 @@ test build is based on revision `f66da559fd48cd55ddfebca38ed0f708c0f76a24` of
 the GeneralsX-compatible DXVK fork. Apply `dxvk-android-arm64.patch` to that
 revision before building the native D3D8/D3D9 libraries. Android SDL3 uses an
 unversioned SONAME and an activity surface; unpatched Linux libraries will not work.
+The packager rejects a DXVK build that tries to open `libSDL3.so.0`.
+After changing DXVK, smoke-test a cold launch to the main menu on a real
+Vulkan-capable Android phone, not only the Java launcher.
 
 Build the native runtime with `VK_USE_PLATFORM_ANDROID_KHR`,
 `VK_ENABLE_BETA_EXTENSIONS`, SDK API 29+, and 16 KiB ELF segment alignment.

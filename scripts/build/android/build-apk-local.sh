@@ -37,6 +37,9 @@ if [[ "${1:-}" == "--java-smoke" ]]; then
 fi
 : "${IMPERIUM_ARM64_LIBS:?Set IMPERIUM_ARM64_LIBS to the verified and complete set of ARM64 native dependencies}"
 : "${IMPERIUM_OVERLAY:?Set IMPERIUM_OVERLAY to the source-built generalsx.big}"
+# DXVK opens SDL dynamically, so APK/ELF dependency verification alone misses
+# this failure. The Android WSI patch must match the bundled unversioned SONAME.
+python3 "$apk_src/../verify-dxvk-android.py" "$IMPERIUM_ARM64_LIBS/libdxvk_d3d9.so"
 mkdir -p "$work/lib/arm64-v8a" "$work/assets"
 for name in libmain.so libSDL3.so libdxvk_d3d8.so libdxvk_d3d9.so libc++_shared.so; do
     test -f "$IMPERIUM_ARM64_LIBS/$name"
