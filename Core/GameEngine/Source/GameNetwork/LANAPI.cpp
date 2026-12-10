@@ -1117,23 +1117,14 @@ void LANAPI::RequestChat( UnicodeString message, ChatType format )
 	OnChat(m_name, m_localIP, message, format);
 }
 
-Int LANAPI::getDirectMatchPeerSlot() const
+Bool LANAPI::hasDirectMatchGuests() const
 {
-	if (!m_currentGame)
-		return -1;
-	const Int localSlot = m_currentGame->getLocalSlotNum();
-	if (localSlot < 0 || localSlot >= MAX_SLOTS)
-		return -1;
-	Int peer = -1;
-	for (Int i = 0; i < MAX_SLOTS; ++i)
-	{
-		if (i == localSlot || !m_currentGame->getSlot(i)->isHuman())
-			continue;
-		if (peer >= 0)
-			return -1;
-		peer = i;
-	}
-	return peer;
+	if (!m_currentGame || !m_currentGame->getSlot(0)->isHuman())
+		return FALSE;
+	for (Int i = 1; i < MAX_SLOTS; ++i)
+		if (m_currentGame->getSlot(i)->isHuman())
+			return TRUE;
+	return FALSE;
 }
 
 void LANAPI::RequestGameStart()
@@ -1146,26 +1137,49 @@ void LANAPI::RequestGameStart()
 	fillInLANMessage(&msg);
 	if (m_directLobbyOnly)
 	{
-		if (getDirectMatchPeerSlot() < 0)
+		if (!hasDirectMatchGuests())
 		{
-			OnChat(L"SYSTEM", m_localIP, L"Direct Connect currently requires exactly one remote player.", LANCHAT_SYSTEM);
+			OnChat(L"SYSTEM", m_localIP, L"Direct Connect needs at least one remote player.", LANCHAT_SYSTEM);
 			return;
 		}
+		m_directMatchTokens = {};
+		Int guests = 0;
 		std::random_device random;
-		for (auto& byte : m_directMatchToken)
-			byte = static_cast<std::uint8_t>(random());
-		if (!rts::network::validDirectMatchToken(m_directMatchToken))
-			return;
-		msg.DirectStart.version = rts::network::directMatchStartVersion;
-		std::copy(m_directMatchToken.begin(), m_directMatchToken.end(), msg.DirectStart.token);
-		// The lobby start was an unacknowledged datagram. Repeat the same
-		// ticket; a started guest ignores duplicate start notifications.
-		sendMessage(&msg);
-		sendMessage(&msg);
+		for (Int i = 1; i < MAX_SLOTS; ++i)
+		{
+			auto* slot = m_currentGame->getSlot(i);
+			if (!slot->isHuman())
+				continue;
+			if (!directLobbyPeerPort(slot->getIP()))
+			{
+				OnChat(L"SYSTEM", m_localIP, L"Direct Connect lost a lobby connection. Ask the guest to rejoin.", LANCHAT_SYSTEM);
+				return;
+			}
+			auto& token = m_directMatchTokens[i];
+			do {
+				for (auto& byte : token)
+					byte = static_cast<std::uint8_t>(random());
+				// One ticket per guest: a match probe must never claim another slot.
+			} while (!rts::network::validDirectMatchToken(token)
+				|| std::find(m_directMatchTokens.begin(), m_directMatchTokens.begin() + i, token) != m_directMatchTokens.begin() + i);
+			++guests;
+		}
+		m_directMatchGroup = guests > 1;
+		msg.DirectStart.version = m_directMatchGroup ? rts::network::directMatchGroupStartVersion
+			: rts::network::directMatchStartVersion;
+		for (Int i = 1; i < MAX_SLOTS; ++i)
+		{
+			if (!m_currentGame->getSlot(i)->isHuman())
+				continue;
+			const auto& token = m_directMatchTokens[i];
+			std::copy(token.begin(), token.end(), msg.DirectStart.token);
+			for (Int attempt = 0; attempt < 3; ++attempt)
+				sendMessage(&msg, m_currentGame->getSlot(i)->getIP());
+		}
 	}
-	sendMessage(&msg);
+	else
+		sendMessage(&msg);
 	m_transport->update(); // force a send
-
 	OnGameStart();
 }
 

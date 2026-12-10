@@ -56,6 +56,10 @@ public:
 	virtual Bool queueSend(UnsignedInt addr, UnsignedShort port, const UnsignedByte *buf, Int len /*,
 		NetMessageFlags flags, Int id */);				///< Queue a packet for sending to the specified address and port.  This will be sent on the next update() call.
 
+	// Only the active Direct Connect match socket may send or receive relay tags.
+	void enableDirectRelay(Bool enabled) { m_directRelayEnabled = enabled; }
+	Bool queueDirectRelay(UnsignedInt addr, UnsignedShort port, UnsignedShort tag, const UnsignedByte* buf, Int len);
+
 	virtual Bool allowBroadcasts(Bool val) { if (!m_udpsock) return false; return (m_udpsock->AllowBroadcasts(val))?true:false; }
 
 	// Latency insertion and packet loss
@@ -96,5 +100,7 @@ protected:
 	Int m_statisticsSlot;
 	UnsignedInt m_lastSecond;
 
+	Bool m_directRelayEnabled = FALSE;
+	Bool queuePacket(UnsignedInt addr, UnsignedShort port, const UnsignedByte* buf, Int len, UnsignedShort magic);
 	Bool isGeneralsPacket( TransportMessage *msg );
 };

@@ -16,6 +16,24 @@ inline bool validDirectMatchToken(const DirectMatchToken& token)
 	return std::any_of(token.begin(), token.end(), [](auto byte) { return byte != 0; });
 }
 
+inline constexpr std::uint32_t directMatchGroupStartVersion = 0x32434d49; // IMC2
+// Use a reserved transport magic range instead of adding bytes to game packets.
+inline constexpr std::uint16_t directRelayBase = 0xdce0;
+inline constexpr int directRelaySlotCount = 8;
+inline constexpr std::uint16_t directRelayTag(int slot)
+{
+	return slot >= 0 && slot < directRelaySlotCount ? directRelayBase + slot : 0;
+}
+inline constexpr int directRelaySlot(std::uint16_t tag)
+{
+	return tag >= directRelayBase && tag < directRelayBase + directRelaySlotCount ? tag - directRelayBase : -1;
+}
+inline constexpr bool canRelayBetween(int source, int target)
+{
+	return source > 0 && source < directRelaySlotCount
+		&& target > 0 && target < directRelaySlotCount && source != target;
+}
+
 // This control frame is distinct from the existing game's packet body. Both
 // kinds travel through the game's normal UDP transport and CRC wrapper.
 inline constexpr std::array<std::uint8_t, 7> directMatchMagic{'I','M','P','D','C','0','1'};

@@ -164,7 +164,7 @@ public:
 	virtual Int getSlotAverageFPS(Int slot) override;
 
 	virtual void attachTransport(Transport *transport) override;
-	virtual void setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host) override;
+	virtual void setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host, Bool group) override;
 	virtual void initTransport() override;
 
 #if DEEP_CRC_TO_MEMORY
@@ -461,10 +461,10 @@ void Network::initTransport() {
 	}
 }
 
-void Network::setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host)
+void Network::setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host, Bool group)
 {
 	if (m_conMgr)
-		m_conMgr->setDirectMatchPeer(slot, token, host);
+		m_conMgr->setDirectMatchPeer(slot, token, host, group);
 }
 
 void Network::attachTransport(Transport *transport) {

@@ -27,6 +27,7 @@
 
 #include "Common/crc.h"
 #include "GameNetwork/Transport.h"
+#include "GameNetwork/DirectMatchHandshake.h"
 #include "GameNetwork/NetworkInterface.h"
 
 
@@ -410,6 +411,18 @@ Bool Transport::doRecv()
 Bool Transport::queueSend(UnsignedInt addr, UnsignedShort port, const UnsignedByte *buf, Int len /*,
 						  NetMessageFlags flags, Int id */)
 {
+	return queuePacket(addr, port, buf, len, GENERALS_MAGIC_NUMBER);
+}
+
+Bool Transport::queueDirectRelay(UnsignedInt addr, UnsignedShort port, UnsignedShort tag, const UnsignedByte* buf, Int len)
+{
+	if (!m_directRelayEnabled || rts::network::directRelaySlot(tag) < 0)
+		return FALSE;
+	return queuePacket(addr, port, buf, len, tag);
+}
+
+Bool Transport::queuePacket(UnsignedInt addr, UnsignedShort port, const UnsignedByte* buf, Int len, UnsignedShort magic)
+{
 	if (len < 1 || len > MAX_PACKET_SIZE)
 	{
 		DEBUG_LOG(("Transport::queueSend - Invalid Packet size"));
@@ -427,7 +440,7 @@ Bool Transport::queueSend(UnsignedInt addr, UnsignedShort port, const UnsignedBy
 			m_outBuffer[i].port = port;
 //			m_outBuffer[i].header.flags = flags;
 //			m_outBuffer[i].header.id = id;
-			m_outBuffer[i].header.magic = GENERALS_MAGIC_NUMBER;
+			m_outBuffer[i].header.magic = magic;
 
 			CRC crc;
 			crc.computeCRC( (unsigned char *)(&(m_outBuffer[i].header.magic)), m_outBuffer[i].length + sizeof(TransportMessageHeader) - sizeof(UnsignedInt) );
@@ -461,7 +474,8 @@ Bool Transport::isGeneralsPacket( TransportMessage *msg )
 	if (crc.get() != msg->header.crc)
 		return false;
 
-	if (msg->header.magic != GENERALS_MAGIC_NUMBER)
+	if (msg->header.magic != GENERALS_MAGIC_NUMBER
+		&& !(m_directRelayEnabled && rts::network::directRelaySlot(msg->header.magic) >= 0))
 		return false;
 
 	return true;

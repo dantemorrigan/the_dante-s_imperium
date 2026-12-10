@@ -103,7 +103,7 @@ public:
 	virtual Int getSlotAverageFPS(Int slot) = 0;
 
 	virtual void attachTransport(Transport *transport) = 0;
-	virtual void setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host) = 0;
+	virtual void setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host, Bool group) = 0;
 	virtual void initTransport() = 0;
 	virtual Bool sawCRCMismatch() = 0;
 #if DEEP_CRC_TO_MEMORY

@@ -306,7 +306,10 @@ UnsignedInt Connection::sendDueCommands(time_t curtime) {
 		if (packet.getNumCommands() > 0) {
 			// If the packet actually has any information to give, give it to the transport object
 			// for transmission.
-			couldQueue = m_transport->queueSend(packet.getAddr(), packet.getPort(), packet.getData(), packet.getLength());
+			couldQueue = m_directRelayTag
+				? m_transport->queueDirectRelay(m_directRelayHost, m_directRelayPort, m_directRelayTag,
+					packet.getData(), packet.getLength())
+				: m_transport->queueSend(packet.getAddr(), packet.getPort(), packet.getData(), packet.getLength());
 			if (couldQueue) {
 				m_lastTimeSent = curtime;
 				for (Int i = 0; i < packet.getNumCommands(); ++i) {

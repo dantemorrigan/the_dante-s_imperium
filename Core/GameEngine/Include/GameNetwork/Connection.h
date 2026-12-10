@@ -62,6 +62,12 @@ public:
 	void setUser(User *user);
 	User *getUser();
 	void setFrameGrouping(time_t frameGrouping);
+	void setDirectRelay(UnsignedInt host, UnsignedShort port, UnsignedShort tag)
+	{
+		m_directRelayHost = host;
+		m_directRelayPort = port;
+		m_directRelayTag = tag;
+	}
 
 	void sendNetCommandMsg(NetCommandMsg *msg, UnsignedByte relay);
 
@@ -92,6 +98,9 @@ protected:
 
 	Transport *m_transport;
 	User *m_user;
+	UnsignedInt m_directRelayHost = 0;
+	UnsignedShort m_directRelayPort = 0;
+	UnsignedShort m_directRelayTag = 0;
 
 	NetCommandList *m_netCommandList;
 	time_t m_retryTime;						///< The time between sending retry packets for this connection.  Time is in milliseconds.

@@ -78,7 +78,7 @@ public:
 //	void createConnections(UnsignedInt numberOfPlayers, UnsignedInt localSlot);
 	void setLocalAddress(UnsignedInt ip, UnsignedInt port);
 	void initTransport();
-	void setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host);
+	void setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host, Bool group);
 	void processFrameTick(UnsignedInt frame);
 	void handleLocalPlayerLeaving(UnsignedInt frame);
 
@@ -150,9 +150,11 @@ public:
 
 private:
 	void doRelay();
-	rts::network::DirectMatchHandshake m_directMatch;
-	Int m_directMatchPeer = -1;
+	std::array<rts::network::DirectMatchHandshake, MAX_SLOTS> m_directMatch{};
+	std::array<bool, MAX_SLOTS> m_directMatchPeers{};
 	Bool m_directMatchHost = FALSE;
+	Bool m_directMatchGroup = FALSE;
+	Bool acceptDirectMatchPacket(TransportMessage& entry);
 	UnsignedInt m_lastDirectMatchProbe = 0;
 	void doKeepAlive();
 	void sendRemoteCommand(NetCommandRef *msg);

@@ -346,8 +346,9 @@ void ConnectionManager::init()
 void ConnectionManager::reset()
 {
 	m_directMatch = {};
-	m_directMatchPeer = -1;
+	m_directMatchPeers.fill(false);
 	m_directMatchHost = FALSE;
+	m_directMatchGroup = FALSE;
 	m_lastDirectMatchProbe = 0;
 //	if (m_transport == nullptr) {
 //		m_transport = new Transport;
@@ -462,17 +463,89 @@ void ConnectionManager::destroyGameMessages() {
  * Get those commands and relay them to the appropriate Connection(s). We make the
  * assumption that a command will only be relayed once.
  */
-void ConnectionManager::setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host)
+void ConnectionManager::setDirectMatchPeer(Int slot, rts::network::DirectMatchToken token, Bool host, Bool group)
 {
+	static_assert(MAX_SLOTS == rts::network::directRelaySlotCount);
 	if (slot < 0 || slot >= MAX_SLOTS || !m_connections[slot])
 		return;
 	auto* peer = m_connections[slot]->getUser();
-	m_directMatch = {peer->GetIPAddr(), peer->GetPort(), token, host != FALSE};
-	m_directMatchPeer = slot;
+	m_directMatch[slot] = {peer->GetIPAddr(), peer->GetPort(), token, host != FALSE};
+	m_directMatchPeers[slot] = true;
 	m_directMatchHost = host;
+	m_directMatchGroup = group;
+	m_transport->enableDirectRelay(group);
+	if (group && !host)
+	{
+		for (Int i = 1; i < MAX_SLOTS; ++i)
+			if (m_connections[i])
+				m_connections[i]->setDirectRelay(peer->GetIPAddr(), peer->GetPort(), rts::network::directRelayTag(i));
+	}
 	m_lastDirectMatchProbe = timeGetTime() - 250;
 	if (std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
-		std::fprintf(stderr, "[ImperiumDirect] waiting for match handshake on UDP 8088 (%s)\n", host ? "host" : "guest");
+		std::fprintf(stderr, "[ImperiumDirect] waiting for match handshake on UDP 8088 (%s, slot %d)\n", host ? "host" : "guest", slot);
+}
+
+Bool ConnectionManager::acceptDirectMatchPacket(TransportMessage& entry)
+{
+	using namespace rts::network;
+	const Int relay = directRelaySlot(entry.header.magic);
+	if (relay >= 0)
+	{
+		if (!m_directMatchGroup || !m_connections[relay] || m_connections[relay]->isQuitting())
+			return FALSE;
+
+		if (m_directMatchHost)
+		{
+			// A relay destination is a joined slot, never a caller-provided endpoint.
+			if (!m_directMatchPeers[relay] || !m_directMatch[relay].ready())
+				return FALSE;
+			for (Int source = 1; source < MAX_SLOTS; ++source)
+			{
+				const auto& link = m_directMatch[source];
+				if (canRelayBetween(source, relay) && m_directMatchPeers[source]
+					&& m_connections[source] && link.ready() && link.peer() == entry.addr && link.port() == entry.port)
+				{
+					const auto& target = m_directMatch[relay];
+					m_transport->queueDirectRelay(target.peer(), target.port(), directRelayTag(source), entry.data, entry.length);
+					break;
+				}
+			}
+			return FALSE;
+		}
+
+		const auto& host = m_directMatch[0];
+		if (!canRelayBetween(relay, m_localSlot) || !host.ready() || host.peer() != entry.addr || host.port() != entry.port)
+			return FALSE;
+		// Preserve the logical guest-to-guest endpoint for the engine.
+		auto* peer = m_connections[relay]->getUser();
+		entry.addr = peer->GetIPAddr();
+		entry.port = peer->GetPort();
+		entry.header.magic = GENERALS_MAGIC_NUMBER;
+		return TRUE;
+	}
+
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+	{
+		if (!m_directMatchPeers[i] || !m_connections[i])
+			continue;
+		auto& link = m_directMatch[i];
+		const bool wasReady = link.ready();
+		const auto result = link.receive(entry.addr, entry.port,
+			reinterpret_cast<const std::uint8_t*>(entry.data), static_cast<std::size_t>(entry.length));
+		if (result == DirectMatchPacket::Drop)
+			continue;
+		if (!wasReady && link.ready() && std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
+			std::fprintf(stderr, "[ImperiumDirect] match handshake confirmed (%s, slot %d)\n", m_directMatchHost ? "host" : "guest", i);
+		if (result == DirectMatchPacket::SendAck)
+		{
+			const auto reply = link.ack();
+			m_connections[i]->getUser()->SetIPAddr(link.peer());
+			m_connections[i]->getUser()->SetPort(link.port());
+			m_transport->queueSend(entry.addr, entry.port, reply.data(), static_cast<Int>(reply.size()));
+		}
+		return result == DirectMatchPacket::Game;
+	}
+	return FALSE;
 }
 
 void ConnectionManager::doRelay() {
@@ -480,31 +553,11 @@ void ConnectionManager::doRelay() {
 		if (m_transport->m_inBuffer[i].length > 0) {
 			// This transport buffer has yet to be processed.
 
-			if (m_directMatchPeer >= 0)
+			if (std::any_of(m_directMatchPeers.begin(), m_directMatchPeers.end(), [](bool enabled) { return enabled; })
+				&& !acceptDirectMatchPacket(m_transport->m_inBuffer[i]))
 			{
-				using rts::network::DirectMatchPacket;
-				auto& entry = m_transport->m_inBuffer[i];
-				const bool readyBeforePacket = m_directMatch.ready();
-				const auto result = m_directMatch.receive(entry.addr, entry.port,
-					reinterpret_cast<const std::uint8_t*>(entry.data), static_cast<std::size_t>(entry.length));
-				if (!readyBeforePacket && m_directMatch.ready() && std::getenv("IMPERIUM_NETWORK_CRC_TRACE"))
-					std::fprintf(stderr, "[ImperiumDirect] match handshake confirmed (%s)\n", m_directMatchHost ? "host" : "guest");
-				if (result == DirectMatchPacket::SendAck)
-				{
-					const auto reply = m_directMatch.ack();
-					if (auto* connection = m_connections[m_directMatchPeer])
-					{
-						// GeneralsX @bugfix Gemini 09/12/2026 Sync both peer IP and port after authenticated Direct Connect match probe.
-						connection->getUser()->SetIPAddr(m_directMatch.peer());
-						connection->getUser()->SetPort(m_directMatch.port());
-					}
-					m_transport->queueSend(entry.addr, entry.port, reply.data(), static_cast<Int>(reply.size()));
-				}
-				if (result != DirectMatchPacket::Game)
-				{
-					entry.length = 0;
-					continue;
-				}
+				m_transport->m_inBuffer[i].length = 0;
+				continue;
 			}
 
 			// make a NetPacket out of this data so it can be broken up into individual commands.
@@ -1363,18 +1416,18 @@ void ConnectionManager::update(Bool isInGame) {
 
 	// Do not transmit simulation traffic to a guessed NAT port. The guest
 	// retries its small probe until the admitted host confirms the path.
-	if (m_directMatchPeer >= 0 && !m_directMatch.ready())
+	bool waitingForDirectPeer = false;
+	for (Int i = 0; i < MAX_SLOTS; ++i)
+		if (m_directMatchPeers[i] && m_connections[i] && !m_directMatch[i].ready())
+			waitingForDirectPeer = true;
+	if (waitingForDirectPeer)
 	{
 		const auto now = timeGetTime();
-		if (!m_directMatchHost && now - m_lastDirectMatchProbe >= 250)
+		if (!m_directMatchHost && now - m_lastDirectMatchProbe >= 250 && m_connections[0])
 		{
-			if (auto* connection = m_connections[m_directMatchPeer])
-			{
-				const auto probe = m_directMatch.probe();
-				auto* peer = connection->getUser();
-				m_transport->queueSend(peer->GetIPAddr(), peer->GetPort(),
-					probe.data(), static_cast<Int>(probe.size()));
-			}
+			const auto probe = m_directMatch[0].probe();
+			auto* peer = m_connections[0]->getUser();
+			m_transport->queueSend(peer->GetIPAddr(), peer->GetPort(), probe.data(), static_cast<Int>(probe.size()));
 			m_lastDirectMatchProbe = now;
 		}
 		m_transport->doSend();

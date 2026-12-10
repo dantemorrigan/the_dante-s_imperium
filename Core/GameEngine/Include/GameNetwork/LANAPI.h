@@ -433,8 +433,9 @@ protected:
 		UnsignedShort port = 0;
 	};
 	std::array<DirectLobbyPeer, MAX_SLOTS> m_directLobbyPeers{};
-	rts::network::DirectMatchToken m_directMatchToken{};
-	Int getDirectMatchPeerSlot() const;
+	std::array<rts::network::DirectMatchToken, MAX_SLOTS> m_directMatchTokens{};
+	Bool m_directMatchGroup = FALSE;
+	Bool hasDirectMatchGuests() const;
 	UnsignedShort directLobbyPeerPort(UnsignedInt ip) const;
 	void rememberDirectLobbyPeer(UnsignedInt ip, UnsignedShort port);
 

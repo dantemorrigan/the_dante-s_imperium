@@ -893,11 +893,22 @@ void LANAPI::handleGameStart( LANMessage *msg, UnsignedInt senderIP )
 	{
 		if (m_directLobbyOnly)
 		{
-			if (msg->DirectStart.version != rts::network::directMatchStartVersion || getDirectMatchPeerSlot() != 0)
+			const bool group = msg->DirectStart.version == rts::network::directMatchGroupStartVersion;
+			if ((!group && msg->DirectStart.version != rts::network::directMatchStartVersion)
+				|| !hasDirectMatchGuests() || m_currentGame->getLocalSlotNum() <= 0)
 				return;
-			std::copy_n(msg->DirectStart.token, m_directMatchToken.size(), m_directMatchToken.begin());
-			if (!rts::network::validDirectMatchToken(m_directMatchToken))
+			Int guests = 0;
+			for (Int i = 1; i < MAX_SLOTS; ++i)
+				if (m_currentGame->getSlot(i)->isHuman())
+					++guests;
+			if (group != (guests > 1))
 				return;
+			m_directMatchTokens = {};
+			auto& token = m_directMatchTokens[0];
+			std::copy_n(msg->DirectStart.token, token.size(), token.begin());
+			if (!rts::network::validDirectMatchToken(token))
+				return;
+			m_directMatchGroup = group;
 		}
 		OnGameStart();
 	}
