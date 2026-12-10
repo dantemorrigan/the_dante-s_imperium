@@ -31,7 +31,9 @@ public final class GameActivity extends SDLActivity {
             Os.setenv("DXVK_STATE_CACHE_PATH", getCacheDir().getAbsolutePath(), true);
             Os.setenv("DXVK_LOG_PATH", getCacheDir().getAbsolutePath(), true);
             Os.setenv("DXVK_WSI_DRIVER", "SDL3", true);
-            Os.setenv("DXVK_LOG_LEVEL", "warn", true);
+            // The patched runtime logs benign legacy render-state warnings every
+            // frame at warn level. Keep real errors without filling logcat on phones.
+            Os.setenv("DXVK_LOG_LEVEL", "error", true);
             File qaDir = getExternalFilesDir(null);
             if (qaDir != null) {
                 File trace = new File(qaDir, "match-start-qa.log");

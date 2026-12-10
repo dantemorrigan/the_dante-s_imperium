@@ -17,24 +17,38 @@ inline Rect intersection(Rect a, Rect b)
 		std::max(0, std::min(a.y + a.h, b.y + b.h) - y)};
 }
 
+inline Rect dockBase(Rect host, int height)
+{
+	const int dockHeight = std::min(host.h, std::max(1, height / 5));
+	return {host.x, host.y + host.h - dockHeight, host.w, dockHeight};
+}
+
+inline bool equals(Rect a, Rect b)
+{
+	return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
 struct Grid
 {
 	Rect bounds;
 	int columns = 0, count = 0, tile = 0, gap = 0;
+	bool rightAligned = false;
 
 	Rect button(int index) const
 	{
 		if (!columns || index < 0 || index >= count)
 			return {};
 		const int stride = tile + gap;
-		return {bounds.x + gap + (index % columns) * stride,
+		const int remaining = count - (index / columns) * columns;
+		const int trailing = rightAligned ? columns - std::min(columns, remaining) : 0;
+		return {bounds.x + gap + (trailing + index % columns) * stride,
 			bounds.y + gap + (index / columns) * stride, tile, tile};
 	}
 };
 
 // GeneralsX @feature OpenAI 09/12/2026 Prefer a wide, compact strip when
 // tiles are equally large; never crop slots or create overlapping hitboxes.
-inline Grid commandGrid(Rect region, int count, int displayHeight)
+inline Grid commandGrid(Rect region, int count, int displayHeight, bool rightAligned = false)
 {
 	Grid best;
 	if (region.w <= 0 || region.h <= 0 || count <= 0 || count > 18 || displayHeight <= 0)
@@ -53,8 +67,8 @@ inline Grid commandGrid(Rect region, int count, int displayHeight)
 			continue;
 		const int width = columns * tile + gap * (columns + 1);
 		const int height = rows * tile + gap * (rows + 1);
-		best = {{region.x + (region.w - width) / 2, region.y + region.h - height, width, height},
-			columns, count, tile, gap};
+		best = {{region.x + (rightAligned ? region.w - width : (region.w - width) / 2),
+			region.y + region.h - height, width, height}, columns, count, tile, gap, rightAligned};
 	}
 	return best;
 }

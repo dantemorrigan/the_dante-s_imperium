@@ -70,6 +70,7 @@
 #include "GameClient/GadgetSlider.h"
 #include "GameClient/GameText.h"
 #include "GameClient/HeaderTemplate.h"
+#include "GameClient/MobileMenuStyle.h"
 
 
 
@@ -2750,6 +2751,68 @@ WindowLayoutInfo::WindowLayoutInfo() :
 	* not be at the head of the window list if there is a modal window active.
 	*/
 //=============================================================================
+#if defined(__ANDROID__)
+namespace
+{
+bool mobileShellScreen(const char *filename)
+{
+	// Android in-match HUD and loading overlays keep their own layout. Shell
+	// layouts and their popups all use this safe-area treatment.
+	AsciiString path = filename;
+	path.toLower();
+	const char *base = path.str();
+	const bool menuPath = !strncmp(base, "menus/", 6) || !strncmp(base, "menus\\", 6)
+		|| !strncmp(base, "window\\menus\\", 13);
+	return menuPath && !strstr(base, "mainmenu.wnd") && !strstr(base, "loadscreen.wnd")
+		&& !strstr(base, "blankwindow.wnd") && !strstr(base, "legalpage.wnd");
+}
+
+void fitMobileMenuControls(GameWindow *window, MobileMenu::Box safe, Int displayHeight)
+{
+	using namespace MobileMenu;
+	constexpr UnsignedInt targets = GWS_PUSH_BUTTON | GWS_CHECK_BOX | GWS_RADIO_BUTTON
+		| GWS_ENTRY_FIELD | GWS_COMBO_BOX;
+	constexpr UnsignedInt occupied = targets | GWS_STATIC_TEXT | GWS_SCROLL_LISTBOX
+		| GWS_ALL_SLIDER | GWS_TAB_CONTROL;
+	const Box available = intersect(safe, bounds(window));
+	if (available.w <= 0 || available.h <= 0) return;
+	for (auto *child = window->winGetChild(); child; child = child->winGetNext()) {
+		const auto style = child->winGetStyle();
+		const auto original = bounds(child);
+		if (BitIsSet(style, targets) && inside(original, available)) {
+			std::vector<Box> obstacles;
+			for (auto *sibling = window->winGetChild(); sibling; sibling = sibling->winGetNext()) {
+				if (sibling != child && BitIsSet(sibling->winGetStyle(), occupied)) {
+					auto b = bounds(sibling);
+					if (b.w > 0 && b.h > 0)
+						obstacles.push_back(b);
+				}
+			}
+			const auto box = expand(original, available, displayHeight / 10,
+				displayHeight / 13, obstacles);
+			place(child, box);
+			if (BitIsSet(style, GWS_PUSH_BUTTON) && !child->winGetChild()) {
+				// Image-only actions (icons, maps, etc.) keep their artwork.
+				auto *text = child->winGetInstanceData()->getTextDisplayString();
+				if (text && text->getTextLength()) styleAction(child);
+			}
+			enlargeText(child, std::clamp(box.h / 3, 12, 21));
+			if (BitIsSet(style, GWS_COMBO_BOX | GWS_ENTRY_FIELD))
+				for (auto *item = child->winGetChild(); item; item = item->winGetNext())
+					enlargeText(item, std::clamp(box.h / 3, 12, 21));
+		} else if (BitIsSet(style, GWS_STATIC_TEXT) && inside(original, available)) {
+			enlargeText(child, std::clamp(original.h / 3, 11, 24));
+		} else if (BitIsSet(style, GWS_SCROLL_LISTBOX)) {
+			// List row height is derived when the callback adds the rows.
+			enlargeText(child, std::clamp(displayHeight / 49, 12, 17));
+		} else if (child->winGetChild() && !BitIsSet(style, targets | GWS_ALL_SLIDER)) {
+			fitMobileMenuControls(child, available, displayHeight);
+		}
+	}
+}
+} // namespace
+#endif
+
 GameWindow *GameWindowManager::winCreateFromScript( AsciiString filenameString,
 																										WindowLayoutInfo *info )
 {
@@ -2935,6 +2998,17 @@ GameWindow *GameWindowManager::winCreateFromScript( AsciiString filenameString,
 	// close the file
 	inFile->close();
 	inFile = nullptr;
+
+#if defined(__ANDROID__)
+	if (firstWindow && TheDisplay && mobileShellScreen(filename)) {
+		const Int height = TheDisplay->getHeight();
+		const Int margin = std::max(3, height / 55);
+		const MobileMenu::Box safe{TheDisplay->getUILayoutOriginX() + margin, margin,
+			TheDisplay->getUILayoutWidth() - margin * 2, height - margin * 2};
+		for (auto *window : scriptInfo.windows)
+			if (window) fitMobileMenuControls(window, safe, height);
+	}
+#endif
 
 	// if info parameter is provided, copy info to the param
 	if( info )

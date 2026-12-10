@@ -29,6 +29,7 @@
 ///////////////////////////////////////////////////////////////////////////////////////
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
+#include "GameClient/MobileMenuStyle.h"
 
 
 #include "Common/BattleHonors.h"
@@ -1033,6 +1034,165 @@ static void handleLimitSuperweaponsClick()
 //-------------------------------------------------------------------------------------------------
 /** Initialize the Gadgets Options Menu */
 //-------------------------------------------------------------------------------------------------
+#if defined(__ANDROID__)
+namespace
+{
+void mobileFieldArrow(GameWindow *window, WinInstanceData *)
+{
+	using namespace MobileMenu;
+	const Box b = bounds(window);
+	if (!TheDisplay || b.w < 3 || b.h < 3) return;
+	const bool enabled = window->winGetEnabled();
+	TheDisplay->drawFillRect(b.x, b.y, b.w, b.h,
+		enabled ? GameMakeColor(59, 74, 73, 255) : GameMakeColor(43, 53, 53, 255));
+	const int unit = std::max(2, std::min(b.w, b.h) / 6);
+	const int x = b.x + b.w / 2, y = b.y + b.h / 2;
+	const Color ink = enabled ? GameMakeColor(239, 185, 87, 255) : GameMakeColor(149, 156, 153, 255);
+	TheDisplay->drawLine(x - unit, y - unit / 2, x, y + unit / 2, 2, ink);
+	TheDisplay->drawLine(x, y + unit / 2, x + unit, y - unit / 2, 2, ink);
+}
+
+void mobileSkirmishField(GameWindow *field, MobileMenu::Box b, Int points, Int roomBelow)
+{
+	using namespace MobileMenu;
+	if (!field) return;
+	const Color bg = GameMakeColor(26, 38, 40, 255);
+	const Color edge = GameMakeColor(102, 122, 117, 255);
+	const Color select = GameMakeColor(107, 81, 43, 255);
+	const Color muted = GameMakeColor(27, 34, 36, 255);
+	const Color mutedEdge = GameMakeColor(63, 76, 76, 255);
+	const Color hi = GameMakeColor(203, 151, 77, 255);
+	const auto style = field->winGetStyle();
+	if (BitIsSet(style, GWS_COMBO_BOX)) {
+		GadgetComboBoxHideList(field);
+		auto *arrow = GadgetComboBoxGetDropDownButton(field);
+		auto *entry = GadgetComboBoxGetEditBox(field);
+		auto *list = GadgetComboBoxGetListBox(field);
+		if (!arrow || !entry || !list) return;
+		GadgetComboBoxSetColors(field, bg, edge, select, hi, muted, mutedEdge,
+			muted, mutedEdge, bg, hi, select, hi);
+		enlargeText(field, points);
+		GadgetComboBoxSetFont(field, field->winGetFont());
+		const int rowHeight = std::max(1, TheWindowManager->winFontHeight(list->winGetFont()) + 2);
+		GadgetComboBoxSetMaxDisplay(field, std::clamp((roomBelow - 6) / rowHeight, 2, 5));
+		const int arrowSize = std::max(14, std::min(b.h, b.w / 3));
+		arrow->winSetSize(arrowSize, b.h);
+		arrow->winClearStatus(WIN_STATUS_BORDER);
+		arrow->winSetDrawFunc(mobileFieldArrow);
+		entry->winClearStatus(WIN_STATUS_BORDER);
+		entry->winSetDrawFunc(TheWindowManager->getTextEntryDrawFunc());
+		list->winClearStatus(WIN_STATUS_BORDER);
+		list->winSetDrawFunc(TheWindowManager->getListBoxDrawFunc());
+		field->winClearStatus(WIN_STATUS_BORDER);
+		field->winSetDrawFunc(TheWindowManager->getComboBoxDrawFunc());
+		place(field, b);
+		// During refresh after returning from Map Select the rect can already
+		// be right, but the stock edit and arrow children still need alignment.
+		entry->winSetPosition(0, 0);
+		entry->winSetSize(b.w - arrowSize, b.h);
+		arrow->winSetPosition(b.w - arrowSize, 0);
+	} else {
+		place(field, b);
+		enlargeText(field, points);
+		field->winSetEnabledColor(0, bg);
+		field->winSetEnabledBorderColor(0, edge);
+		field->winSetHiliteColor(0, bg);
+		field->winSetHiliteBorderColor(0, hi);
+		field->winClearStatus(WIN_STATUS_BORDER);
+		field->winSetDrawFunc(TheWindowManager->getTextEntryDrawFunc());
+	}
+}
+
+void layoutMobileSkirmish()
+{
+	using namespace MobileMenu;
+	if (!parentSkirmishGameOptions || !TheDisplay) return;
+	auto find = [](const char *id) {
+		AsciiString name;
+		name.format("SkirmishGameOptionsMenu.wnd:%s", id);
+		return TheWindowManager->winGetWindowFromId(parentSkirmishGameOptions, TheNameKeyGenerator->nameToKey(name));
+	};
+	auto *body = find("SubParent");
+	if (!body || !find("StaticTextPlayers") || !find("TextEntryPlayerName") ||
+		!find("ComboBoxTeam7") || !find("MapWindow"))
+		return; // Leave altered/mod layouts alone.
+	const Box screen = bounds(parentSkirmishGameOptions);
+	if (screen.w < 460 || screen.h < 320) return;
+	const int inset = screen.h / 40, gap = std::max(4, screen.h / 100);
+	const Box p{screen.x + inset, screen.y + inset, screen.w - inset * 2, screen.h - inset * 2};
+	const auto pc = [&](int x, int y, int w, int h) -> Box {
+		return {p.x + p.w * x / 1000, p.y + p.h * y / 1000, p.w * w / 1000, p.h * h / 1000};
+	};
+	const Int bodyFont = std::clamp(p.h / 34, 13, 30);
+	const Int headFont = std::clamp(p.h / 30, 15, 33);
+	auto put = [&](const char *id, Box b, Int font = 0) {
+		if (auto *w = find(id)) {
+			place(w, b);
+			if (font) enlargeText(w, font);
+		}
+	};
+	auto action = [&](GameWindow *w, Box b) {
+		if (!w) return;
+		place(w, b);
+		styleAction(w, true);
+	};
+
+	// Hide only old page chrome; the original callbacks and card hierarchy
+	// remain responsible for rendering the map, slots, and all interactions.
+	parentSkirmishGameOptions->winSetStatus(WIN_STATUS_SEE_THRU);
+	parentSkirmishGameOptions->winClearStatus(WIN_STATUS_BORDER);
+	place(body, p);
+	body->winClearStatus(WIN_STATUS_BORDER | WIN_STATUS_SEE_THRU);
+	body->winSetDrawFunc(panelDraw);
+	if (auto *line = find("Line")) line->winSetStatus(WIN_STATUS_SEE_THRU | WIN_STATUS_NO_INPUT);
+	if (auto *honors = find("ListboxInfo")) honors->winHide(TRUE);
+	if (auto *honors = find("StaticTextWins"); honors && honors->winGetParent() != body)
+		honors->winGetParent()->winHide(TRUE);
+	for (auto *child = body->winGetChild(); child; child = child->winGetNext()) {
+		auto *data = child->winGetInstanceData();
+		if (!data) continue;
+		if (data->m_decoratedNameString == "SkirmishGameOptionsMenu.wnd:" && !child->winGetChild()) {
+			if (BitIsSet(child->winGetStyle(), GWS_USER_WINDOW))
+				child->winSetStatus(WIN_STATUS_SEE_THRU | WIN_STATUS_NO_INPUT);
+			if (data->m_textLabelString == "GUI:StartingMoney") {
+				place(child, pc(748, 595, 225, 51));
+				enlargeText(child, bodyFont);
+			}
+		}
+	}
+
+	put("StaticTextTitle", pc(24, 28, 705, 71), std::clamp(p.h / 19, 20, 42));
+	const Int x[] = {24, 240, 351, 594};
+	const Int widths[] = {207, 102, 234, 117};
+	const char *heads[] = {"StaticTextPlayers", "StaticTextColor", "StaticTextFaction", "StaticTextTeam"};
+	for (Int col = 0; col < 4; ++col)
+		put(heads[col], pc(x[col], 106, widths[col], 61), headFont);
+	for (Int row = 0; row < MAX_SLOTS; ++row) {
+		GameWindow *fields[] = {row ? comboBoxPlayer[row] : textEntryPlayerName,
+			comboBoxColor[row], comboBoxPlayerTemplate[row], comboBoxTeam[row]};
+		for (Int col = 0; col < 4; ++col) {
+			const auto box = pc(x[col], 176 + 69 * row, widths[col], 61);
+			mobileSkirmishField(fields[col], box, bodyFont, p.y + p.h - box.y - box.h - gap);
+		}
+	}
+
+	put("StaticTextMapPreview", pc(740, 106, 235, 61), headFont);
+	put("MapWindow", pc(740, 176, 236, 250));
+	put("TextEntryMapDisplay", pc(740, 433, 236, 52), bodyFont);
+	action(buttonSelectMap, pc(740, 493, 236, 83));
+	const auto cash = pc(740, 647, 236, 67);
+	mobileSkirmishField(comboBoxStartingCash, cash, bodyFont, p.y + p.h - cash.y - cash.h - gap);
+	put("CheckboxLimitSuperweapons", pc(740, 729, 236, 61), bodyFont);
+
+	put("StaticTextBattleHonors1", pc(24, 739, 155, 64), bodyFont);
+	put("SliderGameSpeed", pc(191, 747, 254, 51));
+	put("StaticTextGameSpeed", pc(454, 747, 97, 51), bodyFont);
+	action(buttonStart, pc(24, 857, 321, 108));
+	action(buttonExit, pc(655, 857, 321, 108));
+}
+} // namespace
+#endif
+
 void InitSkirmishGameGadgets()
 {
 	//Initialize the gadget IDs
@@ -1145,6 +1305,10 @@ void InitSkirmishGameGadgets()
 		buttonMapStartPosition[i] = TheWindowManager->winGetWindowFromId( parentSkirmishGameOptions, buttonMapStartPositionID[i] );
 		DEBUG_ASSERTCRASH(buttonMapStartPosition[i], ("Could not find the ButtonMapStartPosition[%d]",i ));
 	}
+
+#if defined(__ANDROID__)
+	layoutMobileSkirmish();
+#endif
 
 	for (i = 0; i < MAX_SLOTS; ++i)
 	{

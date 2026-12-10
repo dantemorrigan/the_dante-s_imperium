@@ -58,6 +58,7 @@
 #include "GameClient/GadgetComboBox.h"
 #include "GameClient/GadgetRadioButton.h"
 #include "GameClient/GadgetSlider.h"
+#include "GameClient/MobileMenuStyle.h"
 #include "GameClient/HeaderTemplate.h"
 #include "GameClient/Shell.h"
 #include "GameClient/KeyDefs.h"
@@ -966,6 +967,74 @@ static void initLabelVersion()
 //-------------------------------------------------------------------------------------------------
 /** Initialize the options menu */
 //-------------------------------------------------------------------------------------------------
+#if defined(__ANDROID__)
+namespace
+{
+void mobileOptionSection(GameWindow *window, WinInstanceData *)
+{
+    if (!TheDisplay) return;
+    const auto r = MobileMenu::bounds(window);
+    if (r.w < 1 || r.h < 1) return;
+    TheDisplay->drawFillRect(r.x, r.y, r.w, r.h, GameMakeColor(31, 44, 44, 255));
+    TheDisplay->drawOpenRect(r.x, r.y, r.w, r.h, 1, GameMakeColor(91, 112, 105, 255));
+}
+
+void mobileOptionSlider(GameWindow *window, WinInstanceData *)
+{
+    if (!TheDisplay || !window->winGetUserData()) return;
+    const auto r = MobileMenu::bounds(window);
+    if (r.w < 8 || r.h < 4) return;
+    Int lo, hi;
+    GadgetSliderGetMinMax(window, &lo, &hi);
+    if (hi <= lo) return;
+    const float fraction = std::clamp(float(GadgetSliderGetPosition(window) - lo) / (hi - lo), 0.f, 1.f);
+    const int trackHeight = std::max(3, r.h / 3);
+    const int y = r.y + (r.h - trackHeight) / 2;
+    const int thumb = std::max(4, std::min(r.h * 2 / 3, r.w / 5));
+    const int span = r.w - thumb;
+    const int fill = static_cast<int>(span * fraction);
+    const auto accent = window->winGetEnabled() ? GameMakeColor(221, 175, 97, 255)
+        : GameMakeColor(126, 128, 113, 255);
+    TheDisplay->drawFillRect(r.x, y, r.w, trackHeight, GameMakeColor(12, 21, 21, 255));
+    TheDisplay->drawFillRect(r.x, y, fill + thumb / 2, trackHeight, accent);
+    TheDisplay->drawFillRect(r.x + fill, r.y + (r.h - thumb) / 2, thumb, thumb, accent);
+}
+
+void mobileOptionNoDraw(GameWindow *, WinInstanceData *) {}
+
+void styleMobileOptions(GameWindow *parent, std::initializer_list<GameWindow *> sliders)
+{
+    if (!parent || !TheDisplay) return;
+    auto find = [&](const char *id) {
+        return TheWindowManager->winGetWindowFromId(parent, TheNameKeyGenerator->nameToKey(id));
+    };
+    if (auto *main = find("OptionsMenu.wnd:OptionsMenuParentOld")) {
+        main->winClearStatus(WIN_STATUS_BORDER | WIN_STATUS_SEE_THRU);
+        main->winSetDrawFunc(MobileMenu::panelDraw);
+    }
+    for (const char *id : {"OptionsMenu.wnd:VideoParent", "OptionsMenu.wnd:AudioParent",
+         "OptionsMenu.wnd:ScrollParent", "OptionsMenu.wnd:NetworkParent"}) {
+        if (auto *section = find(id)) {
+            section->winClearStatus(WIN_STATUS_BORDER | WIN_STATUS_SEE_THRU);
+            section->winSetDrawFunc(mobileOptionSection);
+        }
+    }
+    for (const char *id : {"OptionsMenu.wnd:Line", "OptionsMenu.wnd:Line1",
+         "OptionsMenu.wnd:Line2", "OptionsMenu.wnd:Line3", "OptionsMenu.wnd:Line4"}) {
+        if (auto *line = find(id))
+            line->winSetStatus(WIN_STATUS_SEE_THRU | WIN_STATUS_NO_INPUT);
+    }
+    for (auto *slider : sliders) {
+        if (!slider || !BitIsSet(slider->winGetStyle(), GWS_HORZ_SLIDER)) continue;
+        slider->winClearStatus(WIN_STATUS_BORDER | WIN_STATUS_SEE_THRU);
+        slider->winSetDrawFunc(mobileOptionSlider);
+        if (auto *thumb = GadgetSliderGetThumb(slider))
+            thumb->winSetDrawFunc(mobileOptionNoDraw);
+    }
+}
+}
+#endif
+
 void OptionsMenuInit( WindowLayout *layout, void *userData )
 {
 	ignoreSelected = TRUE;
@@ -1440,6 +1509,10 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	NameKeyType parentID = TheNameKeyGenerator->nameToKey( "OptionsMenu.wnd:OptionsMenuParent" );
 	GameWindow *parent = TheWindowManager->winGetWindowFromId( nullptr, parentID );
 	TheWindowManager->winSetFocus( parent );
+#if defined(__ANDROID__)
+    styleMobileOptions(parent, {sliderGamma, sliderMusicVolume, sliderSFXVolume,
+        sliderVoiceVolume, sliderScrollSpeed});
+#endif
 
 	// GeneralsX @bugfix fbraz3 12/09/2026 TheGameSpyInfo is a persistent singleton in GeneralsX,
 	// so checking '|| TheGameSpyInfo' previously caused resolution and detail options to always

@@ -84,6 +84,7 @@
 #endif
 
 #include "GameClient/InGameUI.h"
+#include "GameClient/MobileMenuStyle.h"
 
 // GeneralsX @feature BenderAI 21/04/2026 In-game update checker for tagged release builds
 #ifdef SAGE_UPDATE_CHECK
@@ -263,7 +264,9 @@ void HandleCanceledDownload( Bool resetDropDown )
 	if (resetDropDown)
 	{
 		dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
+#if !defined(__ANDROID__)
 		TheTransitionHandler->setGroup("MainMenuDefaultMenuLogoFade");
+#endif
 	}
 }
 
@@ -578,6 +581,119 @@ static GameWindow *createGeneralsXMainMenuButton( GameWindow *buttonCredits, Gam
 	return btnGX;
 }
 
+#if defined(__ANDROID__)
+namespace
+{
+void mobileMainBackdrop(GameWindow *window, WinInstanceData *)
+{
+	using namespace MobileMenu;
+	const Box b = bounds(window);
+	if (!TheDisplay || b.w < 1 || b.h < 1) return;
+	// Keep the live Zero Hour shell map, with a subdued title area instead of
+	// the desktop ruler/world-map overlay.
+	TheDisplay->drawFillRect(b.x, b.y, b.w, b.h, GameMakeColor(8, 15, 17, 74));
+	TheDisplay->drawFillRect(b.x, b.y, b.w * 43 / 100, b.h, GameMakeColor(9, 17, 20, 111));
+}
+
+void showMobileMainPage(Int page)
+{
+	// Each pane owns the same region; no legacy slide may reveal both.
+	TheTransitionHandler->remove("MainMenuDefaultMenuBack");
+	TheTransitionHandler->remove("MainMenuSinglePlayerMenuBack");
+	TheTransitionHandler->remove("MainMenuMultiPlayerMenuReverse");
+	TheTransitionHandler->remove("MainMenuLoadReplayMenuBack");
+	for (Int i = 1; i < DROPDOWN_COUNT; ++i) {
+		auto *panel = dropDownWindows[i];
+		const Bool hide = i != page;
+		if (panel && panel->winIsHidden() != hide)
+			panel->winHide(hide);
+	}
+}
+
+void layoutMobileMain(GameWindow *generalsX)
+{
+	using namespace MobileMenu;
+	if (!parentMainMenu || !TheDisplay) return;
+	const Box screen = bounds(parentMainMenu);
+	if (screen.w < 400 || screen.h < 270) return;
+	const Int margin = screen.h / 20;
+	const Int gap = std::max(6, screen.h / 50);
+	const Box panel{screen.x + screen.w * 45 / 100, screen.y + margin * 2,
+		screen.w * 55 / 100 - margin, screen.h - margin * 4};
+	const Box logoBox{screen.x + margin, screen.y + screen.h / 6,
+		screen.w * 43 / 100 - 2 * margin, screen.h / 5};
+	const Box saveBox{logoBox.x, logoBox.y + logoBox.h + margin, logoBox.w, screen.h / 5};
+
+	auto find = [](const char *id) {
+		return TheWindowManager->winGetWindowFromId(parentMainMenu, TheNameKeyGenerator->nameToKey(id));
+	};
+	parentMainMenu->winClearStatus(WIN_STATUS_BORDER | WIN_STATUS_SEE_THRU);
+	parentMainMenu->winSetDrawFunc(mobileMainBackdrop);
+	if (auto *logo = find("MainMenu.wnd:Logo")) place(logo, logoBox);
+	if (auto *rule = find("MainMenu.wnd:MainMenuRuler"))
+		rule->winSetStatus(WIN_STATUS_SEE_THRU | WIN_STATUS_NO_INPUT);
+
+	auto arrange = [&](Int screenId, const char *contentId, std::initializer_list<GameWindow *> buttons) {
+		auto *border = dropDownWindows[screenId];
+		auto *content = find(contentId);
+		if (!border || !content || content->winGetParent() != border) return;
+		place(border, panel);
+		place(content, panel);
+		border->winSetStatus(WIN_STATUS_SEE_THRU);
+		content->winClearStatus(WIN_STATUS_BORDER | WIN_STATUS_SEE_THRU);
+		content->winSetDrawFunc(panelDraw);
+		std::vector<GameWindow *> ordered;
+		for (auto *button : buttons)
+			if (button && button->winGetParent() == content)
+				ordered.push_back(button);
+		const Int lanes = 2;
+		auto boxes = tiles(panel, static_cast<int>(ordered.size()), lanes, gap, gap / 2);
+		if (ordered.size() > 2 && ordered.size() % 2 == 1 && !boxes.empty())
+			boxes.back().w = panel.w - gap * 2;
+		for (std::size_t j = 0; j < boxes.size(); ++j) {
+			place(ordered[j], boxes[j]);
+			styleAction(ordered[j], true);
+		}
+		for (auto *child = content->winGetChild(); child; child = child->winGetNext())
+			if (std::find(ordered.begin(), ordered.end(), child) == ordered.end() &&
+				!BitIsSet(child->winGetStyle(), GWS_PUSH_BUTTON))
+				child->winSetStatus(WIN_STATUS_SEE_THRU | WIN_STATUS_NO_INPUT);
+	};
+	arrange(DROPDOWN_MAIN, "MainMenu.wnd:EarthMap2",
+		{buttonSinglePlayer, buttonMultiPlayer, buttonLoadReplay, buttonOptions,
+		 generalsX, buttonCredits, buttonExit});
+	arrange(DROPDOWN_SINGLE, "MainMenu.wnd:EarthMap",
+		{buttonSkirmish, buttonChallenge, buttonUSA, buttonGLA, buttonChina,
+		 buttonCustomMission, find("MainMenu.wnd:ButtonSingleBack")});
+	arrange(DROPDOWN_MULTIPLAYER, "MainMenu.wnd:EarthMap1",
+		{buttonNetwork, buttonOnline, find("MainMenu.wnd:ButtonMultiBack")});
+	arrange(DROPDOWN_LOADREPLAY, "MainMenu.wnd:EarthMap3",
+		{buttonLoad, buttonReplay, find("MainMenu.wnd:ButtonLoadReplayBack")});
+	arrange(DROPDOWN_DIFFICULTY, "MainMenu.wnd:EarthMap4",
+		{buttonEasy, buttonMedium, buttonHard, buttonDiffBack});
+
+	auto saveActions = [&](GameWindow *resume, GameWindow *load) {
+		const auto boxes = tiles(saveBox, 2, 1, gap / 2, 0);
+		if (boxes.size() != 2) return;
+		if (resume) { place(resume, boxes[0]); styleAction(resume); }
+		if (load) { place(load, boxes[1]); styleAction(load); }
+	};
+	saveActions(buttonUSARecentSave, buttonUSALoadGame);
+	saveActions(buttonGLARecentSave, buttonGLALoadGame);
+	saveActions(buttonChinaRecentSave, buttonChinaLoadGame);
+	// Hover slides faction illustrations over the tablet-style grid. Their
+	// transition targets stay in the graph for retail campaign handlers.
+	for (const char *names : {"Training", "Skirmish", "US", "GLA", "China"})
+		for (const char *size : {"", "Small", "Medium"}) {
+			char id[72];
+			snprintf(id, sizeof(id), "MainMenu.wnd:WinFaction%s%s", names, size);
+			if (auto *art = find(id))
+				art->winSetStatus(WIN_STATUS_SEE_THRU | WIN_STATUS_NO_INPUT);
+		}
+}
+} // namespace
+#endif
+
 //-------------------------------------------------------------------------------------------------
 /** Initialize the main menu */
 //-------------------------------------------------------------------------------------------------
@@ -810,6 +926,18 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 		rule->winHide(TRUE);
 	campaignSelected = FALSE;
 //	dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
+#if defined(__ANDROID__)
+	layoutMobileMain(btnGX);
+	// First launch on a touch device must not wait for mouse motion before
+	// presenting any actions.
+	showMobileMainPage(DROPDOWN_MAIN);
+	TheTransitionHandler->reverse("FadeWholeScreen");
+	TheTransitionHandler->setGroup("MainMenuDefaultMenu");
+	notShown = FALSE;
+	FirstTimeRunningTheGame = FALSE;
+	justEntered = FALSE;
+	TheMouse->setVisibility(TRUE);
+#else
 	if(FirstTimeRunningTheGame)
 	{
 		TheMouse->setVisibility(FALSE);
@@ -826,6 +954,7 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 		rule->winHide(FALSE);
 	}
 
+#endif
 	layout->bringForward();
 	// set keyboard focus to main parent
 	TheWindowManager->winSetFocus( parentMainMenu );
@@ -1165,7 +1294,9 @@ void MainMenuUpdate( WindowLayout *layout, void *userData )
 	{
 		if(initialGadgetDelay == 1)
 		{
+#if !defined(__ANDROID__)
 			TheTransitionHandler->setGroup("MainMenuDefaultMenuLogoFade");
+#endif
 			TheWindowManager->winSetFocus( parentMainMenu );
 			initialGadgetDelay = 2;
 			justEntered = FALSE;
@@ -1657,8 +1788,15 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				buttonPushed = FALSE;
 				dropDownWindows[DROPDOWN_SINGLE]->winHide(FALSE);
 				TheTransitionHandler->remove("MainMenuDefaultMenu");
+#if !defined(__ANDROID__)
 				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
+#endif
+#if !defined(__ANDROID__)
 				TheTransitionHandler->setGroup("MainMenuSinglePlayerMenu");
+#endif
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_SINGLE);
+#endif
 			}
 			else if( controlID == buttonSingleBackID )
 			{
@@ -1667,9 +1805,14 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				buttonPushed = FALSE;
 				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
 				TheTransitionHandler->remove("MainMenuSinglePlayerMenu");
+#if !defined(__ANDROID__)
 				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBack");
+#endif
 				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
 				dontAllowTransitions = TRUE;
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_MAIN);
+#endif
 			}
 			else if( controlID == buttonMultiBackID )
 			{
@@ -1679,8 +1822,13 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				buttonPushed = FALSE;
 				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
 				TheTransitionHandler->remove("MainMenuMultiPlayerMenu");
+#if !defined(__ANDROID__)
 				TheTransitionHandler->reverse("MainMenuMultiPlayerMenuReverse");
+#endif
 				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_MAIN);
+#endif
 			}
 			else if( controlID == buttonLoadReplayBackID )
 			{
@@ -1690,8 +1838,13 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				buttonPushed = FALSE;
 				dropDownWindows[DROPDOWN_MAIN]->winHide(FALSE);
 				TheTransitionHandler->remove("MainMenuLoadReplayMenu");
+#if !defined(__ANDROID__)
 				TheTransitionHandler->reverse("MainMenuLoadReplayMenuBack");
+#endif
 				TheTransitionHandler->setGroup("MainMenuDefaultMenu");
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_MAIN);
+#endif
 			}
 
 			else if( control == buttonCredits )
@@ -1713,8 +1866,15 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				buttonPushed = FALSE;
 				dropDownWindows[DROPDOWN_MULTIPLAYER]->winHide(FALSE);
 				TheTransitionHandler->remove("MainMenuDefaultMenu");
+#if !defined(__ANDROID__)
 				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
+#endif
+#if !defined(__ANDROID__)
 				TheTransitionHandler->setGroup("MainMenuMultiPlayerMenu");
+#endif
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_MULTIPLAYER);
+#endif
 			}
 			else if( controlID == buttonLoadReplayID)
 			{
@@ -1725,8 +1885,15 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				buttonPushed = FALSE;
 				dropDownWindows[DROPDOWN_LOADREPLAY]->winHide(FALSE);
 				TheTransitionHandler->remove("MainMenuDefaultMenu");
+#if !defined(__ANDROID__)
 				TheTransitionHandler->reverse("MainMenuDefaultMenuBack");
+#endif
+#if !defined(__ANDROID__)
 				TheTransitionHandler->setGroup("MainMenuLoadReplayMenu");
+#endif
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_LOADREPLAY);
+#endif
 			}
 			else if( controlID == buttonLoadID )
 			{
@@ -1942,6 +2109,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					win->winHide(TRUE);
 				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackTraining");
 				TheTransitionHandler->setGroup("MainMenuDifficultyMenuTraining");
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_DIFFICULTY);
+#endif
 				campaignSelected = TRUE;
 				showLogo = FALSE;
 				showSide = SHOW_TRAINING;
@@ -1983,6 +2153,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					win->winHide(TRUE);
 				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackUS");
 				TheTransitionHandler->setGroup("MainMenuDifficultyMenuUS");
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_DIFFICULTY);
+#endif
 				campaignSelected = TRUE;
 				logoIsShown = FALSE;
 				showLogo = FALSE;
@@ -2011,6 +2184,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					win->winHide(TRUE);
 				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackGLA");
 				TheTransitionHandler->setGroup("MainMenuDifficultyMenuGLA");
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_DIFFICULTY);
+#endif
 				campaignSelected = TRUE;
 				logoIsShown = FALSE;
 				showLogo = FALSE;
@@ -2039,6 +2215,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 					win->winHide(TRUE);
 				TheTransitionHandler->reverse("MainMenuSinglePlayerMenuBackChina");
 				TheTransitionHandler->setGroup("MainMenuDifficultyMenuChina");
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_DIFFICULTY);
+#endif
 				campaignSelected = TRUE;
 				logoIsShown = FALSE;
 				showLogo = FALSE;
@@ -2080,6 +2259,9 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 				dontAllowTransitions = TRUE;
 				TheCampaignManager->setCampaign( AsciiString::TheEmptyString );
 				diffReverseSide();
+#if defined(__ANDROID__)
+				showMobileMainPage(DROPDOWN_SINGLE);
+#endif
 				campaignSelected = FALSE;
 			}
 

@@ -882,8 +882,11 @@ protected:
 	void setUpDownImages();
 #if defined(__ANDROID__)
 	void initMobileHud();
-	void syncMobileHudVisibility();
-	GameWindow *m_mobileCommandDrawer = nullptr;
+	void updateMobileHud();
+	bool collapseMobileHud();
+	void restoreMobileHud();
+	struct MobileHudState;
+	MobileHudState *m_mobileHud = nullptr;
 #endif
 public:
 	// get method for list of commandbuttons

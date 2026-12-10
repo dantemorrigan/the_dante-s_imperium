@@ -6,7 +6,7 @@ work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 cxx="${CXX:-c++}"
 
-for spec in direct-ipv4 direct-match-handshake quickmatch-request-status network-room-subscription android-touch-gestures android-mobile-hud; do
+for spec in direct-ipv4 direct-match-handshake quickmatch-request-status network-room-subscription android-touch-gestures android-mobile-hud android-mobile-menu; do
   "$cxx" -std=c++17 -pthread -Wall -Wextra -Werror -pedantic \
     -I Core/GameEngine/Include -I Core/GameEngineDevice/Include -I GeneralsMD/Code/GameEngine/Include \
     "scripts/qa/smoke/$spec.cpp" -o "$work/$spec"

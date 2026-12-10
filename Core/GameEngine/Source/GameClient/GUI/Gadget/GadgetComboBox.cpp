@@ -168,6 +168,12 @@ WindowMsgHandledType GadgetComboBoxInput( GameWindow *window, UnsignedInt msg,
 					if(listBox->winIsHidden())
 					{
 						listBox->winHide(FALSE);
+#if defined(__ANDROID__)
+						// A temporary list must sit above neighboring roster rows.
+						// Keep the widget and all existing callbacks; change only z order.
+						if (window->winGetParent() && window->winGetDrawFunc() == TheWindowManager->getComboBoxDrawFunc())
+							window->winBringToTop();
+#endif
 						window->winGetSize(&winSize.x, &winSize.y);
 						WinInstanceData *listInstData = listBox->winGetInstanceData();
 						ListboxData *listData = (ListboxData *)listBox->winGetUserData();
@@ -650,6 +656,12 @@ WindowMsgHandledType GadgetComboBoxSystem( GameWindow *window, UnsignedInt msg,
 					if(listBox->winIsHidden())
 					{
 						listBox->winHide(FALSE);
+#if defined(__ANDROID__)
+						// A temporary list must sit above neighboring roster rows.
+						// Keep the widget and all existing callbacks; change only z order.
+						if (window->winGetParent() && window->winGetDrawFunc() == TheWindowManager->getComboBoxDrawFunc())
+							window->winBringToTop();
+#endif
 						window->winGetSize(&winSize.x, &winSize.y);
 						WinInstanceData *listInstData = listBox->winGetInstanceData();
 						ListboxData *listData = (ListboxData *)listBox->winGetUserData();
