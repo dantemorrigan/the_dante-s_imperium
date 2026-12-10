@@ -51,9 +51,15 @@ enum MacUpdateInstall {
         return info
     }
 
+    private static func canonical(_ path: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard realpath(path, &buffer) != nil else { return nil }
+        return String(cString: buffer)
+    }
+
     private static func isWithin(_ item: URL, _ folder: URL) -> Bool {
-        let path = item.resolvingSymlinksInPath().standardizedFileURL.path
-        let root = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let path = canonical(item.path) ?? item.resolvingSymlinksInPath().standardizedFileURL.path
+        let root = canonical(folder.path) ?? folder.resolvingSymlinksInPath().standardizedFileURL.path
         return path == root || path.hasPrefix(root + "/")
     }
 
@@ -62,7 +68,8 @@ enum MacUpdateInstall {
         // Refuse a symlink at the app itself, while accepting macOS system
         // aliases for parents, e.g. /var and /tmp are under /private.
         _ = try plainDirectory(raw)
-        let app = raw.resolvingSymlinksInPath().standardizedFileURL
+        guard let resolved = canonical(raw.path) else { throw MacUpdateInstallError.cannotWrite }
+        let app = URL(fileURLWithPath: resolved, isDirectory: true)
         guard Bundle.main.bundleIdentifier == bundleID, app.pathExtension == "app",
               !app.path.contains("/AppTranslocation/"),
               !app.path.hasPrefix("/System/") else { throw MacUpdateInstallError.cannotWrite }
@@ -112,7 +119,8 @@ enum MacUpdateInstall {
         var space = [CChar](repeating: 0, count: 4096)
         let count = space.withUnsafeMutableBytes { proc_pidpath(pid, $0.baseAddress, UInt32($0.count)) }
         guard count > 0 else { return nil }
-        return String(cString: space)
+        let path = String(cString: space)
+        return canonical(path) ?? path
     }
 
     private static func containsRunningProcess(_ app: URL, except: Int32) -> Bool {
@@ -148,8 +156,8 @@ enum MacUpdateInstall {
         let source = try plainDirectory(app)
         let place = try plainDirectory(folder)
         guard source.st_dev == place.st_dev,
-              folder.path == folder.resolvingSymlinksInPath().path,
-              folder.deletingLastPathComponent() == app.deletingLastPathComponent(),
+              folder.path == canonical(folder.path),
+              folder.deletingLastPathComponent().path == app.deletingLastPathComponent().path,
               folder.lastPathComponent.hasPrefix(prefix),
               UUID(uuidString: String(folder.lastPathComponent.dropFirst(prefix.count))) != nil,
               place.st_mode & 0o077 == 0 else { throw MacUpdateInstallError.cannotWrite }
@@ -259,7 +267,8 @@ enum MacUpdateInstall {
             let app = try appLocation()
             let extracted = try stage(app, at: folder)
             guard parentPID == getppid(), let parentStart = processStart(parentPID),
-                  processPath(parentPID) == Bundle.main.executableURL?.resolvingSymlinksInPath().path else {
+                  let bin = Bundle.main.executableURL, let expectedExecutable = canonical(bin.path),
+                  processPath(parentPID) == expectedExecutable else {
                 throw MacUpdateInstallError.helperUnavailable
             }
             let request = try JSONDecoder().decode(MacUpdateTransaction.self, from: Data(contentsOf: folder.appendingPathComponent("transaction.json")))
