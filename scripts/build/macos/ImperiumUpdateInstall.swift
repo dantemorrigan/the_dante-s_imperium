@@ -131,9 +131,10 @@ enum MacUpdateInstall {
         var pids = [Int32](repeating: 0, count: Int(estimate) + 128)
         let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
         guard count > 0 && count < pids.count else { return true }
+        guard let appPath = canonical(app.path) else { return true }
         return pids.prefix(Int(count)).contains { pid in
             guard pid > 0, pid != except, let executable = processPath(pid) else { return false }
-            return executable.hasPrefix(app.path + "/")
+            return executable.hasPrefix(appPath + "/")
         }
     }
 
@@ -156,8 +157,8 @@ enum MacUpdateInstall {
         let source = try plainDirectory(app)
         let place = try plainDirectory(folder)
         guard source.st_dev == place.st_dev,
-              folder.path == canonical(folder.path),
-              folder.deletingLastPathComponent().path == app.deletingLastPathComponent().path,
+              let container = canonical(folder.deletingLastPathComponent().path),
+              container == canonical(app.deletingLastPathComponent().path),
               folder.lastPathComponent.hasPrefix(prefix),
               UUID(uuidString: String(folder.lastPathComponent.dropFirst(prefix.count))) != nil,
               place.st_mode & 0o077 == 0 else { throw MacUpdateInstallError.cannotWrite }
@@ -225,13 +226,17 @@ enum MacUpdateInstall {
         guard renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0 else { throw MacUpdateInstallError.cannotWrite }
     }
 
-    @MainActor private static func open(_ at: URL, arguments: [String]) async throws -> NSRunningApplication {
-        let config = NSWorkspace.OpenConfiguration()
-        config.arguments = arguments
-        config.createsNewApplicationInstance = true
-        config.activates = true
-        // Leave the native LaunchServices prompt and Gatekeeper in control.
-        return try await NSWorkspace.shared.openApplication(at: at, configuration: config)
+    private static func open(_ at: URL, arguments: [String]) throws -> Process {
+        let request = Process()
+        request.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        request.arguments = ["-n", "-a", at.path] + (arguments.isEmpty ? [] : ["--args"] + arguments)
+        request.standardOutput = FileHandle.nullDevice
+        request.standardError = FileHandle.nullDevice
+        request.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") }
+        // This is a normal LaunchServices request. Do not execute the new
+        // Mach-O directly, bypass quarantine or wait indefinitely on a prompt.
+        try request.run()
+        return request
     }
 
     @MainActor private static func report(_ error: MacUpdateInstallError, folder: URL, russian: Bool) {
@@ -275,7 +280,7 @@ enum MacUpdateInstall {
             transaction = request
             let current = try plainDirectory(app)
             let next = try plainDirectory(extracted)
-            guard request.path == app.path, request.device == Int64(current.st_dev),
+            guard canonical(request.path) == canonical(app.path), request.device == Int64(current.st_dev),
                   request.oldInode == UInt64(current.st_ino), next.st_dev == current.st_dev,
                   request.previousVersion == MacLauncherUpdates.installedTag(),
                   let before = MacUpdateVersion(request.previousVersion),
@@ -303,35 +308,25 @@ enum MacUpdateInstall {
             attemptedSwap = true
 
             let witness = folder.appendingPathComponent("launch.complete")
-            var newProcess: NSRunningApplication?
-            do {
-                newProcess = try await open(app, arguments: ["--imperium-update-resumed", folder.path, request.token])
+            if let launchRequest = try? open(app, arguments: ["--imperium-update-resumed", folder.path, request.token]) {
                 for _ in 0..<100 {
-                    if newProcess?.isTerminated != false { break }
                     if (try? String(contentsOf: witness, encoding: .utf8)) == request.token {
                         // Only delete the previous bundle after the new
                         // launcher proves it has opened its first window.
                         try? FileManager.default.removeItem(at: folder)
                         return 0
                     }
+                    if !launchRequest.isRunning && launchRequest.terminationStatus != 0 { break }
                     try await Task.sleep(nanoseconds: 150_000_000)
                 }
-            } catch {
-                // A policy-denied or failed launch is handled identically.
-            }
-            if let newProcess, !newProcess.isTerminated {
-                _ = newProcess.terminate()
-                for _ in 0..<50 {
-                    if newProcess.isTerminated { break }
-                    try await Task.sleep(nanoseconds: 100_000_000)
-                }
-                // Never swap files out from under an active new process.
-                if !newProcess.isTerminated { throw MacUpdateInstallError.rollbackFailed }
+                // Stop a stalled request, never terminate an application
+                // process or swap files underneath an already-open instance.
+                if launchRequest.isRunning { launchRequest.terminate() }
             }
             guard !containsRunningProcess(app, except: getpid()) else { throw MacUpdateInstallError.rollbackFailed }
             do { try swap(app, extracted) } catch { throw MacUpdateInstallError.rollbackFailed }
             attemptedSwap = false
-            _ = try? await open(app, arguments: [])
+            _ = try? open(app, arguments: [])
             throw MacUpdateInstallError.systemLaunch
         } catch {
             if ready {
@@ -350,7 +345,7 @@ enum MacUpdateInstall {
               (try? stage(app, at: folder)) != nil,
               let bytes = try? Data(contentsOf: folder.appendingPathComponent("transaction.json")),
               let request = try? JSONDecoder().decode(MacUpdateTransaction.self, from: bytes),
-              request.token == token, request.path == app.path,
+              request.token == token, canonical(request.path) == canonical(app.path),
               request.candidateVersion == MacLauncherUpdates.installedTag() else { return }
         try? Data(token.utf8).write(to: folder.appendingPathComponent("launch.complete"), options: .atomic)
     }
