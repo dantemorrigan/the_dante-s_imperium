@@ -60,11 +60,15 @@ final class LauncherScreen {
     private final Button downloadGame, cancelDownload, manageGameFiles;
     private final LinearLayout gameFilesPanel;
     private final TextView gameFilesBadge;
+    private final LinearLayout ofsPanel;
+    private final TextView ofsBadge;
+    private final Button ofsToggle, downloadOfs, removeOfs;
 
     LauncherScreen(Context context, LauncherStrings strings, Runnable start, Runnable importGenerals,
             Runnable importZeroHour, Runnable importMovies, Runnable chooseLauncherLanguage,
             Runnable chooseGameLanguage, Runnable downloadLanguageArchive, Runnable chooseLanguageArchive,
-            Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles) {
+            Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles,
+            Runnable toggleOfsAction, Runnable startOfsDownload, Runnable removeOfsAction) {
         this.context = context;
         this.strings = strings;
         scroll = new ScrollView(context);
@@ -140,6 +144,26 @@ final class LauncherScreen {
         add(gameFilesPanel, manageGameFiles, 4);
         add(body, gameFilesPanel, 8);
 
+        TextView modsTag = tag(strings.tr(MODS_SECTION), AMBER);
+        modsTag.setAccessibilityHeading(true);
+        add(body, modsTag, 20);
+        ofsPanel = column();
+        ofsPanel.setPadding(dp(13), dp(11), dp(13), dp(11));
+        ofsPanel.setBackground(plate(PANEL, LINE, 10));
+        TextView ofsTitle = text(strings.tr(OFS_TITLE), 19, INK, DISPLAY);
+        ofsTitle.setAccessibilityHeading(true);
+        ofsPanel.addView(ofsTitle);
+        ofsBadge = tag("", MUTED);
+        ofsPanel.addView(ofsBadge);
+        add(ofsPanel, text(strings.tr(OFS_DESC), 13, MUTED, Typeface.DEFAULT), 4);
+        ofsToggle = button("", toggleOfsAction, false);
+        add(ofsPanel, ofsToggle, 8);
+        downloadOfs = button(strings.tr(DOWNLOAD_OFS), startOfsDownload, false);
+        add(ofsPanel, downloadOfs, 8);
+        removeOfs = button(strings.tr(OFS_REMOVE), removeOfsAction, false);
+        add(ofsPanel, removeOfs, 8);
+        add(body, ofsPanel, 8);
+
         TextView files = tag(strings.tr(ORIGINAL_FILES), AMBER);
         files.setAccessibilityHeading(true);
         add(body, files, 22);
@@ -183,12 +207,15 @@ final class LauncherScreen {
     void update(boolean generalsReady, boolean zhReady, boolean moviesReady,
                 boolean busy, boolean starting, boolean failed, String message,
                 String launcherLocale, boolean russianGame, boolean hasPack,
-                boolean downloadingGame, int downloadPercent, boolean hasManagedFiles) {
-        final boolean canPlay = generalsReady && zhReady;
+                boolean downloadingGame, int downloadPercent, boolean hasManagedFiles,
+                boolean ofsReady, boolean ofsEnabled) {
+        final boolean baseReady = generalsReady && zhReady;
+        final boolean canPlay = baseReady && (!ofsEnabled || ofsReady);
         readiness.setText(strings.tr(failed ? NEEDS_ATTENTION : starting ? PREPARING
                 : busy ? IN_PROGRESS : canPlay ? READY : SETUP_REQUIRED));
         readiness.setTextColor(failed ? ERROR : busy || !canPlay ? AMBER : READY_TINT);
-        String shownMessage = message != null ? message : strings.tr(canPlay ? READY_DETAIL : SETUP_DETAIL);
+        String shownMessage = message != null ? message
+                : strings.tr(!baseReady ? SETUP_DETAIL : (ofsEnabled && !ofsReady) ? OFS_NEED_DOWNLOAD : READY_DETAIL);
         if (downloadPercent >= 0) {
             shownMessage += " " + java.text.NumberFormat.getPercentInstance(
                     context.getResources().getConfiguration().getLocales().get(0)).format(downloadPercent / 100.0);
@@ -197,15 +224,27 @@ final class LauncherScreen {
         activity.setVisibility(busy ? View.VISIBLE : View.GONE);
         activity.setIndeterminate(downloadPercent < 0);
         if (downloadPercent >= 0) activity.setProgress(downloadPercent);
-        downloadGame.setVisibility(downloadingGame || canPlay ? View.GONE : View.VISIBLE);
-        downloadGame.setEnabled(!busy && !canPlay);
+        downloadGame.setVisibility(downloadingGame || baseReady ? View.GONE : View.VISIBLE);
+        downloadGame.setEnabled(!busy && !baseReady);
         cancelDownload.setVisibility(downloadingGame ? View.VISIBLE : View.GONE);
-        gameFilesPanel.setVisibility(!downloadingGame && (canPlay || hasManagedFiles) ? View.VISIBLE : View.GONE);
-        gameFilesBadge.setVisibility(canPlay ? View.VISIBLE : View.GONE);
-        gameFilesPanel.setBackground(plate(canPlay ? READY_PANEL : PANEL, canPlay ? READY_EDGE : LINE, 10));
+        gameFilesPanel.setVisibility(!downloadingGame && (baseReady || hasManagedFiles) ? View.VISIBLE : View.GONE);
+        gameFilesBadge.setVisibility(baseReady ? View.VISIBLE : View.GONE);
+        gameFilesPanel.setBackground(plate(baseReady ? READY_PANEL : PANEL, baseReady ? READY_EDGE : LINE, 10));
         manageGameFiles.setEnabled(!busy);
         play.setEnabled(!busy && canPlay);
-        play.setText(strings.tr(starting ? LAUNCHING : PLAY));
+        play.setText(strings.tr(starting ? LAUNCHING : ofsEnabled ? PLAY_OFS : PLAY));
+
+        ofsBadge.setText(strings.tr(ofsReady ? OFS_READY : OPTIONAL));
+        ofsBadge.setTextColor(ofsReady ? READY_TINT : MUTED);
+        ofsPanel.setBackground(plate(ofsEnabled && ofsReady ? READY_PANEL : PANEL,
+                ofsEnabled && ofsReady ? READY_EDGE : LINE, 10));
+        ofsToggle.setText(strings.tr(ofsEnabled ? OFS_ENABLED_ON : OFS_ENABLED_OFF));
+        ofsToggle.setEnabled(!busy);
+        downloadOfs.setVisibility(!downloadingGame && !ofsReady ? View.VISIBLE : View.GONE);
+        downloadOfs.setEnabled(!busy);
+        removeOfs.setVisibility(!downloadingGame && ofsReady ? View.VISIBLE : View.GONE);
+        removeOfs.setEnabled(!busy);
+
         generals.update(strings.tr(generalsReady ? IMPORTED : REQUIRED), generalsReady ? READY_TINT : AMBER,
                 !busy, strings.tr(generalsReady ? REPLACE_GENERALS : IMPORT_GENERALS));
         zeroHour.update(strings.tr(zhReady ? IMPORTED : REQUIRED), zhReady ? READY_TINT : AMBER,
@@ -217,8 +256,8 @@ final class LauncherScreen {
         launcherLanguage.setText(strings.tr(CHOOSE_LAUNCHER,
                 LauncherPreferences.SYSTEM.equals(launcherLocale) ? strings.tr(SYSTEM)
                         : LauncherPreferences.RU.equals(launcherLocale) ? "Русский" : "English"));
-        gameLanguage.setEnabled(!busy);
-        gameLanguage.setText(strings.tr(CHOOSE_GAME, russianGame ? "Русский" : "English"));
+        gameLanguage.setEnabled(!busy && !ofsEnabled);
+        gameLanguage.setText(strings.tr(CHOOSE_GAME, (!ofsEnabled && russianGame) ? "Русский" : "English"));
         archiveBadge.setVisibility(hasPack ? View.VISIBLE : View.GONE);
         archivePanel.setBackground(plate(hasPack ? READY_PANEL : PANEL_DARK, hasPack ? READY_EDGE : LINE, 8));
         archiveStatus.setText(strings.tr(hasPack ? GAME_PACK_READY : GAME_PACK_NONE));

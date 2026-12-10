@@ -554,3 +554,66 @@ if (-not $script:managedClicked) { throw 'The ready state did not route to Manag
 		t.Fatalf("launcher: %v: %s", err, output)
 	}
 }
+
+func TestDetectOFSDirRequiresAllValidBigArchives(t *testing.T) {
+	root := t.TempDir()
+	modDir := filepath.Join(root, "OperationFirestorm")
+	if err := os.MkdirAll(modDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	validBig := append([]byte{'B', 'I', 'G', 'F', 32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 31}, make([]byte, 16)...)
+	for i, name := range ofsRequiredArchives {
+		if i == len(ofsRequiredArchives)-1 {
+			break // omit last archive first
+		}
+		if err := os.WriteFile(filepath.Join(modDir, name), validBig, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := detectOFSDir(root); got != "" {
+		t.Fatalf("incomplete Operation Firestorm folder was accepted: %q", got)
+	}
+	last := filepath.Join(modDir, ofsRequiredArchives[len(ofsRequiredArchives)-1])
+	if err := os.WriteFile(last, validBig, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectOFSDir(root); got != modDir {
+		t.Fatalf("got %q; want %q", got, modDir)
+	}
+}
+
+func TestLauncherArgsOFSEnabledOmitsRussianPack(t *testing.T) {
+	root := t.TempDir()
+	modDir := filepath.Join(root, "OperationFirestorm")
+	if err := os.MkdirAll(modDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	validBig := append([]byte{'B', 'I', 'G', 'F', 32, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 31}, make([]byte, 16)...)
+	for _, name := range ofsRequiredArchives {
+		if err := os.WriteFile(filepath.Join(modDir, name), validBig, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pack := filepath.Join(root, "Imperium-Zero-Hour-Russian.big")
+	if err := os.WriteFile(pack, validBig, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args, err := launcherArgs(launcherSettings{
+		GameLanguage: "ru",
+		Generals:     filepath.Join(root, "Generals"),
+		ZeroHour:     filepath.Join(root, "ZeroHour"),
+		Pack:         pack,
+		OFSEnabled:   true,
+		OFSPath:      modDir,
+	})
+	if err != nil {
+		t.Fatalf("launcherArgs failed: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-mod "+modDir) {
+		t.Fatalf("expected -mod %s in %v", modDir, args)
+	}
+	if strings.Contains(joined, "-imperium-language-pack") {
+		t.Fatalf("expected Russian language pack to be omitted when OFS is enabled, got %v", args)
+	}
+}
