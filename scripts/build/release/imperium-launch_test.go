@@ -827,3 +827,108 @@ func TestManualArchiveSourceNeverContactsOtherProvider(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsFirestormWizardDownload(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires WinForms")
+	}
+	cases := []struct{ name, source, launcher string }{
+		{"missing-downloader", "auto", ""},
+	}
+	if os.Getenv("IMPERIUM_SMOKE_LIVE_FIRESTORM") == "true" {
+		cases = append(cases, struct{ name, source, launcher string }{"live-google", "google", os.Getenv("IMPERIUM_SMOKE_LAUNCHER")})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "Матвей [мод]")
+			gen, zh := filepath.Join(root, "Generals"), filepath.Join(root, "Zero Hour")
+			for dir, names := range map[string][]string{
+				gen: {"INI.big", "W3D.big", "Textures.big", "Maps.big"},
+				zh:  {"INIZH.big", "W3DZH.big", "TexturesZH.big", "MapsZH.big"},
+			} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range names {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if tc.launcher == "" {
+				t.Setenv("IMPERIUM_SMOKE_MISSING", "1")
+				t.Setenv("IMPERIUM_LAUNCHER_EXE", filepath.Join(root, "nonexistent-downloader.exe"))
+			} else {
+				t.Setenv("IMPERIUM_SMOKE_MISSING", "0")
+				t.Setenv("IMPERIUM_LAUNCHER_EXE", tc.launcher)
+			}
+			t.Setenv("IMPERIUM_OFS_DATA_DIR", filepath.Join(root, "Firestorm"))
+			t.Setenv("IMPERIUM_STATUS_FILE", filepath.Join(root, "status.json"))
+			t.Setenv("IMPERIUM_STATUS_TERMINAL_FILE", filepath.Join(root, "status.result.json"))
+			actions := `
+$smokeTimer = New-Object Windows.Forms.Timer
+$smokeTimer.Interval = 250
+$smokeTimer.Add_Tick({
+  if ($script:dlProc) { return }
+  $smokeTimer.Stop()
+  try {
+    if (-not (Is-OFS $prefs.OFSPath) -or -not $prefs.OFSEnabled) {
+      throw ('Firestorm installation failed: ' + $dlStatus.Text)
+    }
+    $nextButton.PerformClick()
+    if ($script:page -ne 'finish') { throw 'Installed mod left the wizard blocked' }
+  } catch { $script:smokeError = $_.Exception.Message }
+  finally { $form.Close() }
+})
+$form.Add_Shown({
+  try {
+    if ($script:page -ne 'firestorm') { throw ('Wrong wizard page: ' + $script:page) }
+    $dlOfsButton.PerformClick()
+    if ($env:IMPERIUM_SMOKE_MISSING -eq '1') {
+      if ($dlStatus.Text -notmatch 'Windows could not start the downloader.*Win32 2') { throw ('Missing diagnostic: ' + $dlStatus.Text) }
+      if (-not $ofsButton.Enabled -or -not $sourceCombo.Enabled -or -not $nextButton.Enabled) { throw 'Recovery controls are blocked' }
+      $nextButton.PerformClick()
+      if ($script:page -ne 'finish') { throw 'Cannot skip the optional mod' }
+      $form.Close()
+    } else {
+      if (-not $script:dlProc) { throw ('Downloader did not start: ' + $dlStatus.Text) }
+      $smokeTimer.Start()
+    }
+  } catch { $script:smokeError = $_.Exception.Message; $form.Close() }
+})
+Translate
+try { [void]$form.ShowDialog() } finally { $form.Dispose(); $smokeTimer.Dispose() }
+if ($script:smokeError) { throw $script:smokeError }
+`
+			const show = "Translate\ntry { [void]$form.ShowDialog() } finally { $form.Dispose() }"
+			script := strings.Replace(windowsLauncherForm, show, actions, 1)
+			if script == windowsLauncherForm {
+				t.Fatal("could not attach Firestorm smoke")
+			}
+			data, err := json.Marshal(launcherSettings{UILanguage: "en", GameLanguage: "en",
+				Generals: gen, ZeroHour: zh, SetupPage: "firestorm", DownloadSource: tc.source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			packed, stdin, err := packedLauncherCommand(script, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
+			cmd.Stdin = stdin
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("Firestorm wizard: %v (%v): %s", err, ctx.Err(), output)
+			}
+			var settings launcherSettings
+			if err := json.Unmarshal(bytes.TrimSpace(output), &settings); err != nil || settings.SetupPage != "finish" {
+				t.Fatalf("unexpected wizard result: %v: %s", err, output)
+			}
+			if tc.launcher != "" && (!settings.OFSEnabled || !isValidOFSDir(settings.OFSPath)) {
+				t.Fatalf("wizard did not retain installed Firestorm: %+v", settings)
+			}
+		})
+	}
+}

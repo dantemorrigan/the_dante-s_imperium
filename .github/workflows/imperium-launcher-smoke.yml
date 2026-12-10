@@ -12,6 +12,10 @@ name: Smoke test Imperium Windows launcher
         description: Skip the live 1.7 GB download; test the launcher UI with fixtures
         type: boolean
         default: false
+      live_firestorm:
+        description: Test a real Firestorm download and install through the Windows setup wizard
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +32,7 @@ jobs:
         shell: pwsh
         env:
           IMPERIUM_UI_ONLY: '${{ inputs.ui_only }}'
+          IMPERIUM_SMOKE_LIVE_FIRESTORM: '${{ inputs.live_firestorm }}'
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true

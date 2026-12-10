@@ -639,6 +639,7 @@ $copy = @{
     playOfs='Launch Operation Firestorm';
     ofsNeedFiles='Download or select the Operation Firestorm folder to launch with the mod.';
     ofsEnNote='Operation Firestorm Alpha 0.3.18 is English-only (Russian pack is automatically disabled).';
+    dlStartFail='Windows could not start the downloader';
     dlCancelled='Cancelled. The download will resume from this point.'; dlFail='Download failed';
     dlNoGen='Zero Hour installed, but base Generals (INI.big) was not found — select its folder manually.'
   };
@@ -671,6 +672,7 @@ $copy = @{
     playOfs='Запустить Operation Firestorm';
     ofsNeedFiles='Скачай или укажи папку Operation Firestorm для запуска с модом.';
     ofsEnNote='Operation Firestorm Alpha 0.3.18 только на английском (русский пакет отключается автоматически).';
+    dlStartFail='Windows не смогла запустить загрузчик';
     dlCancelled='Отменено. Загрузка продолжится с этого места.'; dlFail='Ошибка загрузки';
     dlNoGen='Zero Hour установлен, но базовая Generals (INI.big) не найдена — укажи её папку вручную.'
   }
@@ -1265,9 +1267,9 @@ function Render-Page {
     }
     if ($script:page -in @('files','russian','firestorm','settings')) {
       Position-Control $dlProgress $left $y ($width-150) 15
-      Position-Control $dlStatus $left ($y+20) ($width-150) 35
+      Position-Control $dlStatus $left ($y+20) ($width-150) 62
       Position-Control $dlCancelButton ($right-136) ($y+4) 136 38
-      $y+=61
+      $y+=88
     }
     if ($script:page -eq 'settings') {
       $againButton.Text=$v.again
@@ -1515,7 +1517,20 @@ function Start-Download([string]$kind) {
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $script:dlCancelled = $false
-  $script:dlProc = [Diagnostics.Process]::Start($psi)
+  try {
+    $script:dlProc = [Diagnostics.Process]::Start($psi)
+    if (-not $script:dlProc) { throw 'No downloader process' }
+  } catch {
+    $native = $_.Exception
+    while ($native.InnerException -and -not ($native -is [ComponentModel.Win32Exception])) {
+      $native = $native.InnerException
+    }
+    $code = if ($native -is [ComponentModel.Win32Exception]) { ' (Win32 ' + $native.NativeErrorCode + ')' } else { '' }
+    $script:dlProc = $null
+    Set-DlBusy $false
+    $dlStatus.Text = $copy[$prefs.UILanguage].dlStartFail + $code + ': ' + $native.Message
+    return
+  }
   $script:dlKind = $kind
   $dlStatus.Text = $copy[$prefs.UILanguage].dlResolve
   $dlProgress.Style = 'Marquee'; $dlProgress.Value = 0
@@ -1582,8 +1597,7 @@ $dlTimer.Add_Tick({
     Refresh-Paths
   } else {
     $msg = if ($s -and $s.message) { $s.message } else { "exit $code" }
-    $dlStatus.Text = $t.dlFail
-    [void][Windows.Forms.MessageBox]::Show($form, $t.dlFail + ': ' + $msg, $form.Text)
+    $dlStatus.Text = $t.dlFail + ': ' + $msg
   }
 })
 function Show-GameFiles {
@@ -2617,7 +2631,7 @@ func downloadWithMirror(primary, mirror func() error, st *statusWriter) error {
 	}
 	st.emit(downloadStatus{Type: "stage", Stage: "mirror"})
 	if mirrorErr := mirror(); mirrorErr != nil {
-		return fmt.Errorf("Yandex Disk: %v; Google Drive: %v", err, mirrorErr)
+		return fmt.Errorf("Yandex Disk: %v; Google Drive: %v", archiveErrorDetail(err), archiveErrorDetail(mirrorErr))
 	}
 	return nil
 }
@@ -2768,6 +2782,17 @@ func ensureRussianPackProgress(configDir string, st *statusWriter) (string, erro
 	return destination, nil
 }
 
+func archiveErrorDetail(err error) string {
+	var request *url.Error
+	if errors.As(err, &request) {
+		if u, e := url.Parse(request.URL); e == nil && u.Hostname() != "" {
+			return u.Hostname() + ": " + request.Err.Error()
+		}
+		return request.Err.Error()
+	}
+	return err.Error()
+}
+
 func runDownloadMode(mode string) error {
 	st := &statusWriter{path: downloadStatusPath(), terminalPath: os.Getenv("IMPERIUM_STATUS_TERMINAL_FILE")}
 	var e error
@@ -2790,7 +2815,7 @@ func runDownloadMode(mode string) error {
 		e = fmt.Errorf("unknown download mode %q", mode)
 	}
 	if e != nil {
-		st.emit(downloadStatus{Type: "error", Message: e.Error()})
+		st.emit(downloadStatus{Type: "error", Message: archiveErrorDetail(e)})
 	}
 	return e
 }
