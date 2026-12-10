@@ -346,4 +346,3 @@ enum MacUpdateInstall {
         try? Data(token.utf8).write(to: folder.appendingPathComponent("launch.complete"), options: .atomic)
     }
 }
-
