@@ -73,9 +73,9 @@ public final class SetupActivity extends Activity {
                 () -> downloadLanguageArchive(true), () -> choose(LANGUAGE_ARCHIVE),
                 this::downloadGame, this::cancelGameDownload, this::showGameFiles,
                 this::toggleOFS, this::downloadOFS, this::confirmRemoveOFS,
-                this::confirmRemoveLanguage, this::toggleFullscreen, this::navigate);
+                this::confirmRemoveLanguage, this::toggleFullscreen, preferences.lightTheme(), this::toggleTheme,
+                this::navigate);
         ScrollView scroll = screen.view();
-        getWindow().getDecorView().setSystemUiVisibility(0); // dark launcher with light icons
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             scroll.setOnApplyWindowInsetsListener((view, insets) -> {
                 Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
@@ -118,6 +118,16 @@ public final class SetupActivity extends Activity {
         else super.onBackPressed();
     }
 
+    private void toggleTheme() {
+        preferences.lightTheme(!preferences.lightTheme());
+        showLauncher(screen.view().getScrollY());
+    }
+
+    private android.content.Context dialogContext() {
+        return new android.view.ContextThemeWrapper(this, preferences.lightTheme()
+                ? android.R.style.Theme_Material_Light_NoActionBar : android.R.style.Theme_Material_NoActionBar);
+    }
+
     private void toggleFullscreen() {
         preferences.fullscreen(!preferences.fullscreen());
         applyFullscreen();
@@ -125,23 +135,32 @@ public final class SetupActivity extends Activity {
 
     private void applyFullscreen() {
         boolean enabled = preferences.fullscreen();
+        boolean light = preferences.lightTheme();
+        if (Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(screen.backgroundColor());
+            getWindow().setNavigationBarColor(screen.backgroundColor());
+            getWindow().setNavigationBarDividerColor(screen.backgroundColor());
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && getWindow().getInsetsController() != null) {
             android.view.WindowInsetsController controller = getWindow().getInsetsController();
+            int barAppearance = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            controller.setSystemBarsAppearance(light ? barAppearance : 0, barAppearance);
             controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             if (enabled) controller.hide(WindowInsets.Type.systemBars());
             else controller.show(WindowInsets.Type.systemBars());
         } else {
-            getWindow().getDecorView().setSystemUiVisibility(enabled
-                    ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_FULLSCREEN
-                    : 0);
+            int flags = light ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0;
+            if (enabled) flags |= View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN;
+            getWindow().getDecorView().setSystemUiVisibility(flags);
         }
         screen.setFullscreen(enabled);
     }
 
     private void confirmRemoveLanguage() {
         if (isBusy() || !preferences.hasLanguageArchive()) return;
-        new AlertDialog.Builder(this).setTitle(strings.tr(REMOVE_PACK))
+        new AlertDialog.Builder(dialogContext()).setTitle(strings.tr(REMOVE_PACK))
                 .setMessage(strings.tr(REMOVE_PACK_CONFIRM))
                 .setNegativeButton(strings.tr(CANCEL), null)
                 .setPositiveButton(strings.tr(REMOVE_PACK), (dialog, button) -> {
@@ -161,7 +180,7 @@ public final class SetupActivity extends Activity {
         String[] language = {LauncherPreferences.SYSTEM, LauncherPreferences.EN, LauncherPreferences.RU};
         int selected = LauncherPreferences.EN.equals(preferences.launcherLanguage()) ? 1
                 : LauncherPreferences.RU.equals(preferences.launcherLanguage()) ? 2 : 0;
-        new AlertDialog.Builder(this).setTitle(strings.tr(LAUNCHER_LANGUAGE))
+        new AlertDialog.Builder(dialogContext()).setTitle(strings.tr(LAUNCHER_LANGUAGE))
                 .setSingleChoiceItems(new String[]{strings.tr(SYSTEM), "English", "Русский"}, selected,
                         (dialog, index) -> {
                             dialog.dismiss();
@@ -172,7 +191,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void chooseGameLanguage() {
-        new AlertDialog.Builder(this).setTitle(strings.tr(GAME_LANGUAGE))
+        new AlertDialog.Builder(dialogContext()).setTitle(strings.tr(GAME_LANGUAGE))
                 .setSingleChoiceItems(new String[]{"English", "Русский"}, preferences.russianGame() ? 1 : 0,
                         (dialog, index) -> {
                             dialog.dismiss();
@@ -281,14 +300,14 @@ public final class SetupActivity extends Activity {
             paths += "\n\n" + strings.tr(GAME_FILES_PRESERVED_PATH,
                     LauncherGameFiles.preservedFolder(privateFiles).getAbsolutePath());
         }
-        TextView message = new TextView(this);
+        TextView message = new TextView(dialogContext());
         message.setText(strings.tr(GAME_FILES_ANDROID_PRIVATE) + "\n\n" + paths);
         message.setTextIsSelectable(true);
         int padding = Math.round(24 * getResources().getDisplayMetrics().density);
         message.setPadding(padding, padding / 2, padding, padding / 2);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(message);
-        AlertDialog.Builder details = new AlertDialog.Builder(this)
+        AlertDialog.Builder details = new AlertDialog.Builder(dialogContext())
                 .setTitle(strings.tr(GAME_FILES)).setView(scroll).setNegativeButton(strings.tr(CLOSE), null);
         if (removable) details.setNeutralButton(strings.tr(REMOVE_GAME_FILES), (dialog, button) -> confirmRemoveGame());
         details.show();
@@ -297,7 +316,7 @@ public final class SetupActivity extends Activity {
     private void confirmRemoveGame() {
         if (isBusy() || !LauncherGameFiles.hasOwnershipReceipt(getFilesDir())) return;
         String path = LauncherGameFiles.downloadFolder(getFilesDir()).getAbsolutePath();
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(dialogContext())
                 .setTitle(strings.tr(REMOVE_GAME_FILES)).setMessage(strings.tr(REMOVE_GAME_CONFIRM, path))
                 .setNegativeButton(strings.tr(CANCEL), null)
                 .setPositiveButton(strings.tr(REMOVE_GAME_FILES), (dialog, button) -> removeDownloadedGame())
@@ -352,7 +371,7 @@ public final class SetupActivity extends Activity {
 
     private void confirmRemoveOFS() {
         if (isBusy() || !preferences.hasValidOFS()) return;
-        new AlertDialog.Builder(this)
+        new AlertDialog.Builder(dialogContext())
                 .setTitle(strings.tr(OFS_REMOVE))
                 .setMessage(strings.tr(OFS_REMOVE_CONFIRM))
                 .setNegativeButton(strings.tr(CANCEL), null)

@@ -374,15 +374,38 @@ private struct ManagedGameCopy: Equatable {
     }
 }
 
-private enum Tone {
-    static let base = Color(red: 0.045, green: 0.057, blue: 0.072)
-    static let panel = Color(red: 0.079, green: 0.098, blue: 0.124)
-    static let line = Color(red: 0.18, green: 0.22, blue: 0.27)
-    static let fog = Color(red: 0.66, green: 0.72, blue: 0.77)
-    static let amber = Color(red: 1.0, green: 0.69, blue: 0.36)
-    static let mint = Color(red: 0.42, green: 1.0, blue: 0.66)
-    static let readyPanel = Color(red: 0.075, green: 0.21, blue: 0.15)
-    static let red = Color(red: 1.0, green: 0.62, blue: 0.54)
+private enum LauncherTheme: String, CaseIterable, Identifiable {
+    case dark, light
+    var id: String { rawValue }
+    var scheme: ColorScheme { self == .light ? .light : .dark }
+    var appearance: NSAppearance? { NSAppearance(named: self == .light ? .aqua : .darkAqua) }
+
+    func title(_ ui: Language) -> String {
+        self == .light ? ui.t("Light", "Светлая") : ui.t("Dark", "Тёмная")
+    }
+}
+
+private struct Tone {
+    var light: Bool
+    private func color(_ dark: UInt32, _ lightColor: UInt32) -> Color {
+        let hex = light ? lightColor : dark
+        return Color(red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255,
+                     blue: Double(hex & 255) / 255)
+    }
+    var base: Color { color(0x0C0F12, 0xF5F2EB) }
+    var panel: Color { color(0x141920, 0xFFFEFA) }
+    var line: Color { color(0x2E3845, 0xC6C1B5) }
+    var ink: Color { color(0xF6F8FB, 0x202830) }
+    var fog: Color { color(0xA8B8C4, 0x4B5964) }
+    var amber: Color { color(0xFFB05C, 0x854300) }
+    var action: Color { color(0xFFB05C, 0xFFD49D) }
+    var actionInk: Color { color(0x0C0F12, 0x422508) }
+    var mint: Color { color(0x6BFFA8, 0x236547) }
+    var readyPanel: Color { color(0x133626, 0xE2F2E8) }
+    var red: Color { color(0xFF9E8A, 0x952F20) }
+    var blue: Color { color(0xA6CEFF, 0x225D8C) }
+    var bluePanel: Color { color(0x182B3D, 0xE5F0FA) }
+    var amberPanel: Color { color(0x382919, 0xFAEBD5) }
 }
 
 private enum LauncherPage: Int, Hashable {
@@ -399,6 +422,12 @@ private enum LauncherPage: Int, Hashable {
     @Published var checks: [Edition: DataCheck] = [:]
     @Published private var notice = Notice.initial
     @Published private(set) var launchFailed = false
+    @Published var theme: LauncherTheme {
+        didSet {
+            prefs.set(theme.rawValue, forKey: "launcherTheme.v1")
+            window?.appearance = theme.appearance
+        }
+    }
     @Published var uiLanguage: Language {
         didSet { prefs.set(uiLanguage.rawValue, forKey: "launcherLanguage") }
     }
@@ -466,6 +495,7 @@ private enum LauncherPage: Int, Hashable {
         let needsSetup = !prefs.bool(forKey: "launcherSetup.v1.complete") && (savedStep != nil || !established)
         let requestedPage = savedStep.flatMap(LauncherPage.init(rawValue:)).flatMap { $0.setup ? $0 : nil }
         page = extras.contains("--launcher-setup-preview") ? .welcome : needsSetup ? requestedPage ?? .welcome : .home
+        theme = prefs.string(forKey: "launcherTheme.v1").flatMap(LauncherTheme.init(rawValue:)) ?? .dark
         uiLanguage = prefs.string(forKey: "launcherLanguage").flatMap(Language.init(rawValue:)) ?? .system
         gameLanguage = prefs.string(forKey: "gameLanguage").flatMap(Language.init(rawValue:)) ?? .english
         enableOFS = prefs.bool(forKey: "enableOperationFirestorm")
@@ -1063,6 +1093,7 @@ private enum LauncherPage: Int, Hashable {
 }
 
 private struct GridBackdrop: View {
+    let tone: Tone
     var body: some View {
         Canvas { context, size in
             var grid = Path()
@@ -1074,8 +1105,8 @@ private struct GridBackdrop: View {
                 grid.move(to: CGPoint(x: 0, y: y))
                 grid.addLine(to: CGPoint(x: size.width, y: y))
             }
-            context.stroke(grid, with: .color(Tone.line.opacity(0.28)), lineWidth: 0.6)
-        }.background(LinearGradient(colors: [Tone.panel, Tone.base], startPoint: .topTrailing, endPoint: .bottomLeading))
+            context.stroke(grid, with: .color(tone.line.opacity(0.28)), lineWidth: 0.6)
+        }.background(LinearGradient(colors: [tone.panel, tone.base], startPoint: .topTrailing, endPoint: .bottomLeading))
     }
 }
 
@@ -1143,16 +1174,17 @@ private enum LauncherTypography: CaseIterable {
 
 private struct TacticalButton: ButtonStyle {
     let prominent: Bool
+    let tone: Tone
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(LauncherTypography.strong.at(13))
             .padding(.horizontal, prominent ? 20 : 13)
             .padding(.vertical, prominent ? 11 : 8)
-            .foregroundStyle(prominent && enabled ? Tone.base : (enabled ? Color.white : Tone.fog))
-            .background(prominent && enabled ? Tone.amber : Tone.panel,
+            .foregroundStyle(prominent && enabled ? tone.actionInk : (enabled ? tone.ink : tone.fog))
+            .background(prominent && enabled ? tone.action : tone.panel,
                         in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(prominent && enabled ? Tone.amber : Tone.line))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(prominent && enabled ? tone.amber.opacity(0.65) : tone.line))
             .opacity(configuration.isPressed ? 0.76 : (enabled ? 1 : 0.58))
     }
 }
@@ -1160,6 +1192,7 @@ private struct TacticalButton: ButtonStyle {
 private struct LauncherView: View {
     @ObservedObject var launcher: Launcher
     private var ui: Language { launcher.uiLanguage }
+    private var tone: Tone { Tone(light: launcher.theme == .light) }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var page: LauncherPage { launcher.page }
 
@@ -1171,8 +1204,8 @@ private struct LauncherView: View {
         GeometryReader { geo in
             let wide = geo.size.width >= 880
             ZStack {
-                GridBackdrop().ignoresSafeArea()
-                RadialGradient(colors: [Tone.amber.opacity(0.13), .clear], center: .topTrailing,
+                GridBackdrop(tone: tone).ignoresSafeArea()
+                RadialGradient(colors: [tone.amber.opacity(0.13), .clear], center: .topTrailing,
                                startRadius: 40, endRadius: 620).ignoresSafeArea()
                 VStack(spacing: 0) {
                     toolbar
@@ -1198,7 +1231,7 @@ private struct LauncherView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(launcher.theme.scheme)
         .sheet(isPresented: $launcher.showGameFiles) { filesSheet }
         .confirmationDialog(ui.t("Remove Operation Firestorm?", "Убрать Operation Firestorm?"),
                             isPresented: $launcher.showModRemoval, titleVisibility: .visible) {
@@ -1218,27 +1251,27 @@ private struct LauncherView: View {
             Text("IMPERIUM").font(LauncherTypography.display.at(16)).tracking(1)
             Spacer()
             if page.setup {
-                Text("ZERO HOUR").font(LauncherTypography.technical.at(12)).tracking(3).foregroundStyle(Tone.fog)
+                Text("ZERO HOUR").font(LauncherTypography.technical.at(12)).tracking(3).foregroundStyle(tone.fog)
             } else {
                 tool(ui.t("Home", "Главная"), "house", .home)
                 tool("FAQ", "questionmark.circle", .faq)
                 tool(ui.t("Settings", "Настройки"), "gearshape", .settings)
             }
         }.padding(.horizontal, 22).padding(.vertical, 9)
-        .background(Tone.base.opacity(0.93))
+        .background(tone.base.opacity(0.93))
     }
 
     private func tool(_ title: String, _ symbol: String, _ target: LauncherPage) -> some View {
         Button { go(target) } label: { Label(title, systemImage: symbol) }
-            .buttonStyle(TacticalButton(prominent: page == target))
+            .buttonStyle(TacticalButton(prominent: page == target, tone: tone))
     }
 
     private func header(_ kicker: String, _ title: String, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(kicker).font(LauncherTypography.technical.at(12)).tracking(2.5).foregroundStyle(Tone.amber)
-            Text(title).font(LauncherTypography.display.at(36)).foregroundStyle(.white)
+            Text(kicker).font(LauncherTypography.technical.at(12)).tracking(2.5).foregroundStyle(tone.amber)
+            Text(title).font(LauncherTypography.display.at(36)).foregroundStyle(tone.ink)
                 .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-            Text(detail).font(LauncherTypography.body.at(15)).foregroundStyle(Tone.fog)
+            Text(detail).font(LauncherTypography.body.at(15)).foregroundStyle(tone.fog)
                 .fixedSize(horizontal: false, vertical: true)
         }.frame(maxWidth: 680, alignment: .leading)
     }
@@ -1247,10 +1280,10 @@ private struct LauncherView: View {
         VStack(alignment: .leading, spacing: 21) {
             HStack(spacing: 6) {
                 ForEach(0..<5) { number in
-                    Capsule().fill(number <= page.rawValue ? Tone.amber : Tone.line)
+                    Capsule().fill(number <= page.rawValue ? tone.amber : tone.line)
                         .frame(width: 28, height: 3)
                 }
-                Text("\(page.rawValue + 1) / 5").font(LauncherTypography.technical.at(11)).foregroundStyle(Tone.fog)
+                Text("\(page.rawValue + 1) / 5").font(LauncherTypography.technical.at(11)).foregroundStyle(tone.fog)
             }.accessibilityLabel(ui.t("Setup step", "Шаг настройки") + " \(page.rawValue + 1)/5")
             switch page {
             case .welcome:
@@ -1291,7 +1324,7 @@ private struct LauncherView: View {
 
     private func hint(_ text: String) -> some View {
         Label(text, systemImage: "info.circle").font(LauncherTypography.body.at(13))
-            .foregroundStyle(Tone.fog).fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(tone.fog).fixedSize(horizontal: false, vertical: true)
             .help(text)
     }
 
@@ -1310,12 +1343,12 @@ private struct LauncherView: View {
                     Label(ui.t("Play", "Играть"), systemImage: "play.fill")
                         .padding(.horizontal, 31).padding(.vertical, 5)
                 }
-                .buttonStyle(TacticalButton(prominent: true))
+                .buttonStyle(TacticalButton(prominent: true, tone: tone))
                 .disabled(!launcher.canPlay)
                 .keyboardShortcut(.defaultAction)
                 if !launcher.canPlay && !launcher.busy {
                     Button(ui.t("Open Settings", "Открыть настройки")) { go(.settings) }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             statusCards.frame(maxWidth: wide ? 330 : 600, alignment: .leading)
@@ -1339,16 +1372,16 @@ private struct LauncherView: View {
 
     private func card(_ title: String, _ detail: String, _ symbol: String, active: Bool) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).frame(width: 24).foregroundStyle(active ? Tone.mint : Tone.fog)
+            Image(systemName: symbol).frame(width: 24).foregroundStyle(active ? tone.mint : tone.fog)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(LauncherTypography.strong.at(13))
-                Text(detail).font(LauncherTypography.body.at(12)).foregroundStyle(active ? Tone.mint : Tone.fog)
+                Text(detail).font(LauncherTypography.body.at(12)).foregroundStyle(active ? tone.mint : tone.fog)
             }
             Spacer(minLength: 4)
-            if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(Tone.mint).accessibilityHidden(true) }
+            if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(tone.mint).accessibilityHidden(true) }
         }.padding(12)
-            .background(active ? Tone.readyPanel : Tone.panel, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? Tone.mint.opacity(0.4) : Tone.line))
+            .background(active ? tone.readyPanel : tone.panel, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? tone.mint.opacity(0.4) : tone.line))
             .accessibilityElement(children: .combine)
     }
 
@@ -1356,12 +1389,17 @@ private struct LauncherView: View {
         VStack(alignment: .leading, spacing: 17) {
             header("IMPERIUM / CONTROL", ui.t("Settings", "Настройки"),
                    ui.t("Check what will be used next time you launch.", "Проверьте, что будет использовано при следующем запуске."))
+            Picker(ui.t("Appearance", "Оформление"), selection: $launcher.theme) {
+                ForEach(LauncherTheme.allCases) { Text($0.title(ui)).tag($0) }
+            }
+            .pickerStyle(.segmented).frame(maxWidth: 350)
+            .help(ui.t("Changes only the launcher.", "Меняет только оформление лаунчера."))
             gameSection
             languageSection.disabled(launcher.downloadingGame || launcher.downloadingOFS)
             modSection.disabled(launcher.downloadingGame || launcher.downloadingPack)
             Button(ui.t("Run first-time setup again", "Пройти первичную настройку заново")) {
                 go(.welcome)
-            }.buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+            }.buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.busy)
         }
     }
 
@@ -1373,19 +1411,19 @@ private struct LauncherView: View {
                     if let fraction = launcher.gameDownloadStatus?.fraction { ProgressView(value: fraction) }
                     else { ProgressView().controlSize(.small) }
                     Button(ui.t("Cancel", "Отмена")) { launcher.cancelGameDownload() }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                 } else {
                     if launcher.ready < 2 {
                         Button(ui.t("Download Game (1.7 GB)", "Скачать игру (1,7 ГБ)")) { launcher.downloadGame() }
-                            .buttonStyle(TacticalButton(prominent: true)).disabled(launcher.busy)
+                            .buttonStyle(TacticalButton(prominent: true, tone: tone)).disabled(launcher.busy)
                     } else {
                         Button(ui.t("Paths and removal", "Пути и удаление")) { launcher.showGameFiles = true }
-                            .buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+                            .buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.busy)
                     }
                     Button(ui.t("Check files", "Проверить файлы")) { launcher.recheckFromSettings() }
-                        .buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.busy)
                     Button(ui.t("Find installed copies", "Найти установленную игру")) { launcher.locate() }
-                        .buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.busy)
                 }
             }
         }
@@ -1396,41 +1434,71 @@ private struct LauncherView: View {
             header("IMPERIUM / FIELD GUIDE", "FAQ",
                    ui.t("The project, the people behind it and how to play together.",
                         "О проекте, его авторах и о том, как играть вместе."))
-            faqBlock(ui.t("What is Imperium?", "Что такое Imperium?"),
-                     ui.t("An unofficial community port of C&C Generals: Zero Hour. Imperium maintains the launcher and multiplatform builds. GeneralsX brought the cross-platform engine; TheSuperHackers helped modernize it and keep matches in sync. EA released the original source, and Operation Firestorm is a separate mod by its own team. Thanks to all those contributors and the Generals Online community.",
-                          "Неофициальный порт C&C Generals: Zero Hour. Imperium развивает лаунчер и сборки для разных платформ. GeneralsX дал кроссплатформенный движок, а TheSuperHackers помогли обновить код и улучшить синхронизацию. EA опубликовала исходники оригинала. Operation Firestorm — отдельный мод другой команды. Спасибо всем авторам и сообществу Generals Online!"))
-            VStack(alignment: .leading, spacing: 9) {
-                faqLink("Imperium · GitHub", "https://github.com/dantemorrigan/the_dante-s_imperium")
-                faqLink("GeneralsX", "https://github.com/fbraz3/GeneralsX")
-                faqLink("TheSuperHackers", "https://github.com/TheSuperHackers/GeneralsGameCode")
-                faqLink(ui.t("EA source code", "Исходный код EA"), "https://github.com/electronicarts/CnC_Generals_Zero_Hour")
-                faqLink("Generals Online", "https://www.generals.online/")
-                faqLink("Operation Firestorm · ModDB", "https://www.moddb.com/mods/operation-firestorm")
-            }
-            faqBlock(ui.t("Can we play on different devices?", "Можно играть с разных устройств?"),
-                     ui.t("Yes: Mac, Windows and Android can join the same Imperium match. Use the same release, map and mod version, and match the simulation rate if you changed it. Do not mix Imperium with the original retail client.",
-                          "Да: Mac, Windows и Android могут играть в одном матче Imperium. Сверьте выпуск, карту и версию мода, а если меняли частоту симуляции, выставьте одинаковую. Оригинальный клиент лучше не смешивать с Imperium."))
-            faqBlock(ui.t("Play together on the same Wi-Fi", "Игра в одной сети"),
-                     ui.t("In Network, one person creates a game; the others join it. If the room is not listed, try Direct Connect with the host's local IP. No port forwarding is needed on the same network.",
-                          "В меню «Сеть» один игрок создаёт матч, остальные заходят. Если комнаты нет в списке, попробуйте прямое подключение по локальному IP хоста. Проброс портов в одной сети не нужен."))
-            faqBlock(ui.t("Play over the internet", "Игра через интернет"),
-                     ui.t("Outside your home network, connect to the host's public IPv4 or invite code. If needed, forward UDP 8086 and 8088 to the host's local address and allow the game through its firewall. A code is just a shorter address; it does not open ports. If the router has no reachable public IPv4 (common on mobile networks), try another host or ask the provider for a public IP.",
-                          "Из другой сети вводите публичный IPv4 или код приглашения хоста. При необходимости пробросьте UDP 8086 и 8088 на локальный адрес хоста и разрешите игре входящие подключения. Код только заменяет адрес и сам порты не открывает. Если у роутера нет доступного извне IPv4 (часто в мобильной сети), смените хоста или запросите публичный IP у провайдера."))
-        }
+            faqBlock(ui.t("What is Imperium?", "Что такое Imperium?"), icon: "info.circle",
+                     tag: ui.t("ABOUT", "О ПРОЕКТЕ"), accent: tone.blue, wash: tone.bluePanel,
+                     paragraphs: [
+                        ui.t("An unofficial C&C Generals: Zero Hour port. Imperium adds a launcher and builds for Mac, Windows and Android. You need the original game data.",
+                             "Неофициальный порт C&C Generals: Zero Hour. Imperium добавляет лаунчер и сборки на Mac, Windows и Android. Нужны файлы оригинальной игры."),
+                        ui.t("GeneralsX provides the engine base. TheSuperHackers helped modernize it. EA published the original source. Thanks to these teams, Generals Online, and the authors of the separate Operation Firestorm mod.",
+                             "GeneralsX дал основу движка, TheSuperHackers помогли обновить код, а EA опубликовала исходники оригинала. Спасибо этим командам, Generals Online и авторам отдельного мода Operation Firestorm!")
+                     ])
+            VStack(alignment: .leading, spacing: 11) {
+                Text(ui.t("Project and contributors", "Проект и авторы"))
+                    .font(LauncherTypography.strong.at(16)).foregroundStyle(tone.ink).accessibilityAddTraits(.isHeader)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 205), alignment: .leading)], spacing: 12) {
+                    faqLink("Imperium · GitHub", "https://github.com/dantemorrigan/the_dante-s_imperium")
+                    faqLink("GeneralsX", "https://github.com/fbraz3/GeneralsX")
+                    faqLink("TheSuperHackers", "https://github.com/TheSuperHackers/GeneralsGameCode")
+                    faqLink(ui.t("EA source code", "Исходный код EA"), "https://github.com/electronicarts/CnC_Generals_Zero_Hour")
+                    faqLink("Generals Online", "https://www.generals.online/")
+                    faqLink("Operation Firestorm · ModDB", "https://www.moddb.com/mods/operation-firestorm")
+                }
+            }.padding(.horizontal, 4)
+            faqBlock(ui.t("Can we play on different devices?", "Можно играть с разных устройств?"), icon: "desktopcomputer",
+                     tag: "MAC · WINDOWS · ANDROID", accent: tone.blue, wash: tone.bluePanel,
+                     paragraphs: [
+                        ui.t("Yes. Use the same Imperium release, map and mod version. If you changed the simulation rate, match it too. Don't mix Imperium with the original retail client.",
+                             "Да. У всех должны совпадать выпуск Imperium, карта и версия мода. Если меняли частоту симуляции, выставьте одинаковую. Не смешивайте Imperium с оригинальным клиентом.")
+                     ])
+            faqBlock(ui.t("Play together on the same Wi-Fi", "Игра в одной сети"), icon: "wifi",
+                     tag: ui.t("NO PORT FORWARDING", "БЕЗ ПРОБРОСА ПОРТОВ"), accent: tone.mint, wash: tone.readyPanel,
+                     paragraphs: [
+                        ui.t("In Network, one person creates a match and everyone else joins. If the room doesn't show up, try Direct Connect with the host's local IP.",
+                             "В меню «Сеть» один игрок создаёт матч, остальные заходят. Если комнаты нет в списке, попробуйте прямое подключение по локальному IP хоста.")
+                     ])
+            faqBlock(ui.t("Play over the internet", "Игра через интернет"), icon: "globe",
+                     tag: "UDP 8086 + 8088", accent: tone.amber, wash: tone.amberPanel,
+                     paragraphs: [
+                        ui.t("Connect with the host's public IPv4 or invite code. If needed, forward the ports above to the host's local IP and allow the game through its firewall.",
+                             "Подключайтесь по публичному IPv4 или коду приглашения. При необходимости пробросьте указанные порты на локальный IP хоста и разрешите игре входящие подключения."),
+                        ui.t("An invite code does not open ports. If the host has no public IPv4 (common on mobile networks), try another host or ask the provider for a public IP.",
+                             "Код не открывает порты. Если у хоста нет публичного IPv4 (часто в мобильной сети), смените хоста или запросите публичный IP у провайдера.")
+                     ])
+        }.frame(maxWidth: 850, alignment: .leading)
     }
 
-    private func faqBlock(_ title: String, _ body: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(LauncherTypography.strong.at(16)).accessibilityAddTraits(.isHeader)
-            Text(body).font(LauncherTypography.body.at(14)).foregroundStyle(Tone.fog)
-                .fixedSize(horizontal: false, vertical: true)
-        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Tone.panel, in: RoundedRectangle(cornerRadius: 10))
+    private func faqBlock(_ title: String, icon: String, tag: String, accent: Color, wash: Color,
+                          paragraphs: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(tag, systemImage: icon)
+                .font(LauncherTypography.technical.at(12)).tracking(0.7)
+                .foregroundStyle(accent).padding(.horizontal, 8).padding(.vertical, 5)
+                .background(wash, in: RoundedRectangle(cornerRadius: 5))
+            Text(title).font(LauncherTypography.strong.at(19))
+                .foregroundStyle(tone.ink).accessibilityAddTraits(.isHeader)
+            ForEach(paragraphs, id: \.self) { part in
+                Text(part).font(LauncherTypography.body.at(15)).foregroundStyle(tone.fog)
+                    .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(tone.panel, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(tone.line))
     }
 
     private func faqLink(_ title: String, _ url: String) -> some View {
         Link(destination: URL(string: url)!) { Label(title, systemImage: "arrow.up.right.square") }
-            .font(LauncherTypography.strong.at(13)).foregroundStyle(Tone.amber)
+            .font(LauncherTypography.strong.at(14)).foregroundStyle(tone.blue)
+            .padding(.vertical, 4)
     }
 
     private var footer: some View {
@@ -1438,12 +1506,12 @@ private struct LauncherView: View {
             if page.setup && page != .welcome {
                 Button(ui.t("Back", "Назад")) {
                     if let previous = LauncherPage(rawValue: page.rawValue - 1) { go(previous) }
-                }.buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+                }.buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.busy)
             }
             Text(launcher.downloadingGame ? launcher.gameDownloadStatus?.text(ui) ?? ui.t("Starting download…", "Начинаем загрузку…") :
                     launcher.downloadingOFS ? launcher.ofsDownloadStatus?.modText(ui) ?? ui.t("Starting download…", "Начинаем загрузку…") :
                     (launcher.launchFailed || !page.setup || launcher.downloadingPack ? launcher.message : ""))
-                .font(LauncherTypography.body.at(12)).foregroundStyle(launcher.launchFailed ? Tone.red : Tone.fog)
+                .font(LauncherTypography.body.at(12)).foregroundStyle(launcher.launchFailed ? tone.red : tone.fog)
                 .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             if page.setup {
                 let skip = (page == .russian && launcher.currentPack == nil) || (page == .firestorm && launcher.currentOFS == nil)
@@ -1457,30 +1525,30 @@ private struct LauncherView: View {
                         if let next = LauncherPage(rawValue: page.rawValue + 1) { go(next) }
                     }
                 }
-                .buttonStyle(TacticalButton(prominent: page != .welcome))
+                .buttonStyle(TacticalButton(prominent: page != .welcome, tone: tone))
                 .disabled(launcher.busy || ((page == .files || page == .finish) && launcher.ready != 2))
             }
         }.padding(.horizontal, 22).padding(.vertical, 10).frame(minHeight: 55)
-            .background(Tone.base.opacity(0.94))
+            .background(tone.base.opacity(0.94))
     }
 
     private func readyBlock<Actions: View>(_ title: String, subtitle: String,
                                           @ViewBuilder actions: () -> Actions) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 18, weight: .semibold)).foregroundStyle(Tone.mint)
+                .font(.system(size: 18, weight: .semibold)).foregroundStyle(tone.mint)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(LauncherTypography.strong.at(13)).foregroundStyle(Tone.mint)
-                Text(subtitle).font(LauncherTypography.body.at(11)).foregroundStyle(Color.white)
+                Text(title).font(LauncherTypography.strong.at(13)).foregroundStyle(tone.mint)
+                Text(subtitle).font(LauncherTypography.body.at(11)).foregroundStyle(tone.ink)
                     .lineLimit(1).truncationMode(.middle).help(subtitle)
             }
             Spacer(minLength: 8)
             actions()
         }
         .padding(.horizontal, 12).padding(.vertical, 7)
-        .background(Tone.readyPanel, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Tone.mint.opacity(0.65)))
+        .background(tone.readyPanel, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tone.mint.opacity(0.65)))
     }
 
     private var filesSheet: some View {
@@ -1499,14 +1567,14 @@ private struct LauncherView: View {
                 }
                 Text(ui.t("Only the downloaded folders can be moved to Trash. Manually selected originals, saves and language files are kept.",
                           "В Корзину можно переместить только скачанные папки. Папки оригиналов, выбранные вручную, сохранения и языковые файлы не затрагиваются."))
-                    .font(.footnote).foregroundStyle(Tone.fog)
+                    .font(.footnote).foregroundStyle(tone.fog)
             } else {
                 Text(ui.t("The launcher cannot safely remove these folders. Your existing files stay in place.",
                           "Лаунчер не может безопасно удалить эти папки. Существующие файлы остаются на месте."))
-                    .font(.footnote).foregroundStyle(Tone.fog)
+                    .font(.footnote).foregroundStyle(tone.fog)
             }
             if launcher.launchFailed {
-                Text(launcher.message).font(.footnote).foregroundStyle(Tone.red)
+                Text(launcher.message).font(.footnote).foregroundStyle(tone.red)
             }
             HStack {
                 if let managed {
@@ -1522,7 +1590,7 @@ private struct LauncherView: View {
             }
         }
         .padding(22).frame(width: 630)
-        .background(Tone.base)
+        .background(tone.base)
         .onAppear { launcher.refreshGameFiles() }
         .alert(ui.t("Move downloaded folders to Trash?", "Переместить скачанные папки в Корзину?"),
                isPresented: $launcher.confirmGameRemoval, presenting: launcher.pendingGameRemoval) { copy in
@@ -1567,10 +1635,10 @@ private struct LauncherView: View {
             if let pack = launcher.currentPack, !launcher.downloadingPack {
                 readyBlock(ui.t("Russian pack installed", "Русский пакет установлен"), subtitle: pack.lastPathComponent) {
                     Button(ui.t("Unlink", "Отвязать")) { launcher.removePack() }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                         .disabled(launcher.busy)
                     Button(ui.t("Choose BIG Pack", "Выбрать архив BIG")) { launcher.choosePack() }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                         .disabled(launcher.busy)
                 }
                 .help(pack.path)
@@ -1578,41 +1646,41 @@ private struct LauncherView: View {
                 HStack(spacing: 9) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(ui.t("Russian game files", "Файлы русского языка"))
-                            .font(LauncherTypography.strong.at(12)).foregroundStyle(.white)
+                            .font(LauncherTypography.strong.at(12)).foregroundStyle(tone.ink)
                         if launcher.downloadingPack {
                             Text(ui.t("Downloading from GitHub Release…", "Скачивание из GitHub Release…"))
-                                .foregroundStyle(Tone.amber).lineLimit(1)
+                                .foregroundStyle(tone.amber).lineLimit(1)
                         } else if let file = launcher.savedPack {
                             Text(ui.t("Unavailable: ", "Недоступен: ") + file.lastPathComponent)
-                                .foregroundStyle(Tone.red).lineLimit(1).truncationMode(.middle).help(file.path)
+                                .foregroundStyle(tone.red).lineLimit(1).truncationMode(.middle).help(file.path)
                         } else {
                             Text(ui.t("Auto-downloads when Russian is selected, or choose a local BIG file.",
                                       "Скачивается автоматически при выборе русского, либо выберите локальный BIG."))
-                                .foregroundStyle(Tone.fog).lineLimit(2)
+                                .foregroundStyle(tone.fog).lineLimit(2)
                         }
                     }
                     Spacer()
                     if launcher.downloadingPack {
                         Button(ui.t("Cancel", "Отменить")) { launcher.cancelPackDownload() }
-                            .buttonStyle(TacticalButton(prominent: false))
+                            .buttonStyle(TacticalButton(prominent: false, tone: tone))
                     } else {
                         Button(ui.t("Download Pack", "Скачать пакет")) { launcher.downloadPack(enableRussian: true) }
-                            .buttonStyle(TacticalButton(prominent: false))
+                            .buttonStyle(TacticalButton(prominent: false, tone: tone))
                             .disabled(launcher.busy)
                     }
                     if launcher.savedPack != nil {
                         Button(ui.t("Unlink", "Отвязать")) { launcher.removePack() }
-                            .buttonStyle(TacticalButton(prominent: false))
+                            .buttonStyle(TacticalButton(prominent: false, tone: tone))
                             .disabled(launcher.busy)
                     }
                     Button(ui.t("Choose BIG Pack", "Выбрать архив BIG")) { launcher.choosePack() }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                         .disabled(launcher.busy)
                 }
             }
         }.font(LauncherTypography.body.at(11)).padding(12)
-            .background(Tone.panel, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Tone.line))
+            .background(tone.panel, in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tone.line))
     }
 
     private var modSection: some View {
@@ -1621,12 +1689,12 @@ private struct LauncherView: View {
                 Toggle(isOn: $launcher.enableOFS) {
                     HStack(spacing: 8) {
                         Text("Operation Firestorm")
-                            .font(LauncherTypography.strong.at(13)).foregroundStyle(.white)
+                            .font(LauncherTypography.strong.at(13)).foregroundStyle(tone.ink)
                         Text("ALPHA 0.3.18")
                             .font(LauncherTypography.technical.at(10))
-                            .foregroundStyle(Tone.amber)
+                            .foregroundStyle(tone.amber)
                             .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Tone.base, in: RoundedRectangle(cornerRadius: 4))
+                            .background(tone.base, in: RoundedRectangle(cornerRadius: 4))
                     }
                 }
                 .toggleStyle(.checkbox)
@@ -1636,56 +1704,56 @@ private struct LauncherView: View {
                     if let fraction = launcher.ofsDownloadStatus?.fraction {
                         ProgressView(value: fraction).frame(width: 140)
                         Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                            .monospacedDigit().foregroundStyle(Tone.fog)
+                            .monospacedDigit().foregroundStyle(tone.fog)
                     } else {
                         ProgressView().controlSize(.small)
                     }
                     Button(ui.t("Cancel", "Отмена")) { launcher.cancelOFSDownload() }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                 } else if let ofs = launcher.currentOFS {
                     Button(ui.t("Choose Folder", "Выбрать папку")) { launcher.chooseOFSFolder() }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                         .disabled(launcher.busy)
                     Button(launcher.isOFSManagedDownload
                            ? ui.t("Remove", "Удалить")
                            : ui.t("Unlink", "Отвязать")) { launcher.showModRemoval = true }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                         .disabled(launcher.busy)
                         .help(ofs.path)
                 } else {
                     Button { launcher.downloadOFS() } label: {
                         Label(ui.t("Download Mod (725 MB)", "Скачать мод (725 МБ)"), systemImage: "arrow.down.circle")
                     }
-                    .buttonStyle(TacticalButton(prominent: false))
+                    .buttonStyle(TacticalButton(prominent: false, tone: tone))
                     .disabled(launcher.busy)
                     Button(ui.t("Choose Folder", "Выбрать папку")) { launcher.chooseOFSFolder() }
-                        .buttonStyle(TacticalButton(prominent: false))
+                        .buttonStyle(TacticalButton(prominent: false, tone: tone))
                         .disabled(launcher.busy)
                 }
             }
             if let ofs = launcher.currentOFS, !launcher.downloadingOFS {
                 HStack(spacing: 6) {
                     Image(systemName: launcher.enableOFS ? "checkmark.circle.fill" : "pause.circle.fill")
-                        .foregroundStyle(launcher.enableOFS ? Tone.mint : Tone.fog)
+                        .foregroundStyle(launcher.enableOFS ? tone.mint : tone.fog)
                     Text(launcher.enableOFS
                          ? ui.t("Enabled — launches in English (mod has no Russian localization).",
                                 "Включён — запускается на английском (у мода нет русской локализации).")
                          : ui.t("Installed and disabled — base Zero Hour will launch.",
                                 "Установлен и выключен — запустится обычный Zero Hour."))
-                        .foregroundStyle(launcher.enableOFS ? Tone.mint : Tone.fog)
+                        .foregroundStyle(launcher.enableOFS ? tone.mint : tone.fog)
                         .lineLimit(1).truncationMode(.middle).help(ofs.path)
                 }
             } else if !launcher.downloadingOFS {
                 Text(ui.t("Optional total conversion mod. Check the box or click Download Mod to install from Yandex Disk without modifying base game files.",
                           "Опциональный глобальный мод. Поставьте галочку или нажмите «Скачать мод» для загрузки с Яндекс Диска без изменения файлов игры."))
-                    .foregroundStyle(Tone.fog).lineLimit(2)
+                    .foregroundStyle(tone.fog).lineLimit(2)
             }
         }
         .font(LauncherTypography.body.at(11)).padding(12)
-        .background(launcher.enableOFS && launcher.currentOFS != nil ? Tone.readyPanel : Tone.panel,
+        .background(launcher.enableOFS && launcher.currentOFS != nil ? tone.readyPanel : tone.panel,
                     in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(
-            launcher.enableOFS && launcher.currentOFS != nil ? Tone.mint.opacity(0.65) : Tone.line))
+            launcher.enableOFS && launcher.currentOFS != nil ? tone.mint.opacity(0.65) : tone.line))
     }
 
     private func row(_ edition: Edition) -> some View {
@@ -1693,18 +1761,18 @@ private struct LauncherView: View {
         let color: Color
         let status: String
         switch check {
-        case .valid: color = Tone.mint; status = ui.t("READY", "ГОТОВО")
-        case .invalid: color = Tone.red; status = ui.t("CHECK FOLDER", "ПРОВЕРИТЬ")
-        case .unselected: color = Tone.amber; status = ui.t("NEEDED", "НУЖНА ПАПКА")
+        case .valid: color = tone.mint; status = ui.t("READY", "ГОТОВО")
+        case .invalid: color = tone.red; status = ui.t("CHECK FOLDER", "ПРОВЕРИТЬ")
+        case .unselected: color = tone.amber; status = ui.t("NEEDED", "НУЖНА ПАПКА")
         }
         return HStack(spacing: 14) {
             Text(edition.number).font(LauncherTypography.technical.at(11))
-                .foregroundStyle(Tone.amber).frame(width: 29, height: 32)
-                .background(Tone.base, in: RoundedRectangle(cornerRadius: 5))
+                .foregroundStyle(tone.amber).frame(width: 29, height: 32)
+                .background(tone.base, in: RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 5) {
-                Text(edition.title).font(LauncherTypography.strong.at(14)).foregroundStyle(.white)
+                Text(edition.title).font(LauncherTypography.strong.at(14)).foregroundStyle(tone.ink)
                 Text(check.detail(ui)).font(LauncherTypography.body.at(11))
-                    .foregroundStyle(Tone.fog).lineLimit(1).truncationMode(.middle).help(check.detail(ui))
+                    .foregroundStyle(tone.fog).lineLimit(1).truncationMode(.middle).help(check.detail(ui))
             }.frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 4) {
                 Circle().fill(color).frame(width: 5, height: 5)
@@ -1714,12 +1782,12 @@ private struct LauncherView: View {
             Button { launcher.choose(edition) } label: {
                 Text(check.directory != nil ? ui.t("Change Folder", "Сменить папку") : ui.t("Choose Folder", "Выбрать папку"))
             }
-            .buttonStyle(TacticalButton(prominent: false))
+            .buttonStyle(TacticalButton(prominent: false, tone: tone))
             .accessibilityLabel(ui.t("Choose folder for ", "Выбрать папку для ") + edition.title)
         }
         .padding(.horizontal, 13).padding(.vertical, 11)
-        .background(Tone.panel, in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Tone.line))
+        .background(tone.panel, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tone.line))
     }
 }
 
@@ -1752,7 +1820,7 @@ private struct LauncherView: View {
         menu.addItem(view)
         NSApp.mainMenu = menu
         window.titlebarAppearsTransparent = false
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance = launcher.theme.appearance
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: LauncherView(launcher: launcher))
         window.center()

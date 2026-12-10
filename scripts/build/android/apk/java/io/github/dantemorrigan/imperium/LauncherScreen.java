@@ -30,17 +30,31 @@ import static io.github.dantemorrigan.imperium.LauncherStrings.Key.*;
 
 /** Front end for local game setup. Asset import/storage stays in SetupActivity. */
 final class LauncherScreen {
-    private static final int BACKGROUND = 0xff0f1316;
-    private static final int PANEL = 0xff191f24;
-    private static final int PANEL_DARK = 0xff151b20;
-    private static final int LINE = 0xff383f45;
-    private static final int INK = 0xfff0f3f4;
-    private static final int MUTED = 0xffb7c1c8;
-    private static final int AMBER = 0xfff1b556;
-    private static final int READY_TINT = 0xff82edaa;
-    private static final int READY_PANEL = 0xff152d21;
-    private static final int READY_EDGE = 0xff4c9f69;
-    private static final int ERROR = 0xffffb3a5;
+    private static final class Palette {
+        final boolean light;
+        Palette(boolean light) { this.light = light; }
+        int tone(int dark, int day) { return light ? day : dark; }
+
+        int background() { return tone(0xff0f1316, 0xfff0ece3); }
+        int panel() { return tone(0xff191f24, 0xfffcf9f2); }
+        int inset() { return tone(0xff151b20, 0xffebe6db); }
+        int line() { return tone(0xff383f45, 0xffb7ac99); }
+        int ink() { return tone(0xfff0f3f4, 0xff202a2d); }
+        int muted() { return tone(0xffb7c1c8, 0xff47565b); }
+        int accent() { return tone(0xfff1b556, 0xff83491f); }
+        int action() { return tone(0xfff1b556, 0xffe6aa61); }
+        int readyInk() { return tone(0xff82edaa, 0xff246044); }
+        int readyPanel() { return tone(0xff152d21, 0xffe3efe4); }
+        int readyEdge() { return tone(0xff4c9f69, 0xff679477); }
+        int error() { return tone(0xffffb3a5, 0xff942e20); }
+        int networkInk() { return tone(0xff9ed5e4, 0xff23546a); }
+        int networkPanel() { return tone(0xff182a33, 0xffe5eef0); }
+        int networkEdge() { return tone(0xff365867, 0xff8daab3); }
+        int warningPanel() { return tone(0xff30251d, 0xfff8ead9); }
+        int warningEdge() { return tone(0xff775638, 0xffc7a279); }
+    }
+
+    private final Palette palette;
     private static final int FULL = LinearLayout.LayoutParams.MATCH_PARENT;
     private static final int WRAP = LinearLayout.LayoutParams.WRAP_CONTENT;
     private final Typeface display;
@@ -84,15 +98,17 @@ final class LauncherScreen {
             Runnable chooseGameLanguage, Runnable downloadLanguageArchive, Runnable chooseLanguageArchive,
             Runnable startGameDownload, Runnable cancelGameDownload, Runnable showGameFiles,
             Runnable toggleOfsAction, Runnable startOfsDownload, Runnable removeOfsAction,
-            Runnable removePackAction, Runnable toggleFullscreen, java.util.function.IntConsumer navigate) {
+            Runnable removePackAction, Runnable toggleFullscreen, boolean lightTheme, Runnable toggleTheme,
+            java.util.function.IntConsumer navigate) {
         this.context = context;
         this.strings = strings;
+        palette = new Palette(lightTheme);
         display = font("RussoOne-Regular.ttf", Typeface.create("sans-serif-condensed", Typeface.BOLD));
         sans = font("arial.ttf", Typeface.DEFAULT);
         bold = font("arialbold.ttf", Typeface.DEFAULT_BOLD);
         mono = font("couriernew.ttf", Typeface.MONOSPACE);
         scroll = new ScrollView(context);
-        scroll.setBackgroundColor(BACKGROUND);
+        scroll.setBackgroundColor(palette.background());
         scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
 
@@ -137,26 +153,26 @@ final class LauncherScreen {
         LinearLayout brand = column();
         brand.setPadding(dp(12), 0, 0, 0);
         hero.addView(brand, new LinearLayout.LayoutParams(0, WRAP, 1));
-        brand.addView(tag("COMMAND & CONQUER", AMBER));
-        TextView title = text("Imperium Zero\u00a0Hour", 29, INK, display);
+        brand.addView(tag("COMMAND & CONQUER", palette.accent()));
+        TextView title = text("Imperium Zero\u00a0Hour", 29, palette.ink(), display);
         title.setAccessibilityHeading(true);
         title.setContentDescription("Imperium Zero Hour");
         brand.addView(title);
         banner.addView(hero, new LinearLayout.LayoutParams(FULL, WRAP));
-        heroTag = tag(strings.tr(FIELD_CONSOLE), MUTED);
+        heroTag = tag(strings.tr(FIELD_CONSOLE), palette.muted());
         add(banner, heroTag, 12);
 
         status = column();
         status.setPadding(dp(14), dp(11), dp(14), dp(11));
-        status.setBackground(plate(PANEL_DARK, LINE, 10));
-        readiness = tag("", MUTED);
+        status.setBackground(plate(palette.inset(), palette.line(), 10));
+        readiness = tag("", palette.muted());
         readiness.setAccessibilityHeading(true);
-        detail = text("", 15, MUTED, sans);
+        detail = text("", 15, palette.muted(), sans);
         detail.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         activity = new ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal);
         activity.setIndeterminate(true);
-        activity.setProgressTintList(ColorStateList.valueOf(AMBER));
-        activity.setIndeterminateTintList(ColorStateList.valueOf(AMBER));
+        activity.setProgressTintList(ColorStateList.valueOf(palette.accent()));
+        activity.setIndeterminateTintList(ColorStateList.valueOf(palette.accent()));
         activity.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         status.addView(readiness);
         add(status, detail, 4);
@@ -170,19 +186,19 @@ final class LauncherScreen {
         downloadGame = button(strings.tr(DOWNLOAD_GAME), startGameDownload, true);
         gameFilesPanel = column();
         gameFilesPanel.setPadding(dp(13), dp(10), dp(13), dp(10));
-        gameFilesBadge = text(strings.tr(GAME_FILES_READY), 17, READY_TINT, bold);
+        gameFilesBadge = text(strings.tr(GAME_FILES_READY), 17, palette.readyInk(), bold);
         gameFilesBadge.setAccessibilityHeading(true);
         gameFilesPanel.addView(gameFilesBadge);
         manageGameFiles = button(strings.tr(VERIFY_FILES), showGameFiles, false);
         add(gameFilesPanel, manageGameFiles, 4);
 
         ofsPanel = panel();
-        ofsTitle = text(strings.tr(OFS_TITLE), 23, INK, display);
+        ofsTitle = text(strings.tr(OFS_TITLE), 23, palette.ink(), display);
         ofsTitle.setAccessibilityHeading(true);
         ofsPanel.addView(ofsTitle);
-        ofsBadge = tag("", MUTED);
+        ofsBadge = tag("", palette.muted());
         add(ofsPanel, ofsBadge, 5);
-        ofsDescription = text(strings.tr(SETUP_OFS_HINT), 15, MUTED, sans);
+        ofsDescription = text(strings.tr(SETUP_OFS_HINT), 15, palette.muted(), sans);
         add(ofsPanel, ofsDescription, 7);
         ofsToggle = button("", toggleOfsAction, false);
         add(ofsPanel, ofsToggle, 10);
@@ -197,7 +213,7 @@ final class LauncherScreen {
         generals = asset(filesSection, "01", "Command & Conquer: Generals", strings.tr(GENERALS_SOURCE), importGenerals);
         zeroHour = asset(filesSection, "02", "Zero Hour 1.04", strings.tr(ZH_SOURCE), importZeroHour);
         movies = asset(filesSection, "03", strings.tr(MOVIES), strings.tr(MOVIES_SOURCE), importMovies);
-        add(filesSection, text(strings.tr(FOOTER), 13, MUTED, sans), 12);
+        add(filesSection, text(strings.tr(FOOTER), 13, palette.muted(), sans), 12);
 
         languageSection = panel();
         launcherLanguage = button("", chooseLauncherLanguage, false);
@@ -206,10 +222,10 @@ final class LauncherScreen {
         importPack = button("", chooseLanguageArchive, false);
         archivePanel = column();
         archivePanel.setPadding(dp(10), dp(9), dp(10), dp(9));
-        archiveBadge = text(strings.tr(LANGUAGE_PACK_READY), 16, READY_TINT, bold);
+        archiveBadge = text(strings.tr(LANGUAGE_PACK_READY), 16, palette.readyInk(), bold);
         archiveBadge.setAccessibilityHeading(true);
         archivePanel.addView(archiveBadge);
-        archiveStatus = text("", 14, MUTED, sans);
+        archiveStatus = text("", 14, palette.muted(), sans);
         add(archivePanel, archiveStatus, 2);
         add(languageSection, archivePanel, 0);
         add(languageSection, downloadPack, 8);
@@ -217,14 +233,14 @@ final class LauncherScreen {
         add(languageSection, gameLanguage, 8);
         Button removePack = button(strings.tr(REMOVE_PACK), removePackAction, false);
         add(languageSection, removePack, 8);
-        add(languageSection, text(strings.tr(PACK_VOICE_FALLBACK), 13, MUTED, sans), 7);
+        add(languageSection, text(strings.tr(PACK_VOICE_FALLBACK), 13, palette.muted(), sans), 7);
         packRemoval = removePack;
 
         wizardHeader = panel();
-        stepCounter = tag("", AMBER);
-        stepTitle = text("", 25, INK, display);
+        stepCounter = tag("", palette.accent());
+        stepTitle = text("", 25, palette.ink(), display);
         stepTitle.setAccessibilityHeading(true);
-        stepHint = text("", 16, MUTED, sans);
+        stepHint = text("", 16, palette.muted(), sans);
         wizardHeader.addView(stepCounter);
         LinearLayout marks = row();
         marks.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -262,16 +278,18 @@ final class LauncherScreen {
         add(settingsHeader, button(strings.tr(FAQ), () -> navigate.accept(FAQ_PAGE), false), 8);
         fullscreen = button("", toggleFullscreen, false);
         add(settingsHeader, fullscreen, 8);
+        add(settingsHeader, tag(strings.tr(THEME), palette.accent()), 14);
+        add(settingsHeader, button(strings.tr(lightTheme ? SWITCH_DARK : SWITCH_LIGHT), toggleTheme, false), 6);
         welcomeFaq = button(strings.tr(FAQ), () -> navigate.accept(FAQ_PAGE), false);
 
         faqContent = panel();
         add(faqContent, button(strings.tr(PREVIOUS_STEP), () -> navigate.accept(-1), false), 0);
         add(faqContent, heading(FAQ), 14);
-        add(faqContent, text(strings.tr(FAQ_INTRO), 16, MUTED, sans), 8);
+        add(faqContent, text(strings.tr(FAQ_INTRO), 16, palette.muted(), sans), 8);
         add(faqContent, heading(FAQ_NETWORK), 14);
-        add(faqContent, text(strings.tr(FAQ_LAN), 15, MUTED, sans), 6);
-        add(faqContent, text(strings.tr(FAQ_DIRECT), 15, MUTED, sans), 8);
-        add(faqContent, text(strings.tr(FAQ_CGNAT), 15, MUTED, sans), 8);
+        faqCard("01 / LAN", FAQ_LAN_TITLE, FAQ_LAN, palette.networkInk(), palette.networkPanel(), palette.networkEdge());
+        faqCard("02 / WAN", FAQ_DIRECT_TITLE, FAQ_DIRECT, palette.readyInk(), palette.readyPanel(), palette.readyEdge());
+        faqCard("03 / NAT", FAQ_CGNAT_TITLE, FAQ_CGNAT, palette.accent(), palette.warningPanel(), palette.warningEdge());
         add(faqContent, heading(FAQ_CREDITS), 17);
         link("Imperium · GitHub", "https://github.com/dantemorrigan/the_dante-s_imperium");
         link("GeneralsX", "https://github.com/fbraz3/GeneralsX");
@@ -294,12 +312,12 @@ final class LauncherScreen {
     private LinearLayout panel() {
         LinearLayout section = column();
         section.setPadding(dp(15), dp(13), dp(15), dp(15));
-        section.setBackground(plate(PANEL, LINE, 12));
+        section.setBackground(plate(palette.panel(), palette.line(), 12));
         return section;
     }
 
     private TextView chip(LinearLayout parent) {
-        TextView result = text("", 15, MUTED, bold);
+        TextView result = text("", 15, palette.muted(), bold);
         result.setPadding(dp(11), dp(9), dp(11), dp(9));
         add(parent, result, 5);
         return result;
@@ -307,24 +325,51 @@ final class LauncherScreen {
 
     private void updateChip(TextView chip, LauncherStrings.Key label, boolean ready) {
         chip.setText((ready ? "✓  " : "○  ") + strings.tr(label));
-        chip.setTextColor(ready ? READY_TINT : MUTED);
-        chip.setBackground(plate(ready ? READY_PANEL : PANEL, ready ? READY_EDGE : LINE, 8));
+        chip.setTextColor(ready ? palette.readyInk() : palette.muted());
+        chip.setBackground(plate(ready ? palette.readyPanel() : palette.panel(), ready ? palette.readyEdge() : palette.line(), 8));
     }
 
     private TextView heading(LauncherStrings.Key label) {
-        TextView title = text(strings.tr(label), 20, INK, display);
+        TextView title = text(strings.tr(label), 20, palette.ink(), display);
         title.setAccessibilityHeading(true);
         return title;
     }
 
+    private void faqCard(String label, LauncherStrings.Key title, LauncherStrings.Key copy,
+            int accent, int fill, int edge) {
+        LinearLayout card = panel();
+        card.setBackground(plate(fill, edge, 10));
+        add(card, tag(label, accent), 0);
+        TextView heading = text(strings.tr(title), 20, accent, display);
+        heading.setAccessibilityHeading(true);
+        add(card, heading, 6);
+        TextView desc = text("", 15, palette.ink(), sans);
+        String content = strings.tr(copy);
+        android.text.SpannableString rich = new android.text.SpannableString(content);
+        for (String token : new String[]{"UDP 8086", "8088", "CGNAT", "IPv4"}) {
+            int start = content.indexOf(token);
+            if (start >= 0) {
+                int end = start + token.length();
+                rich.setSpan(new android.text.style.ForegroundColorSpan(accent), start, end, 0);
+                rich.setSpan(new android.text.style.StyleSpan(Typeface.BOLD), start, end, 0);
+            }
+        }
+        desc.setText(rich);
+        add(card, desc, 7);
+        add(faqContent, card, 9);
+    }
+
     private void link(String label, String url) {
-        add(faqContent, button(label, () -> {
+        Button external = button(label + "  ↗", () -> {
             try {
                 context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (android.content.ActivityNotFoundException missingBrowser) {
                 android.widget.Toast.makeText(context, url, android.widget.Toast.LENGTH_LONG).show();
             }
-        }, false), 7);
+        }, false);
+        external.setTextColor(palette.networkInk());
+        external.setContentDescription(label);
+        add(faqContent, external, 7);
     }
 
     private void place(LinearLayout to, View view, int gap) {
@@ -367,7 +412,7 @@ final class LauncherScreen {
                     SETUP_RU_HINT, SETUP_OFS_HINT, SETUP_DONE_HINT};
             stepCounter.setText(strings.tr(SETUP_STEP, page + 1));
             for (int i = 0; i < stepMarks.length; i++) {
-                int fill = i < page ? READY_EDGE : i == page ? AMBER : LINE;
+                int fill = i < page ? palette.readyEdge() : i == page ? palette.accent() : palette.line();
                 stepMarks[i].setBackground(plate(fill, fill, 4));
             }
             stepTitle.setText(strings.tr(headings[page]));
@@ -375,7 +420,7 @@ final class LauncherScreen {
             add(body, wizardHeader, 12);
             if (page == LANGUAGE) place(body, launcherLanguage, 12);
             if (page == WELCOME) {
-                add(body, text(strings.tr(SETUP_WELCOME_HINT), 15, MUTED, sans), 12);
+                add(body, text(strings.tr(SETUP_WELCOME_HINT), 15, palette.muted(), sans), 12);
                 add(body, welcomeFaq, 8);
             }
             if (page >= FILES && page <= FIRESTORM) {
@@ -404,6 +449,7 @@ final class LauncherScreen {
     }
 
     ScrollView view() { return scroll; }
+    int backgroundColor() { return palette.background(); }
 
     void revealStatus() { scroll.smoothScrollTo(0, 0); }
 
@@ -420,7 +466,7 @@ final class LauncherScreen {
         readiness.setText(strings.tr(failed ? NEEDS_ATTENTION : starting ? PREPARING
                 : busy ? IN_PROGRESS : canPlay ? READY : SETUP_REQUIRED));
         heroTag.setText(strings.tr(page == HOME && canPlay ? MISSION_READY : FIELD_CONSOLE));
-        readiness.setTextColor(failed ? ERROR : busy || !canPlay ? AMBER : READY_TINT);
+        readiness.setTextColor(failed ? palette.error() : busy || !canPlay ? palette.accent() : palette.readyInk());
         String shownMessage = message != null ? message
                 : strings.tr(!baseReady ? SETUP_DETAIL : (ofsEnabled && !ofsReady) ? OFS_NEED_DOWNLOAD : READY_DETAIL);
         if (downloadPercent >= 0) {
@@ -438,7 +484,7 @@ final class LauncherScreen {
         cancelDownload.setVisibility(downloadingGame ? View.VISIBLE : View.GONE);
         gameFilesPanel.setVisibility(!downloadingGame && (baseReady || hasManagedFiles || page == SETTINGS) ? View.VISIBLE : View.GONE);
         gameFilesBadge.setVisibility(baseReady ? View.VISIBLE : View.GONE);
-        gameFilesPanel.setBackground(plate(baseReady ? READY_PANEL : PANEL, baseReady ? READY_EDGE : LINE, 10));
+        gameFilesPanel.setBackground(plate(baseReady ? palette.readyPanel() : palette.panel(), baseReady ? palette.readyEdge() : palette.line(), 10));
         manageGameFiles.setEnabled(!busy);
         play.setEnabled(!busy && canPlay);
         play.setText(strings.tr(starting ? LAUNCHING : ofsEnabled ? PLAY_OFS : PLAY));
@@ -446,9 +492,9 @@ final class LauncherScreen {
         ofsTitle.setVisibility(page == FIRESTORM ? View.GONE : View.VISIBLE);
         ofsDescription.setVisibility(page == FIRESTORM ? View.GONE : View.VISIBLE);
         ofsBadge.setText(strings.tr(ofsReady ? OFS_READY : OPTIONAL));
-        ofsBadge.setTextColor(ofsReady ? READY_TINT : MUTED);
-        ofsPanel.setBackground(plate(ofsEnabled && ofsReady ? READY_PANEL : PANEL,
-                ofsEnabled && ofsReady ? READY_EDGE : LINE, 10));
+        ofsBadge.setTextColor(ofsReady ? palette.readyInk() : palette.muted());
+        ofsPanel.setBackground(plate(ofsEnabled && ofsReady ? palette.readyPanel() : palette.panel(),
+                ofsEnabled && ofsReady ? palette.readyEdge() : palette.line(), 10));
         ofsToggle.setText(strings.tr(ofsEnabled ? OFS_ENABLED_ON : OFS_ENABLED_OFF));
         ofsToggle.setEnabled(!busy);
         downloadOfs.setVisibility(!downloadingGame && !ofsReady ? View.VISIBLE : View.GONE);
@@ -457,11 +503,11 @@ final class LauncherScreen {
         removeOfs.setVisibility(!downloadingGame && ofsReady ? View.VISIBLE : View.GONE);
         removeOfs.setEnabled(!busy);
 
-        generals.update(strings.tr(generalsReady ? IMPORTED : REQUIRED), generalsReady ? READY_TINT : AMBER,
+        generals.update(strings.tr(generalsReady ? IMPORTED : REQUIRED), generalsReady ? palette.readyInk() : palette.accent(),
                 !busy, strings.tr(generalsReady ? REPLACE_GENERALS : IMPORT_GENERALS));
-        zeroHour.update(strings.tr(zhReady ? IMPORTED : REQUIRED), zhReady ? READY_TINT : AMBER,
+        zeroHour.update(strings.tr(zhReady ? IMPORTED : REQUIRED), zhReady ? palette.readyInk() : palette.accent(),
                 !busy, strings.tr(zhReady ? REPLACE_ZH : IMPORT_ZH));
-        movies.update(strings.tr(moviesReady ? IMPORTED : OPTIONAL), moviesReady ? READY_TINT : MUTED,
+        movies.update(strings.tr(moviesReady ? IMPORTED : OPTIONAL), moviesReady ? palette.readyInk() : palette.muted(),
                 !busy && zhReady, strings.tr(moviesReady ? MORE_MOVIES : IMPORT_MOVIES));
 
         launcherLanguage.setEnabled(!busy);
@@ -472,7 +518,7 @@ final class LauncherScreen {
         gameLanguage.setEnabled(!busy && !ofsEnabled);
         gameLanguage.setText(strings.tr(CHOOSE_GAME, (!ofsEnabled && russianGame) ? "Русский" : "English"));
         archiveBadge.setVisibility(hasPack ? View.VISIBLE : View.GONE);
-        archivePanel.setBackground(plate(hasPack ? READY_PANEL : PANEL_DARK, hasPack ? READY_EDGE : LINE, 8));
+        archivePanel.setBackground(plate(hasPack ? palette.readyPanel() : palette.inset(), hasPack ? palette.readyEdge() : palette.line(), 8));
         archiveStatus.setText(strings.tr(hasPack ? GAME_PACK_READY : GAME_PACK_NONE));
         downloadPack.setText(strings.tr(DOWNLOAD_PACK));
         downloadPack.setVisibility(hasPack ? View.GONE : View.VISIBLE);
@@ -490,24 +536,24 @@ final class LauncherScreen {
     private AssetCard asset(LinearLayout parent, String index, String name, String description, Runnable pick) {
         LinearLayout card = column();
         card.setPadding(dp(13), dp(11), dp(13), dp(11));
-        card.setBackground(plate(PANEL, LINE, 10));
+        card.setBackground(plate(palette.panel(), palette.line(), 10));
         LinearLayout header = row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView id = tag(index, AMBER);
+        TextView id = tag(index, palette.accent());
         id.setGravity(Gravity.CENTER);
         id.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        id.setBackground(plate(0xff302922, 0xff6a5237, 6));
+        id.setBackground(plate(palette.warningPanel(), palette.warningEdge(), 6));
         header.addView(id, new LinearLayout.LayoutParams(dp(34), dp(32)));
         LinearLayout title = column();
         title.setPadding(dp(10), 0, 0, 0);
         header.addView(title, new LinearLayout.LayoutParams(0, WRAP, 1));
-        TextView heading = text(name, 19, INK, bold);
+        TextView heading = text(name, 19, palette.ink(), bold);
         heading.setAccessibilityHeading(true);
         title.addView(heading);
-        TextView badge = tag("", MUTED);
+        TextView badge = tag("", palette.muted());
         title.addView(badge);
         card.addView(header, new LinearLayout.LayoutParams(FULL, WRAP));
-        add(card, text(description, 13, MUTED, sans), 6);
+        add(card, text(description, 13, palette.muted(), sans), 6);
         Button action = button("", pick, false);
         add(card, action, 8);
         add(parent, card, 9);
@@ -557,12 +603,12 @@ final class LauncherScreen {
         button.setStateListAnimator(null);
         button.setTextColor(new ColorStateList(
                 new int[][]{{-android.R.attr.state_enabled}, {}},
-                new int[]{0xffa0aab2, primary ? 0xff201708 : INK}));
+                new int[]{palette.tone(0xffa0aab2, 0xff666b66), primary ? 0xff201708 : palette.ink()}));
         StateListDrawable faces = new StateListDrawable();
-        faces.addState(new int[]{-android.R.attr.state_enabled}, plate(0xff232a30, LINE, 7));
-        faces.addState(new int[]{android.R.attr.state_focused}, plate(primary ? 0xffffc775 : 0xff303840, AMBER, 7));
-        faces.addState(new int[]{}, plate(primary ? AMBER : 0xff293138, primary ? AMBER : 0xff505960, 7));
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x4016181c : 0x50f1b556),
+        faces.addState(new int[]{-android.R.attr.state_enabled}, plate(palette.tone(0xff232a30, 0xffdfdcd2), palette.line(), 7));
+        faces.addState(new int[]{android.R.attr.state_focused}, plate(primary ? palette.tone(0xffffc775, 0xffedbf8b) : palette.tone(0xff303840, 0xfff6e5d1), palette.accent(), 7));
+        faces.addState(new int[]{}, plate(primary ? palette.action() : palette.tone(0xff293138, 0xfff8f3e8), primary ? palette.accent() : palette.line(), 7));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(primary ? 0x4016181c : palette.tone(0x50f1b556, 0x2583491f)),
                 faces, plate(Color.WHITE, Color.WHITE, 7)));
         button.setOnClickListener(v -> tapped.run());
         return button;
@@ -599,10 +645,10 @@ final class LauncherScreen {
     private final class GridPlate extends Drawable {
         private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final GradientDrawable base = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xff2a3339, 0xff151b20});
+                new int[]{palette.tone(0xff2a3339, 0xfff9f3e8), palette.tone(0xff151b20, 0xffe3e7dd)});
         GridPlate() {
             base.setCornerRadius(dp(10));
-            base.setStroke(dp(1), 0xff596066);
+            base.setStroke(dp(1), palette.tone(0xff596066, 0xffa99e8d));
         }
 
         @Override public void draw(Canvas canvas) {
@@ -613,12 +659,12 @@ final class LauncherScreen {
             canvas.clipRect(bounds.left + dp(11), bounds.top + dp(5), bounds.right - dp(11), bounds.bottom - dp(5));
             int step = Math.max(dp(17), 1);
             pen.setStrokeWidth(Math.max(dp(1), 1));
-            pen.setColor(0x235b7686);
+            pen.setColor(palette.tone(0x235b7686, 0x2b52645d));
             for (int x = bounds.right - step; x > bounds.centerX(); x -= step)
                 canvas.drawLine(x, bounds.top, x, bounds.bottom, pen);
             for (int y = bounds.top + step; y < bounds.bottom; y += step)
                 canvas.drawLine(bounds.centerX(), y, bounds.right, y, pen);
-            pen.setColor(AMBER);
+            pen.setColor(palette.accent());
             canvas.drawLine(bounds.left + dp(11), bounds.bottom - dp(5),
                     bounds.left + dp(58), bounds.bottom - dp(5), pen);
             canvas.restore();

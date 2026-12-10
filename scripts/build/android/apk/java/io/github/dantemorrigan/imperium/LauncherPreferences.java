@@ -40,6 +40,8 @@ final class LauncherPreferences {
         return preferences.getInt("setup-step-v1", alreadyInstalled ? SETUP_FINISHED : 0);
     }
     void setupStep(int step) { preferences.edit().putInt("setup-step-v1", step).apply(); }
+    boolean lightTheme() { return preferences.getBoolean("launcher-light-theme", false); }
+    void lightTheme(boolean enabled) { preferences.edit().putBoolean("launcher-light-theme", enabled).apply(); }
     boolean fullscreen() { return preferences.getBoolean("launcher-fullscreen", false); }
     void fullscreen(boolean enabled) { preferences.edit().putBoolean("launcher-fullscreen", enabled).apply(); }
 
