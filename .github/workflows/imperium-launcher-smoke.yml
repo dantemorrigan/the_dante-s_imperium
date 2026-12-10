@@ -12,6 +12,10 @@ name: Smoke test Imperium Windows launcher
         description: Skip the live 1.7 GB download; test the launcher UI with fixtures
         type: boolean
         default: false
+      live_updates:
+        description: Check both GitHub release channels and stage a real verified Windows ZIP
+        type: boolean
+        default: false
       live_firestorm:
         description: Test a real Firestorm download and install through the Windows setup wizard
         type: boolean
@@ -31,6 +35,7 @@ jobs:
       - name: Build and verify the Windows launcher
         shell: pwsh
         env:
+          IMPERIUM_SMOKE_LIVE_UPDATES: '${{ inputs.live_updates }}'
           IMPERIUM_UI_ONLY: '${{ inputs.ui_only }}'
           IMPERIUM_SMOKE_LIVE_FIRESTORM: '${{ inputs.live_firestorm }}'
         run: |
