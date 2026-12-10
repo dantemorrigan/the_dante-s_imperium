@@ -66,6 +66,9 @@ final class LauncherScreen {
     private final TextView stepCounter, stepTitle, stepHint, filesChip, packChip, modChip, heroTag;
     private final Button next, previous, skip, fullscreen, controlProfileButton;
     private final TextView controlProfileHint;
+    private final Button sourcePicker;
+    private static final String[] SOURCES = {"auto", "yandex", "google"};
+    private static final LauncherStrings.Key[] SOURCE_LABELS = {SOURCE_AUTO, SOURCE_YANDEX, SOURCE_GOOGLE};
     private final View[] stepMarks = new View[6];
     private int page = -1;
     private boolean baseReady, hasPack, ofsReady, busy;
@@ -273,6 +276,7 @@ final class LauncherScreen {
         add(secondaryColumn, button(strings.tr(OPEN_SETTINGS), () -> navigate.accept(SETTINGS), false), 12);
         add(secondaryColumn, button(strings.tr(FAQ), () -> navigate.accept(FAQ_PAGE), false), 7);
 
+        sourcePicker = button(sourcePickerLabel(), this::chooseDownloadSource, false);
         settingsHeader = panel();
         add(settingsHeader, heading(OPEN_SETTINGS), 0);
         add(settingsHeader, button(strings.tr(RETURN_HOME), () -> navigate.accept(HOME), false), 8);
@@ -405,6 +409,7 @@ final class LauncherScreen {
             }
         } else if (page == SETTINGS) {
             add(body, settingsHeader, 12);
+            place(body, sourcePicker, 10);
             place(body, status, 12);
             place(body, launcherLanguage, 10);
             add(body, heading(ORIGINAL_FILES), 15);
@@ -434,6 +439,7 @@ final class LauncherScreen {
             }
             if (page >= FILES && page <= FIRESTORM) {
                 place(body, status, 12);
+                if (page != RUSSIAN) place(body, sourcePicker, 10);
                 add(body, page == FILES ? filesSection : page == RUSSIAN ? languageSection : ofsPanel, 8);
             }
             add(body, navigation, 14);
@@ -442,7 +448,33 @@ final class LauncherScreen {
         body.requestLayout();
     }
 
+    private int sourceIndex(LauncherPreferences prefs) {
+        String selected = prefs.downloadSource();
+        return "google".equals(selected) ? 2 : "yandex".equals(selected) ? 1 : 0;
+    }
+
+    private String sourcePickerLabel() {
+        return strings.tr(DOWNLOAD_SOURCE) + ": " +
+                strings.tr(SOURCE_LABELS[sourceIndex(new LauncherPreferences(context))]);
+    }
+
+    private void chooseDownloadSource() {
+        if (busy) return;
+        LauncherPreferences prefs = new LauncherPreferences(context);
+        String[] labels = {strings.tr(SOURCE_AUTO), strings.tr(SOURCE_YANDEX), strings.tr(SOURCE_GOOGLE)};
+        new android.app.AlertDialog.Builder(context)
+                .setTitle(strings.tr(DOWNLOAD_SOURCE))
+                .setSingleChoiceItems(labels, sourceIndex(prefs), (dialog, selected) -> {
+                    prefs.downloadSource(SOURCES[selected]);
+                    sourcePicker.setText(sourcePickerLabel());
+                    dialog.dismiss();
+                })
+                .setNegativeButton(strings.tr(CANCEL), null)
+                .show();
+    }
+
     private void updateNavigation() {
+        sourcePicker.setEnabled(!busy);
         if (page < LANGUAGE || page > FINISH) return;
         next.setText(strings.tr(page == FINISH ? FINISH_SETUP : NEXT_STEP));
         next.setVisibility((page == RUSSIAN && !hasPack || page == FIRESTORM && !ofsReady) ? View.GONE : View.VISIBLE);

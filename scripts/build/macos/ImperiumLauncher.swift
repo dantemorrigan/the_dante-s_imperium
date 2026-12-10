@@ -314,8 +314,10 @@ private struct GameDownloadStatus: Decodable {
             return ui.t("Verifying archive…", "Проверяем архив…")
         case "extract":
             return ui.t("Extracting game files…", "Распаковываем файлы игры…")
+        case "mirror":
+            return ui.t("Trying Google Drive…", "Пробуем Google Диск…")
         default:
-            return ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
+            return ui.t("Connecting to download source…", "Подключаемся к источнику загрузки…")
         }
     }
 
@@ -327,8 +329,10 @@ private struct GameDownloadStatus: Decodable {
             return ui.t("Verifying Operation Firestorm archive…", "Проверяем архив Operation Firestorm…")
         case "extract":
             return ui.t("Extracting Operation Firestorm…", "Распаковываем Operation Firestorm…")
+        case "mirror":
+            return ui.t("Trying Google Drive…", "Пробуем Google Диск…")
         default:
-            return ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
+            return ui.t("Connecting to download source…", "Подключаемся к источнику загрузки…")
         }
     }
 }
@@ -392,6 +396,19 @@ private struct ManagedGameCopy: Equatable {
     }
 }
 
+private enum DownloadSource: String, CaseIterable, Identifiable {
+    case auto, yandex, google
+    var id: String { rawValue }
+
+    func title(_ ui: Language) -> String {
+        switch self {
+        case .auto: return ui.t("Auto (Yandex → Google)", "Авто (Яндекс → Google)")
+        case .yandex: return ui.t("Yandex Disk", "Яндекс Диск")
+        case .google: return ui.t("Google Drive", "Google Диск")
+        }
+    }
+}
+
 private enum LauncherTheme: String, CaseIterable, Identifiable {
     case dark, light
     var id: String { rawValue }
@@ -442,6 +459,9 @@ private enum LauncherPage: Int, Hashable {
     @Published private(set) var launchFailed = false
     @Published var controls: ControlProfile {
         didSet { prefs.set(controls.rawValue, forKey: "launcherControls.v1") }
+    }
+    @Published var downloadSource: DownloadSource {
+        didSet { prefs.set(downloadSource.rawValue, forKey: "launcherDownloadSource.v1") }
     }
     @Published var theme: LauncherTheme {
         didSet {
@@ -517,6 +537,7 @@ private enum LauncherPage: Int, Hashable {
         let requestedPage = savedStep.flatMap(LauncherPage.init(rawValue:)).flatMap { $0.setup ? $0 : nil }
         page = extras.contains("--launcher-setup-preview") ? .welcome : needsSetup ? requestedPage ?? .welcome : .home
         controls = prefs.string(forKey: "launcherControls.v1").flatMap(ControlProfile.init(rawValue:)) ?? .modern
+        downloadSource = prefs.string(forKey: "launcherDownloadSource.v1").flatMap(DownloadSource.init(rawValue:)) ?? .auto
         theme = prefs.string(forKey: "launcherTheme.v1").flatMap(LauncherTheme.init(rawValue:)) ?? .dark
         uiLanguage = prefs.string(forKey: "launcherLanguage").flatMap(Language.init(rawValue:)) ?? .system
         gameLanguage = prefs.string(forKey: "gameLanguage").flatMap(Language.init(rawValue:)) ?? .english
@@ -860,6 +881,7 @@ private enum LauncherPage: Int, Hashable {
         let support = launcherSupport
         let status = gameDownloadReceipt
         var environment = ProcessInfo.processInfo.environment
+        environment["IMPERIUM_DOWNLOAD_SOURCE"] = downloadSource.rawValue
         environment["IMPERIUM_GAME_DATA_DIR"] = gameDownloadLocation.path
         environment["IMPERIUM_STATUS_FILE"] = status.path
         process.environment = environment
@@ -973,6 +995,7 @@ private enum LauncherPage: Int, Hashable {
         process.standardError = FileHandle.nullDevice
         let status = ofsDownloadReceipt
         var environment = ProcessInfo.processInfo.environment
+        environment["IMPERIUM_DOWNLOAD_SOURCE"] = downloadSource.rawValue
         environment["IMPERIUM_OFS_DATA_DIR"] = ofsDownloadLocation.path
         environment["IMPERIUM_STATUS_FILE"] = status.path
         process.environment = environment
@@ -1321,6 +1344,7 @@ private struct LauncherView: View {
                 header(ui.t("01 / REQUIRED", "01 / ОБЯЗАТЕЛЬНО"), ui.t("Install the game files", "Установите файлы игры"),
                        ui.t("The launcher needs both Generals and Zero Hour. Download them or select your existing folders.",
                             "Понадобятся обе игры: Generals и Zero Hour. Скачайте файлы или выберите существующие папки."))
+                downloadSourcePicker
                 gameSection
                 hint(ui.t("Next unlocks when both folders pass validation.",
                           "Кнопка «Далее» станет доступна, когда обе папки пройдут проверку."))
@@ -1333,6 +1357,7 @@ private struct LauncherView: View {
                 header(ui.t("03 / OPTIONAL", "03 / ПО ЖЕЛАНИЮ"), "Operation Firestorm",
                        ui.t("An optional fan-made overhaul with new units and mechanics. It runs in English and does not replace the original game.",
                             "Необязательный фанатский мод с новыми юнитами и механиками. Он запускается на английском и не заменяет оригинал."))
+                downloadSourcePicker
                 modSection
             case .finish:
                 header(ui.t("SETUP COMPLETE", "НАСТРОЙКА ЗАВЕРШЕНА"), ui.t("Ready for deployment", "Всё готово к игре"),
@@ -1423,6 +1448,7 @@ private struct LauncherView: View {
                 Text(launcher.controls.help(ui)).font(LauncherTypography.body.at(13))
                     .foregroundStyle(tone.fog).fixedSize(horizontal: false, vertical: true)
             }
+            downloadSourcePicker
             gameSection
             languageSection.disabled(launcher.downloadingGame || launcher.downloadingOFS)
             modSection.disabled(launcher.downloadingGame || launcher.downloadingPack)
@@ -1430,6 +1456,12 @@ private struct LauncherView: View {
                 go(.welcome)
             }.buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.busy)
         }
+    }
+
+    private var downloadSourcePicker: some View {
+        Picker(ui.t("Download source", "Источник загрузки"), selection: $launcher.downloadSource) {
+            ForEach(DownloadSource.allCases) { Text($0.title(ui)).tag($0) }
+        }.frame(maxWidth: 350).disabled(launcher.downloadingGame || launcher.downloadingOFS)
     }
 
     private var gameSection: some View {
@@ -1773,7 +1805,7 @@ private struct LauncherView: View {
                         .lineLimit(1).truncationMode(.middle).help(ofs.path)
                 }
             } else if !launcher.downloadingOFS {
-                Text(ui.t("Optional total conversion mod. Check the box or click Download Mod to install from Yandex Disk without modifying base game files.",
+                Text(ui.t("Optional total conversion mod. Check the box or click Download Mod to install without modifying base game files.",
                           "Опциональный глобальный мод. Поставьте галочку или нажмите «Скачать мод» для загрузки с Яндекс Диска без изменения файлов игры."))
                     .foregroundStyle(tone.fog).lineLimit(2)
             }

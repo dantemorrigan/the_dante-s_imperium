@@ -16,6 +16,7 @@ import (
 	"hash/crc32"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -325,6 +326,7 @@ type launcherSettings struct {
 	SetupPage      string
 	Theme          string
 	ControlProfile string
+	DownloadSource string
 	PackDetached   bool
 	OFSDetached    bool
 }
@@ -594,6 +596,9 @@ $prefs = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $prefs.Launch = $false
 if (-not $prefs.PSObject.Properties['SetupPage']) { $prefs | Add-Member NoteProperty SetupPage '' }
 if (-not $prefs.PSObject.Properties['Theme']) { $prefs | Add-Member NoteProperty Theme '' }
+if (-not $prefs.PSObject.Properties['DownloadSource']) { $prefs | Add-Member NoteProperty DownloadSource 'auto' }
+$sourceValues = @('auto','yandex','google')
+if ($prefs.DownloadSource -notin $sourceValues) { $prefs.DownloadSource = 'auto' }
 if ($prefs.Theme -ne 'light') { $prefs.Theme = 'dark' }
 if (-not $prefs.PSObject.Properties['ControlProfile']) { $prefs | Add-Member NoteProperty ControlProfile 'modern' }
 if ($prefs.ControlProfile -ne 'classic') { $prefs.ControlProfile = 'modern' }
@@ -624,7 +629,7 @@ $copy = @{
     removeAsk='Move only the launcher-installed game files to the Recycle Bin? Saves and language packs will stay.';
     removed='Downloaded game files moved to the Recycle Bin.'; removeFailed='Game files could not be moved to the Recycle Bin.';
 
-    dlResolve='Contacting Yandex Disk…'; dlDownload='Downloading'; dlVerify='Verifying checksum…'; dlExtract='Extracting';
+    dlResolve='Connecting to download source…'; dlMirror='Trying Google Drive…'; dlDownload='Downloading'; dlVerify='Verifying checksum…'; dlExtract='Extracting';
     dlDoneGame='Game installed. Choose the language and press Launch.'; dlDoneRu='Russian pack installed.';
     dlDoneOfs='Operation Firestorm installed. Press Launch to play.';
     ofsCheck='Operation Firestorm (Alpha 0.3.18 · EN only)';
@@ -656,7 +661,7 @@ $copy = @{
     removeAsk='Переместить в корзину файлы, скачанные лаунчером? Сохранения и языковые пакеты останутся.';
     removed='Скачанные файлы игры перемещены в корзину.'; removeFailed='Не удалось переместить файлы в корзину.';
 
-    dlResolve='Подключение к Яндекс Диску…'; dlDownload='Загрузка'; dlVerify='Проверка контрольной суммы…'; dlExtract='Распаковка';
+    dlResolve='Подключение к источнику загрузки…'; dlMirror='Пробуем Google Диск…'; dlDownload='Загрузка'; dlVerify='Проверка контрольной суммы…'; dlExtract='Распаковка';
     dlDoneGame='Игра установлена. Выбери язык и нажми «Запустить».'; dlDoneRu='Русский пакет установлен.';
     dlDoneOfs='Operation Firestorm установлен. Нажми «Запустить».';
     ofsCheck='Operation Firestorm (Alpha 0.3.18 · только EN)';
@@ -902,6 +907,8 @@ $themeCombo = New-Combo 0 0
 $controlProfileLabel = New-Label 0 0 215 24
 $controlProfileCombo = New-Combo 0 0
 $controlProfileHint = New-Label 0 0 340 48
+$sourceLabel = New-Label 0 0 300 24
+$sourceCombo = New-Combo 0 0
 $fullscreenButton = New-Button 0 0 240
 $againButton = New-Button 0 0 240
 $verifyButton = New-Button 0 0 168
@@ -1026,6 +1033,10 @@ $verifyButton.Add_Click({
   $v = $lex[$prefs.UILanguage]
   $dlStatus.Text = if (Game-Ready) { $v.checked } else { $v.checkBad }
   Refresh-Paths
+})
+$sourceCombo.Add_SelectedIndexChanged({
+  if ($script:sourceRendering -or $sourceCombo.SelectedIndex -lt 0) { return }
+  $prefs.DownloadSource = $sourceValues[$sourceCombo.SelectedIndex]
 })
 $themeCombo.Add_SelectedIndexChanged({
   if ($script:themeRendering -or $themeCombo.SelectedIndex -lt 0) { return }
@@ -1178,6 +1189,23 @@ function Render-Page {
       Position-Control $controlProfileCombo $left ($y+25) 215 30
       Position-Control $controlProfileHint ($left+232) ($y+17) ($width-232) 48
       $y+=76
+    }
+    if ($script:page -in @('files','firestorm','settings')) {
+      $sourceLabel.Text = if ($prefs.UILanguage -eq 'ru') { 'Источник загрузки' } else { 'Download source' }
+      $script:sourceRendering = $true
+      try {
+        $sourceCombo.Items.Clear()
+        if ($prefs.UILanguage -eq 'ru') {
+          [void]$sourceCombo.Items.AddRange(@('Авто (Яндекс → Google)','Яндекс Диск','Google Диск'))
+        } else {
+          [void]$sourceCombo.Items.AddRange(@('Auto (Yandex → Google)','Yandex Disk','Google Drive'))
+        }
+        $sourceCombo.SelectedIndex = [Array]::IndexOf($sourceValues, $prefs.DownloadSource)
+      } finally { $script:sourceRendering = $false }
+      Position-Control $sourceLabel $left $y 280 23
+      Position-Control $sourceCombo $left ($y+25) 280 30
+      $sourceCombo.Enabled = -not $script:dlProc
+      $y+=67
     }
     if ($script:page -in @('files','settings')) {
       Position-Control $genLabel $left $y ($width-150) 23
@@ -1440,6 +1468,7 @@ $script:dlKind = ''
 $dlTimer = New-Object Windows.Forms.Timer
 $dlTimer.Interval = 200
 function Set-DlBusy([bool]$busy) {
+  $sourceCombo.Enabled = -not $busy
   $dlCancelButton.Enabled = $busy
   Refresh-Paths
 }
@@ -1482,6 +1511,7 @@ function Start-Download([string]$kind) {
   $psi = New-Object Diagnostics.ProcessStartInfo
   $psi.FileName = $env:IMPERIUM_LAUNCHER_EXE
   $psi.Arguments = $kind
+  $psi.EnvironmentVariables["IMPERIUM_DOWNLOAD_SOURCE"] = $prefs.DownloadSource
   $psi.UseShellExecute = $false
   $psi.CreateNoWindow = $true
   $script:dlCancelled = $false
@@ -1509,7 +1539,7 @@ function Show-Progress($s) {
   } elseif ($s.type -eq 'stage') {
     $dlProgress.Style = 'Marquee'
     $dlStatus.Text = switch ($s.stage) {
-      'verify' { $t.dlVerify } 'extract' { $t.dlExtract } 'resolve' { $t.dlResolve } default { $t.dlDownload }
+      'verify' { $t.dlVerify } 'extract' { $t.dlExtract } 'resolve' { $t.dlResolve } 'mirror' { $t.dlMirror } default { $t.dlDownload }
     }
   }
 }
@@ -1704,7 +1734,7 @@ func windowsMapsDir(profile string) (string, error) {
 	return filepath.Join(settings.Documents, leaf, "Maps"), nil
 }
 
-// --- Game data download from a public Yandex Disk share ---------------------
+// --- Game data downloads from pinned primary and mirror archives ------------
 // Pinned by exact size + SHA-256 advertised by the public API. Override the
 // source without a rebuild via IMPERIUM_GAME_SHARE_URL (custom shares are
 // verified against their own advertised metadata).
@@ -1713,6 +1743,7 @@ const gamePackName = "cnc.zip"
 const gamePackSize int64 = 1820917523
 const gamePackSHA = "7cc46b5ba7fecedbfd34ba4b9f0a4177e75a3af696f0f4cb36d74719de471113"
 const gamePackShareURL = "https://disk.yandex.ru/d/fCwgj7L-153EYQ"
+const gamePackDriveID = "1_VdvXu8AZ2Mm5U-_DTut5j0-5YncTU3r"
 
 // Operation Firestorm Alpha 0.3.18 (ENG) from a public Yandex Disk share.
 // Pinned by exact size + SHA-256 once published; override via IMPERIUM_OFS_SHARE_URL.
@@ -1720,6 +1751,7 @@ const ofsPackName = "OFS_Alpha_0_3_18_EN.zip"
 const ofsPackSize int64 = 760381400
 const ofsPackSHA = "5c443feb2cb540eaa3619b9accad17b0839619dbd2eec9acc872aa9bde46ed66"
 const ofsPackShareURL = "https://disk.yandex.ru/d/-DKe-U7Enj9vUQ"
+const ofsPackDriveID = "1CnOwn3gFhR9hgumsSvs0L3Yg8qFKRU21"
 
 var ofsRequiredArchives = []string{
 	"!OFS_ALPHA_ini.big",
@@ -1733,6 +1765,8 @@ var ofsRequiredArchives = []string{
 }
 
 var errRangeReset = errors.New("stale partial download")
+var errArchiveChecksum = errors.New("game archive checksum mismatch")
+var errArchiveSource = errors.New("archive source unavailable")
 
 func yandexAPIHost(u *url.URL) bool {
 	return u.Scheme == "https" && u.User == nil && strings.EqualFold(u.Hostname(), "cloud-api.yandex.net")
@@ -1745,16 +1779,32 @@ func yandexCDNHost(u *url.URL) bool {
 			h == "yadi.sk" || strings.HasSuffix(h, ".yadi.sk"))
 }
 
+func googleDriveHost(u *url.URL) bool {
+	h := strings.ToLower(u.Hostname())
+	return u.Scheme == "https" && u.User == nil && (u.Port() == "" || u.Port() == "443") &&
+		(h == "drive.google.com" || h == "drive.usercontent.google.com")
+}
+
+func googleDriveDownloadURL(id string) string {
+	q := url.Values{"id": {id}, "export": {"download"}, "confirm": {"t"}}
+	return "https://drive.usercontent.google.com/download?" + q.Encode()
+}
+
 func yandexClient() *http.Client {
+	return archiveClient(func(u *url.URL) bool { return yandexCDNHost(u) || yandexAPIHost(u) })
+}
+
+func archiveClient(trusted func(*url.URL) bool) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second,
 			IdleConnTimeout:       90 * time.Second,
 		},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) > 5 || !(yandexCDNHost(r.URL) || yandexAPIHost(r.URL)) {
+			if len(via) > 5 || !trusted(r.URL) {
 				return errors.New("unexpected download redirect")
 			}
 			return nil
@@ -1785,7 +1835,7 @@ func (s *statusWriter) emit(st downloadStatus) {
 	if s == nil || s.path == "" {
 		return
 	}
-	if st.Type != "done" && st.Type != "error" && time.Since(s.last) < 150*time.Millisecond {
+	if st.Type != "done" && st.Type != "error" && st.Stage != "mirror" && time.Since(s.last) < 150*time.Millisecond {
 		return
 	}
 	s.last = time.Now()
@@ -1841,7 +1891,9 @@ func ofsShareURL() string {
 }
 
 func yandexGet(cl *http.Client, apiURL string, limit int64, out any) error {
-	req, e := http.NewRequest("GET", apiURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	req, e := http.NewRequestWithContext(ctx, "GET", apiURL, nil)
 	if e != nil {
 		return e
 	}
@@ -1958,7 +2010,19 @@ func fetchGameRange(cl *http.Client, link func() (string, error), part string, o
 		off = 0 // server ignored Range: restart from the beginning
 	case resume:
 	default:
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusRequestTimeout {
+			return fmt.Errorf("%w: HTTP %d", errArchiveSource, resp.StatusCode)
+		}
 		return fmt.Errorf("download HTTP %d", resp.StatusCode)
+	}
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return fmt.Errorf("%w: provider returned a web page instead of the archive", errArchiveSource)
+	}
+	if resume && resp.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", off, size-1, size) {
+		return errRangeReset
+	}
+	if resp.ContentLength >= 0 && resp.ContentLength != size-off {
+		return fmt.Errorf("%w: provider returned an unexpected archive size", errArchiveSource)
 	}
 	f, e := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0644)
 	if e != nil {
@@ -2001,6 +2065,9 @@ func fetchGameRange(cl *http.Client, link func() (string, error), part string, o
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
+			if int64(n) > size-total {
+				return errors.New("archive exceeds the expected size")
+			}
 			if _, e := f.Write(buf[:n]); e != nil {
 				return e
 			}
@@ -2055,14 +2122,25 @@ func verifyFileSHA(path string, size int64, sha string, st *statusWriter) error 
 		return fmt.Errorf("unexpected game archive size: got %d, want %d", done, size)
 	}
 	if got := fmt.Sprintf("%x", h.Sum(nil)); !strings.EqualFold(got, sha) {
-		return errors.New("game archive checksum mismatch")
+		return errArchiveChecksum
 	}
 	return nil
 }
 
 func downloadGameArchiveWith(cl *http.Client, link func() (string, error), size int64, sha, dst string, st *statusWriter) error {
-	if info, e := os.Stat(dst); e == nil && info.Size() == size {
-		return nil
+	if info, e := os.Lstat(dst); e == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("archive destination is not a regular file")
+		}
+		if info.Size() == size {
+			st.emit(downloadStatus{Type: "stage", Stage: "verify", Total: size})
+			if e := verifyFileSHA(dst, size, sha, st); e == nil {
+				return nil
+			}
+		}
+		if e := os.Remove(dst); e != nil {
+			return e
+		}
 	}
 	part := dst + ".part"
 	if info, e := os.Stat(part); e == nil && info.Size() > size {
@@ -2081,6 +2159,10 @@ func downloadGameArchiveWith(cl *http.Client, link func() (string, error), size 
 		e = fetchGameRange(cl, link, part, off, size, st)
 		if e == nil {
 			break
+		}
+		var fsErr *os.PathError
+		if errors.Is(e, errArchiveSource) || errors.As(e, &fsErr) {
+			return e
 		}
 		if errors.Is(e, errRangeReset) {
 			_ = os.Remove(part)
@@ -2522,6 +2604,65 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 	return nil
 }
 
+// Only the built-in shares have known byte-identical mirrors. Developer
+// overrides keep their existing metadata verification and never switch packs.
+func downloadWithMirror(primary, mirror func() error, st *statusWriter) error {
+	err := primary()
+	if err == nil || mirror == nil {
+		return err
+	}
+	var fsErr *os.PathError
+	if errors.As(err, &fsErr) {
+		return err // A different provider can't fix a local filesystem error.
+	}
+	st.emit(downloadStatus{Type: "stage", Stage: "mirror"})
+	if mirrorErr := mirror(); mirrorErr != nil {
+		return fmt.Errorf("Yandex Disk: %v; Google Drive: %v", err, mirrorErr)
+	}
+	return nil
+}
+
+func downloadUsingSource(source string, primary, mirror func() error, st *statusWriter) error {
+	switch source {
+	case "google":
+		st.emit(downloadStatus{Type: "stage", Stage: "mirror"})
+		return mirror()
+	case "yandex":
+		return primary()
+	default:
+		return downloadWithMirror(primary, mirror, st)
+	}
+}
+
+func downloadSharedArchive(share, defaultShare, driveID, dst string, pinnedSize int64, pinnedSHA string,
+	resolve func(*http.Client, string) (int64, string, error), st *statusWriter) error {
+	primary := func() error {
+		cl := yandexClient()
+		size, sha, err := resolve(cl, share)
+		if err != nil {
+			return err
+		}
+		return downloadGameArchiveWith(cl, func() (string, error) { return yandexDirectLink(cl, share) }, size, sha, dst, st)
+	}
+	mirror := func() error {
+		cl := archiveClient(googleDriveHost)
+		link := func() (string, error) { return googleDriveDownloadURL(driveID), nil }
+		err := downloadGameArchiveWith(cl, link, pinnedSize, pinnedSHA, dst, st)
+		if errors.Is(err, errArchiveChecksum) {
+			// A partial from the primary may contain invalid bytes. The
+			// verifier removed it; retry from zero once with the pinned mirror.
+			err = downloadGameArchiveWith(cl, link, pinnedSize, pinnedSHA, dst, st)
+		}
+		return err
+	}
+	st.emit(downloadStatus{Type: "stage", Stage: "resolve"})
+	source := os.Getenv("IMPERIUM_DOWNLOAD_SOURCE")
+	if share != defaultShare && source != "google" {
+		return primary() // No automatic mirror for a developer-supplied share.
+	}
+	return downloadUsingSource(source, primary, mirror, st)
+}
+
 func runGameDownload(st *statusWriter) error {
 	root, err := gameDownloadRoot()
 	if err != nil {
@@ -2530,16 +2671,9 @@ func runGameDownload(st *statusWriter) error {
 	if e := os.MkdirAll(root, 0755); e != nil {
 		return e
 	}
-	cl := yandexClient()
-	share := gameShareURL()
-	st.emit(downloadStatus{Type: "stage", Stage: "resolve"})
-	size, sha, e := resolveGamePack(cl, share)
-	if e != nil {
-		return e
-	}
 	archive := filepath.Join(root, gamePackName)
-	link := func() (string, error) { return yandexDirectLink(cl, share) }
-	if e := downloadGameArchiveWith(cl, link, size, sha, archive, st); e != nil {
+	if e := downloadSharedArchive(gameShareURL(), gamePackShareURL, gamePackDriveID, archive,
+		gamePackSize, gamePackSHA, resolveGamePack, st); e != nil {
 		return e
 	}
 	st.emit(downloadStatus{Type: "stage", Stage: "extract"})
@@ -2569,16 +2703,9 @@ func runOFSDownload(st *statusWriter) error {
 	if e := os.MkdirAll(root, 0755); e != nil {
 		return e
 	}
-	cl := yandexClient()
-	share := ofsShareURL()
-	st.emit(downloadStatus{Type: "stage", Stage: "resolve"})
-	size, sha, e := resolveOFSPack(cl, share)
-	if e != nil {
-		return e
-	}
 	archive := filepath.Join(root, ofsPackName)
-	link := func() (string, error) { return yandexDirectLink(cl, share) }
-	if e := downloadGameArchiveWith(cl, link, size, sha, archive, st); e != nil {
+	if e := downloadSharedArchive(ofsShareURL(), ofsPackShareURL, ofsPackDriveID, archive,
+		ofsPackSize, ofsPackSHA, resolveOFSPack, st); e != nil {
 		return e
 	}
 	st.emit(downloadStatus{Type: "stage", Stage: "extract"})

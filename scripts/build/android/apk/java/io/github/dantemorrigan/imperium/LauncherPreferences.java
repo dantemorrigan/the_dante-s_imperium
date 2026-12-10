@@ -46,6 +46,12 @@ final class LauncherPreferences {
     void controlProfile(LauncherControlProfile profile) {
         preferences.edit().putString("control-profile", profile.id()).apply();
     }
+    String downloadSource() {
+        String source = preferences.getString("archive-download-source", "auto");
+        return "google".equals(source) || "yandex".equals(source) ? source : "auto";
+    }
+    void downloadSource(String source) { preferences.edit().putString("archive-download-source", source).apply(); }
+
     boolean lightTheme() { return preferences.getBoolean("launcher-light-theme", false); }
     void lightTheme(boolean enabled) { preferences.edit().putBoolean("launcher-light-theme", enabled).apply(); }
     boolean fullscreen() { return preferences.getBoolean("launcher-fullscreen", false); }

@@ -187,6 +187,7 @@ public final class GameDownloadService extends Service {
             Files.deleteIfExists(status.toPath());
             ProcessBuilder command = new ProcessBuilder(exe.getAbsolutePath(), isOFS ? "--download-ofs" : "--download-game");
             command.environment().put(isOFS ? "IMPERIUM_OFS_DATA_DIR" : "IMPERIUM_GAME_DATA_DIR", root.getAbsolutePath());
+            command.environment().put("IMPERIUM_DOWNLOAD_SOURCE", preferences.downloadSource());
             command.environment().put("IMPERIUM_STATUS_FILE", status.getAbsolutePath());
             command.redirectOutput(new File("/dev/null"));
             command.redirectError(new File("/dev/null"));
@@ -204,6 +205,7 @@ public final class GameDownloadService extends Service {
                         switch (update.optString("stage")) {
                             case "download": stage = isOFS ? OFS_DOWNLOADING : GAME_DOWNLOADING; break;
                             case "verify": stage = GAME_VERIFYING; break;
+                            case "mirror": stage = DOWNLOAD_MIRROR; break;
                             case "extract": stage = isOFS ? OFS_EXTRACTING : GAME_EXTRACTING; break;
                             default: stage = GAME_CONNECTING;
                         }
