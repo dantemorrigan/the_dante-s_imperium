@@ -648,7 +648,7 @@ $form.Add_Shown({
     $settingsButton.PerformClick()
     if (-not $controlProfileCombo.Visible -or $controlProfileCombo.Text -ne 'Modern') { throw 'Modern profile is not the Settings default' }
     if (-not $updateAuto.Visible -or -not $updateAuto.Checked -or $updateChannel.SelectedIndex -ne 0) { throw 'Launcher update defaults missing in Settings' }
-    if ($script:updateCalls -notcontains 'stage:True:stable') { throw 'No background update on launch' }
+    if ($script:updateCalls -notcontains 'check:True:stable') { throw 'No background update on launch' }
     $updateAuto.Checked=$false
     $updateChannel.SelectedIndex=1
     $updateCheckButton.PerformClick()
