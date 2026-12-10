@@ -11,7 +11,14 @@ mkdir -p "$fonts"
 cp "$root"/assets/fonts/{arial.ttf,arialbold.ttf,couriernew.ttf,LICENSE.liberation} "$fonts/"
 cp "$root"/assets/launcher-fonts/{RussoOne-Regular.ttf,LICENSE.russoone} "$fonts/"
 xcrun swiftc -parse-as-library -O -target arm64-apple-macos15.0 \
-    "$script_dir/ImperiumLauncher.swift" -o "$dst/ImperiumLauncher"
+    "$script_dir/ImperiumLauncher.swift" "$script_dir/ImperiumUpdates.swift" -o "$dst/ImperiumLauncher"
+if [[ -n "${IMPERIUM_RELEASE_TAG:-}" ]]; then
+    if [[ ! "$IMPERIUM_RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+        echo "IMPERIUM_RELEASE_TAG must be a version tag (for example v1.2.0 or v1.2.0-pre.3)." >&2
+        exit 1
+    fi
+    printf '%s\n' "$IMPERIUM_RELEASE_TAG" > "$dst/../Resources/ImperiumReleaseTag.txt"
+fi
 release_dir="$script_dir/../release"
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 "${GO:-go}" build -trimpath \
     -o "$dst/ImperiumGameDownloader" "$release_dir/imperium-launch.go"

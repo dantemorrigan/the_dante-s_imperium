@@ -450,6 +450,91 @@ private enum LauncherPage: Int, Hashable {
 
 @MainActor private final class Launcher: ObservableObject {
     @Published var page: LauncherPage
+    private let installedUpdateTag = MacLauncherUpdates.installedTag()
+    private let updateFolder = launcherSupport.appendingPathComponent("Launcher Updates", isDirectory: true)
+    @Published var autoUpdates: Bool {
+        didSet {
+            prefs.set(autoUpdates, forKey: "launcherAutoUpdates.v1")
+            if autoUpdates { checkForUpdates(background: true) }
+            else { stopUpdateWork() }
+        }
+    }
+    @Published var updateChannel: MacUpdateChannel {
+        didSet {
+            prefs.set(updateChannel.rawValue, forKey: "launcherUpdateChannel.v1")
+            stopUpdateWork()
+            updateStatus = .idle
+            if autoUpdates { checkForUpdates(background: true) }
+        }
+    }
+    @Published private(set) var updateStatus: UpdateStatus = .idle
+    private var updateWork: Task<Void, Never>?
+    private var updateGeneration = 0
+
+    enum UpdateStatus {
+        case idle, checking, current, available(MacUpdateCandidate), downloading(MacUpdateCandidate)
+        case staged(MacUpdateCandidate, URL), failed(MacUpdateError)
+        var busy: Bool {
+            switch self { case .checking, .downloading: true; default: false }
+        }
+    }
+
+    var installedRelease: String? { installedUpdateTag }
+
+    func stopUpdateWork() {
+        updateGeneration += 1
+        updateWork?.cancel()
+        updateWork = nil
+        if updateStatus.busy { updateStatus = .idle }
+    }
+
+    func checkForUpdates(background: Bool = false) {
+        guard !updateStatus.busy, !background || autoUpdates else { return }
+        guard let installedUpdateTag else {
+            if !background { updateStatus = .failed(.notVersioned) }
+            return
+        }
+        let generation = updateGeneration
+        let channel = updateChannel
+        updateStatus = .checking
+        updateWork = Task {
+            do {
+                let found = try await MacLauncherUpdates.check(installedTag: installedUpdateTag, channel: channel)
+                guard !Task.isCancelled, generation == updateGeneration else { return }
+                if let found {
+                    if let file = try? await MacLauncherUpdates.existingArchive(found, root: updateFolder) {
+                        guard !Task.isCancelled, generation == updateGeneration else { return }
+                        updateStatus = .staged(found, file)
+                    } else {
+                        guard !Task.isCancelled, generation == updateGeneration else { return }
+                        updateStatus = .available(found)
+                    }
+                } else {
+                    updateStatus = .current
+                }
+            } catch {
+                guard !Task.isCancelled, generation == updateGeneration else { return }
+                updateStatus = .failed((error as? MacUpdateError) ?? .network)
+            }
+        }
+    }
+
+    func downloadUpdate(_ candidate: MacUpdateCandidate) {
+        guard !updateStatus.busy else { return }
+        let generation = updateGeneration
+        updateStatus = .downloading(candidate)
+        updateWork = Task {
+            do {
+                let file = try await MacLauncherUpdates.stage(candidate, root: updateFolder)
+                guard !Task.isCancelled, generation == updateGeneration else { return }
+                updateStatus = .staged(candidate, file)
+            } catch {
+                guard !Task.isCancelled, generation == updateGeneration else { return }
+                updateStatus = .failed((error as? MacUpdateError) ?? .network)
+            }
+        }
+    }
+
     @Published var showModRemoval = false
     @Published var showGameFiles = false
     @Published var pendingGameRemoval: ManagedGameCopy?
@@ -529,6 +614,11 @@ private enum LauncherPage: Int, Hashable {
     init(extras: [String], prefs: UserDefaults = .standard) {
         self.extras = extras.filter { $0 != "--launcher-setup-preview" }
         self.prefs = prefs
+        autoUpdates = prefs.object(forKey: "launcherAutoUpdates.v1") as? Bool ?? true
+        let defaultChannel: MacUpdateChannel = MacLauncherUpdates.installedTag()
+            .flatMap(MacUpdateVersion.init)?.prerelease.isEmpty == false ? .previews : .stable
+        updateChannel = prefs.string(forKey: "launcherUpdateChannel.v1").flatMap(MacUpdateChannel.init(rawValue:)) ?? defaultChannel
+
         let established = Edition.allCases.allSatisfy {
             prefs.string(forKey: "originalGameFolder." + $0.rawValue) != nil
         }
@@ -1301,6 +1391,16 @@ private struct LauncherView: View {
                 tool(ui.t("Home", "Главная"), "house", .home)
                 tool("FAQ", "questionmark.circle", .faq)
                 tool(ui.t("Settings", "Настройки"), "gearshape", .settings)
+                if page != .settings {
+                    switch launcher.updateStatus {
+                    case .available, .staged:
+                        Button { go(.settings) } label: { Image(systemName: "arrow.down.circle.fill") }
+                            .buttonStyle(TacticalButton(prominent: true, tone: tone))
+                            .help(ui.t("Update available", "Доступно обновление"))
+                            .accessibilityLabel(ui.t("Update available", "Доступно обновление"))
+                    default: EmptyView()
+                    }
+                }
             }
         }.padding(.horizontal, 22).padding(.vertical, 9)
         .background(tone.base.opacity(0.93))
@@ -1448,6 +1548,7 @@ private struct LauncherView: View {
                 Text(launcher.controls.help(ui)).font(LauncherTypography.body.at(13))
                     .foregroundStyle(tone.fog).fixedSize(horizontal: false, vertical: true)
             }
+            updateSection
             downloadSourcePicker
             gameSection
             languageSection.disabled(launcher.downloadingGame || launcher.downloadingOFS)
@@ -1455,6 +1556,74 @@ private struct LauncherView: View {
             Button(ui.t("Run first-time setup again", "Пройти первичную настройку заново")) {
                 go(.welcome)
             }.buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.busy)
+        }
+    }
+
+    private var updateSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label(ui.t("Updates", "Обновления"), systemImage: "arrow.clockwise.circle")
+                .font(LauncherTypography.strong.at(16)).foregroundStyle(tone.ink).accessibilityAddTraits(.isHeader)
+            if let installed = launcher.installedRelease {
+                Text(ui.t("Installed: ", "Установлено: ") + installed)
+                    .font(LauncherTypography.body.at(13)).foregroundStyle(tone.fog)
+            }
+            Toggle(ui.t("Automatically check at startup", "Автоматически проверять обновления при запуске"),
+                   isOn: $launcher.autoUpdates)
+            Picker(ui.t("Update channel", "Канал обновлений"), selection: $launcher.updateChannel) {
+                Text(ui.t("Stable releases", "Только релизы")).tag(MacUpdateChannel.stable)
+                Text(ui.t("Stable and previews", "Релизы и пре-релизы")).tag(MacUpdateChannel.previews)
+            }.frame(maxWidth: 455)
+            HStack(spacing: 10) {
+                Button(ui.t("Check for updates", "Проверить обновления")) { launcher.checkForUpdates() }
+                    .buttonStyle(TacticalButton(prominent: false, tone: tone)).disabled(launcher.updateStatus.busy)
+                if launcher.updateStatus.busy { ProgressView().controlSize(.small) }
+                if case .available(let candidate) = launcher.updateStatus {
+                    Button(ui.t("Download update", "Скачать обновление")) { launcher.downloadUpdate(candidate) }
+                        .buttonStyle(TacticalButton(prominent: true, tone: tone))
+                }
+                if case .staged(_, let file) = launcher.updateStatus {
+                    Button(ui.t("Show update in Finder", "Показать обновление в Finder")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([file])
+                    }.buttonStyle(TacticalButton(prominent: true, tone: tone))
+                }
+            }
+            Text(updateMessage)
+                .font(LauncherTypography.body.at(13)).foregroundStyle(tone.fog)
+                .fixedSize(horizontal: false, vertical: true)
+            if case .failed = launcher.updateStatus {
+                Link(ui.t("GitHub releases", "Релизы на GitHub"), destination: MacLauncherUpdates.releasesURL)
+            }
+        }
+        .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+        .background(tone.panel, in: RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(tone.line))
+    }
+
+    private var updateMessage: String {
+        switch launcher.updateStatus {
+        case .idle:
+            return ui.t("Updates don't replace your game files or settings.", "Обновления не заменяют файлы игры и настройки.")
+        case .checking:
+            return ui.t("Checking GitHub…", "Проверяем GitHub…")
+        case .current:
+            return ui.t("No newer version on this channel.", "На этом канале нет более новой версии.")
+        case .available(let candidate):
+            return ui.t("Update available: ", "Доступно обновление: ") + candidate.tag
+        case .downloading(let candidate):
+            return ui.t("Downloading and verifying ", "Скачиваем и проверяем ") + candidate.tag + "…"
+        case .staged(let candidate, _):
+            return candidate.tag + " · " + ui.t(
+                "Downloaded and verified. Quit Imperium, then open the ZIP in Finder and replace the old app. Game files and settings stay in place.",
+                "Архив скачан и проверен. Закройте Imperium, затем откройте ZIP в Finder и замените старое приложение. Файлы игры и настройки сохранятся.")
+        case .failed(.notVersioned):
+            return ui.t("This local build has no release version. Install a tagged release to use updates.",
+                        "У локальной сборки нет номера релиза. Для обновлений нужна сборка с номером релиза.")
+        case .failed(.unableToVerify), .failed(.invalidMetadata):
+            return ui.t("Update could not be verified and was not installed. Try again later.",
+                        "Не удалось проверить обновление. Оно не установлено. Попробуйте позже.")
+        case .failed(.network):
+            return ui.t("Couldn't reach GitHub or save the download. Check the connection and free space, then retry.",
+                        "Не удалось связаться с GitHub или сохранить загрузку. Проверьте соединение и место на диске.")
         }
     }
 
@@ -1888,9 +2057,11 @@ private struct LauncherView: View {
         launcher.window = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        launcher.checkForUpdates(background: true)
     }
     func applicationDidBecomeActive(_ notification: Notification) { launcher.refreshGameFiles() }
     func applicationWillTerminate(_ notification: Notification) {
+        launcher.stopUpdateWork()
         launcher.cancelPackDownload()
         launcher.cancelGameDownload()
         launcher.cancelOFSDownload()
@@ -1911,6 +2082,11 @@ private struct LauncherView: View {
             guard modern.count == 5, modern.last == "-win",
                   classic.suffix(5) == ["-imperium-control-profile", "classic", "-mod", folder.path, "-win"] else { exit(1) }
             print("Mac launcher control-profile arguments verified")
+            return
+        }
+        if args == ["--verify-launcher-updates"] {
+            guard MacLauncherUpdates.verifySelfTests() else { exit(1) }
+            print("Mac launcher update version, trust and cache checks passed")
             return
         }
         if args == ["--verify-launcher-fonts"] { exit(LauncherTypography.verify() ? 0 : 1) }
