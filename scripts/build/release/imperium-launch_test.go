@@ -543,6 +543,9 @@ $form.Add_Shown({
     $settingsButton.PerformClick()
     if (-not $dlGameButton.Enabled -or $dlGameButton.Text -ne $copy.en.gameReady) { throw 'Missing Manage button' }
     $dlGameButton.PerformClick()
+    if (-not $sourceCombo.Visible -or $sourceCombo.SelectedIndex -ne 0) { throw 'Default source is not Auto' }
+    $sourceCombo.SelectedIndex=2
+    if ($prefs.DownloadSource -ne 'google') { throw 'Manual Drive source was not saved' }
     $themeCombo.SelectedIndex=1
     if ($prefs.Theme -ne 'light' -or $form.BackColor.ToArgb() -ne (Color 'base').ToArgb()) { throw 'Light palette was not applied' }
     $fullscreenButton.PerformClick()
@@ -552,6 +555,7 @@ $form.Add_Shown({
     if ($script:page -ne 'faq' -or $faqPanel.Text -notmatch 'UDP 8086 and 8088') { throw 'English FAQ missing' }
     $homeButton.PerformClick(); $settingsButton.PerformClick()
     $uiCombo.SelectedIndex=1
+    if ($sourceLabel.Text -ne 'Источник загрузки' -or $sourceCombo.SelectedIndex -ne 2) { throw 'Source selection was lost after translating' }
     $faqButton.PerformClick()
     if ($faqPanel.Text -notmatch 'Кроссплей') { throw 'Russian FAQ missing' }
     $homeButton.PerformClick(); $settingsButton.PerformClick()
@@ -560,7 +564,7 @@ $form.Add_Shown({
     $againButton.PerformClick()
     if ($script:page -ne 'welcome' -or -not $uiCombo.Visible) { throw 'Language choice missing at welcome' }
     $nextButton.PerformClick()
-    if ($script:page -ne 'files' -or $nextButton.Enabled) { throw 'Missing folders did not block the wizard' }
+    if ($script:page -ne 'files' -or $nextButton.Enabled -or -not $sourceCombo.Visible) { throw 'Missing folders did not block the wizard' }
     $prefs.Generals=$savedGen; $prefs.ZeroHour=$savedZH
     Refresh-Paths
     foreach ($expected in @('russian','firestorm','finish','home')) {
@@ -659,5 +663,135 @@ func TestLauncherArgsOFSEnabledOmitsRussianPack(t *testing.T) {
 	}
 	if strings.Contains(joined, "-imperium-language-pack") {
 		t.Fatalf("expected Russian language pack to be omitted when OFS is enabled, got %v", args)
+	}
+}
+
+func TestArchiveMirrorRecoversFromPrimaryErrors(t *testing.T) {
+	payload := []byte("known archive")
+	sum := fmt.Sprintf("%x", sha256.Sum256(payload))
+	for _, failure := range []string{"403", "404", "429", "503", "html", "corrupt", "truncated"} {
+		t.Run(failure, func(t *testing.T) {
+			dst := filepath.Join(t.TempDir(), "pack.zip")
+			var mirrorUsed bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/mirror" {
+					mirrorUsed = true
+					if r.Header.Get("Range") == "bytes=3-" {
+						w.Header().Set("Content-Range", fmt.Sprintf("bytes 3-%d/%d", len(payload)-1, len(payload)))
+						w.WriteHeader(http.StatusPartialContent)
+						w.Write(payload[3:])
+						return
+					}
+					w.Write(payload)
+					return
+				}
+				switch failure {
+				case "html":
+					w.Header().Set("Content-Type", "text/html; charset=UTF-8")
+					w.Write(payload)
+				case "corrupt":
+					w.Write(bytes.Repeat([]byte{'x'}, len(payload)))
+				case "truncated":
+					w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+					w.Write(payload[:3])
+				default:
+					var status int
+					fmt.Sscan(failure, &status)
+					w.WriteHeader(status)
+				}
+			}))
+			defer srv.Close()
+			attempt := func(p string) func() error {
+				return func() error {
+					return downloadGameArchiveWith(srv.Client(), func() (string, error) { return srv.URL + p, nil },
+						int64(len(payload)), sum, dst, nil)
+				}
+			}
+			if err := downloadWithMirror(attempt("/primary"), attempt("/mirror"), nil); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(dst)
+			if err != nil || !bytes.Equal(got, payload) || !mirrorUsed {
+				t.Fatalf("mirror=%v archive=%q err=%v", mirrorUsed, got, err)
+			}
+		})
+	}
+}
+
+func TestArchiveMirrorKeepsSuccessfulPrimaryAndReportsDoubleFailure(t *testing.T) {
+	good := func() error { return nil }
+	fail := func() error { return fmt.Errorf("test connection failed") }
+	if err := downloadWithMirror(good, func() error { t.Fatal("mirror used after success"); return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadWithMirror(fail, fail, nil); err == nil || !strings.Contains(err.Error(), "Yandex Disk:") || !strings.Contains(err.Error(), "Google Drive:") {
+		t.Fatalf("want both provider errors, got %v", err)
+	}
+	if err := downloadWithMirror(fail, nil, nil); err == nil || strings.Contains(err.Error(), "Google Drive:") {
+		t.Fatalf("override must not use a mirror: %v", err)
+	}
+}
+
+func TestGoogleMirrorRedirectsStayOnTrustedHTTPS(t *testing.T) {
+	cl := archiveClient(googleDriveHost)
+	for _, tc := range []struct {
+		raw  string
+		want bool
+	}{
+		{googleDriveDownloadURL(gamePackDriveID), true},
+		{googleDriveDownloadURL(ofsPackDriveID), true},
+		{"https://drive.google.com/download", true},
+		{"http://drive.usercontent.google.com/download", false},
+		{"https://drive.usercontent.google.com.example.org/download", false},
+		{"https://drive.usercontent.google.com:8080/download", false},
+		{"https://user@drive.google.com/download", false},
+		{"https://accounts.google.com/download", false},
+	} {
+		req, err := http.NewRequest("GET", tc.raw, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cl.CheckRedirect(req, nil) == nil; got != tc.want {
+			t.Errorf("%s: allowed=%v, want %v", tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestCachedArchiveMustPassSHA(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "pack.zip")
+	if err := os.WriteFile(dst, []byte("bad"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("zip")) }))
+	defer srv.Close()
+	if err := downloadGameArchiveWith(srv.Client(), func() (string, error) { return srv.URL, nil }, 3,
+		fmt.Sprintf("%x", sha256.Sum256([]byte("zip"))), dst, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "zip" {
+		t.Fatalf("archive=%q err=%v", got, err)
+	}
+}
+
+func TestManualArchiveSourceNeverContactsOtherProvider(t *testing.T) {
+	unavailable := fmt.Errorf("unavailable")
+	for _, tc := range []struct {
+		setting string
+		want    string
+		fails   bool
+	}{
+		{"", "YG", false}, {"auto", "YG", false}, {"invalid", "YG", false},
+		{"yandex", "Y", true}, {"google", "G", false},
+	} {
+		t.Run(tc.setting, func(t *testing.T) {
+			var calls string
+			err := downloadUsingSource(tc.setting,
+				func() error { calls += "Y"; return unavailable },
+				func() error { calls += "G"; return nil }, nil)
+			if calls != tc.want || (err != nil) != tc.fails {
+				t.Fatalf("called %q, err=%v; want %q, fails=%v", calls, err, tc.want, tc.fails)
+			}
+		})
 	}
 }
