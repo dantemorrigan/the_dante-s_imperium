@@ -274,4 +274,3 @@ enum MacLauncherUpdates {
         return true
     }
 }
-
