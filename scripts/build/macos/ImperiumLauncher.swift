@@ -1,5 +1,6 @@
 // Native own-data launcher for Imperium Zero Hour. Build with build-zh-launcher.sh.
 import AppKit
+import CoreText
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -1039,12 +1040,74 @@ private struct GridBackdrop: View {
     }
 }
 
+// The stock menu uses Arial and Courier families for functional text.
+// Prefer the same OFL Liberation fonts as the engine, with a square Cyrillic-capable
+// display face for the launcher title. Desktop fallbacks remain readable.
+private enum LauncherTypography: CaseIterable {
+    case display, body, strong, technical
+
+    private var file: String {
+        switch self {
+        case .display: return "RussoOne-Regular"
+        case .body: return "arial"
+        case .strong: return "arialbold"
+        case .technical: return "couriernew"
+        }
+    }
+
+    private var postScriptName: String {
+        switch self {
+        case .display: return "RussoOne-Regular"
+        case .body: return "LiberationSans"
+        case .strong: return "LiberationSans-Bold"
+        case .technical: return "LiberationMono"
+        }
+    }
+
+    private static let registered: Set<LauncherTypography> = Set(allCases.filter { style in
+        guard let url = Bundle.main.url(forResource: style.file, withExtension: "ttf", subdirectory: "fonts") else {
+            return false
+        }
+        _ = CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        let font = CTFontCreateWithName(style.postScriptName as CFString, 13, nil)
+        return CTFontCopyPostScriptName(font) as String == style.postScriptName
+    })
+
+    func at(_ size: CGFloat) -> Font {
+        if Self.registered.contains(self) {
+            return .custom(postScriptName, size: size)
+        }
+        switch self {
+        case .display: return .system(size: size, weight: .black)
+        case .body: return .system(size: size)
+        case .strong: return .system(size: size, weight: .semibold)
+        case .technical: return .system(size: size, weight: .medium, design: .monospaced)
+        }
+    }
+
+    static func verify() -> Bool {
+        let sample = Array("ZERO HOUR ЛАУНЧЕР Настройка файлов игры Ёё Йй".utf16)
+        let available = registered
+        var verified = true
+        for style in allCases {
+            let font = CTFontCreateWithName(style.postScriptName as CFString, 13, nil)
+            var glyphs = Array(repeating: CGGlyph(0), count: sample.count)
+            let supported = available.contains(style) &&
+                CTFontCopyPostScriptName(font) as String == style.postScriptName &&
+                CTFontGetGlyphsForCharacters(font, sample, &glyphs, sample.count)
+            print("\(style.postScriptName): \(supported ? "Latin + Cyrillic OK" : "missing")")
+            verified = verified && supported
+        }
+        return verified
+    }
+}
+
 private struct TacticalButton: ButtonStyle {
     let prominent: Bool
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(LauncherTypography.strong.at(13))
             .padding(.horizontal, prominent ? 20 : 13)
             .padding(.vertical, prominent ? 11 : 8)
             .foregroundStyle(prominent && enabled ? Tone.base : (enabled ? Color.white : Tone.fog))
@@ -1068,15 +1131,15 @@ private struct LauncherView: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("THE DANTE’S IMPERIUM")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .font(LauncherTypography.technical.at(12))
                             .tracking(3).foregroundStyle(Tone.amber)
-                        Text("ZERO HOUR").font(.system(size: 36, weight: .black))
+                        Text("ZERO HOUR").font(LauncherTypography.display.at(37))
                             .tracking(1).foregroundStyle(.white)
-                        Text(ui.t("Original game data setup", "Настройка файлов игры")).font(.system(size: 13)).foregroundStyle(Tone.fog)
+                        Text(ui.t("Original game data setup", "Настройка файлов игры")).font(LauncherTypography.body.at(13)).foregroundStyle(Tone.fog)
                     }
                     Spacer()
                     Text(ui.t("MACOS  /  LAUNCHER", "MACOS  /  ЛАУНЧЕР"))
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .font(LauncherTypography.technical.at(10))
                         .tracking(1.2).foregroundStyle(Tone.fog)
                 }
                 Rectangle().fill(Tone.line).frame(height: 1).overlay(alignment: .leading) {
@@ -1141,10 +1204,10 @@ private struct LauncherView: View {
                          ? launcher.ofsDownloadStatus?.modText(ui) ?? ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
                          : launcher.message).lineLimit(2)
                     Spacer(minLength: 8)
-                    Text("\(launcher.ready)/2 " + ui.t("READY", "ГОТОВО")).font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    Text("\(launcher.ready)/2 " + ui.t("READY", "ГОТОВО")).font(LauncherTypography.technical.at(11))
                         .foregroundStyle(launcher.ready == 2 ? Tone.mint : Tone.fog)
                 }
-                .font(.system(size: 11))
+                .font(LauncherTypography.body.at(11))
                 .foregroundStyle(launcher.launchFailed ? Tone.red : Tone.fog)
                 .frame(minHeight: 28, alignment: .topLeading)
                 .accessibilityElement(children: .combine)
@@ -1161,8 +1224,8 @@ private struct LauncherView: View {
                 .font(.system(size: 18, weight: .semibold)).foregroundStyle(Tone.mint)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 13, weight: .bold)).foregroundStyle(Tone.mint)
-                Text(subtitle).font(.system(size: 11)).foregroundStyle(Color.white)
+                Text(title).font(LauncherTypography.strong.at(13)).foregroundStyle(Tone.mint)
+                Text(subtitle).font(LauncherTypography.body.at(11)).foregroundStyle(Color.white)
                     .lineLimit(1).truncationMode(.middle).help(subtitle)
             }
             Spacer(minLength: 8)
@@ -1176,7 +1239,7 @@ private struct LauncherView: View {
     private var filesSheet: some View {
         let managed = launcher.managedGameCopy
         return VStack(alignment: .leading, spacing: 14) {
-            Text(ui.t("Game Files", "Файлы игры")).font(.title2.bold())
+            Text(ui.t("Game Files", "Файлы игры")).font(LauncherTypography.display.at(21))
             ForEach(Edition.allCases) { edition in
                 if let path = launcher.checks[edition]?.directory {
                     filePath(edition.title, path: path)
@@ -1229,8 +1292,8 @@ private struct LauncherView: View {
     private func filePath(_ title: String, path: URL) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 12, weight: .semibold))
-                Text(path.path).font(.system(size: 11, design: .monospaced))
+                Text(title).font(LauncherTypography.strong.at(12))
+                Text(path.path).font(LauncherTypography.technical.at(11))
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
@@ -1266,7 +1329,7 @@ private struct LauncherView: View {
                 HStack(spacing: 9) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(ui.t("Russian game files", "Файлы русского языка"))
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                            .font(LauncherTypography.strong.at(12)).foregroundStyle(.white)
                         if launcher.downloadingPack {
                             Text(ui.t("Downloading from GitHub Release…", "Скачивание из GitHub Release…"))
                                 .foregroundStyle(Tone.amber).lineLimit(1)
@@ -1298,7 +1361,7 @@ private struct LauncherView: View {
                         .disabled(launcher.busy)
                 }
             }
-        }.font(.system(size: 11)).padding(12)
+        }.font(LauncherTypography.body.at(11)).padding(12)
             .background(Tone.panel, in: RoundedRectangle(cornerRadius: 9))
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Tone.line))
     }
@@ -1309,9 +1372,9 @@ private struct LauncherView: View {
                 Toggle(isOn: $launcher.enableOFS) {
                     HStack(spacing: 8) {
                         Text("Operation Firestorm")
-                            .font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                            .font(LauncherTypography.strong.at(13)).foregroundStyle(.white)
                         Text("ALPHA 0.3.18")
-                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .font(LauncherTypography.technical.at(10))
                             .foregroundStyle(Tone.amber)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Tone.base, in: RoundedRectangle(cornerRadius: 4))
@@ -1369,7 +1432,7 @@ private struct LauncherView: View {
                     .foregroundStyle(Tone.fog).lineLimit(2)
             }
         }
-        .font(.system(size: 11)).padding(12)
+        .font(LauncherTypography.body.at(11)).padding(12)
         .background(launcher.enableOFS && launcher.currentOFS != nil ? Tone.readyPanel : Tone.panel,
                     in: RoundedRectangle(cornerRadius: 9))
         .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(
@@ -1386,18 +1449,18 @@ private struct LauncherView: View {
         case .unselected: color = Tone.amber; status = ui.t("NEEDED", "НУЖНА ПАПКА")
         }
         return HStack(spacing: 14) {
-            Text(edition.number).font(.system(size: 11, weight: .semibold, design: .monospaced))
+            Text(edition.number).font(LauncherTypography.technical.at(11))
                 .foregroundStyle(Tone.amber).frame(width: 29, height: 32)
                 .background(Tone.base, in: RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 5) {
-                Text(edition.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                Text(check.detail(ui)).font(.system(size: 11))
+                Text(edition.title).font(LauncherTypography.strong.at(14)).foregroundStyle(.white)
+                Text(check.detail(ui)).font(LauncherTypography.body.at(11))
                     .foregroundStyle(Tone.fog).lineLimit(1).truncationMode(.middle).help(check.detail(ui))
             }.frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 4) {
                 Circle().fill(color).frame(width: 5, height: 5)
                 Text(status)
-            }.font(.system(size: 9, weight: .bold, design: .monospaced)).foregroundStyle(color)
+            }.font(LauncherTypography.technical.at(10)).foregroundStyle(color)
                 .fixedSize()
             Button { launcher.choose(edition) } label: {
                 Text(check.directory != nil ? ui.t("Change Folder", "Сменить папку") : ui.t("Choose Folder", "Выбрать папку"))
@@ -1440,6 +1503,7 @@ private struct LauncherView: View {
 @main private struct EntryPoint {
     @MainActor static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["--verify-launcher-fonts"] { exit(LauncherTypography.verify() ? 0 : 1) }
         // Used by smoke QA to exercise the exact read-only ownership check used before moving data.
         if args.first == "--verify-managed-game-copy" {
             guard args.count == 3 else {
