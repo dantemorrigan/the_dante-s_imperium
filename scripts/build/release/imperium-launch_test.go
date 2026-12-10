@@ -609,6 +609,84 @@ func TestWindowsUpdateSettingsPersist(t *testing.T) {
 		t.Fatalf("update settings not saved: %+v", s)
 	}
 }
+
+// Opt-in CI smoke: the real launcher child uses GitHub HTTPS to check both
+// channels and stages the Preview ZIP in a temporary Windows user cache.
+// The archive is never extracted and the installed launcher is unchanged.
+func TestWindowsUpdateLiveGitHub(t *testing.T) {
+	if runtime.GOOS != "windows" || os.Getenv("IMPERIUM_SMOKE_LIVE_UPDATES") != "true" {
+		t.Skip("requires opt-in Windows live update smoke")
+	}
+	work := t.TempDir()
+	candidate := filepath.Join(work, "Play Imperium.exe")
+	b, err := os.ReadFile(os.Getenv("IMPERIUM_SMOKE_LAUNCHER"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(candidate, b, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, winUpdateMarker), []byte("v0.0.0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runChild := func(mode, channel string) downloadStatus {
+		t.Helper()
+		status := filepath.Join(work, mode+"-"+channel+".json")
+		t.Setenv("LOCALAPPDATA", filepath.Join(work, "LocalAppData"))
+		t.Setenv("IMPERIUM_STATUS_FILE", status)
+		t.Setenv("IMPERIUM_STATUS_TERMINAL_FILE", status+".result")
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, candidate, "--release-update", mode, channel)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s %s: %v: %s", mode, channel, err, out)
+		}
+		raw, err := os.ReadFile(status + ".result")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result downloadStatus
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s %s: %s %s", mode, channel, result.Stage, result.Version)
+		return result
+	}
+	stable := runChild("check", "stable")
+	if v, ok := parseUpdateVersion(stable.Version); stable.Stage != "available" || !ok || len(v.pre) != 0 || stable.UpdateFile != "" {
+		t.Fatalf("stable check: %+v", stable)
+	}
+	preview := runChild("check", "preview")
+	a, _ := parseUpdateVersion(stable.Version)
+	bv, ok := parseUpdateVersion(preview.Version)
+	if preview.Stage != "available" || !ok || compareUpdateVersion(bv, a) < 0 || preview.UpdateFile != "" {
+		t.Fatalf("preview check: %+v", preview)
+	}
+	if _, err := os.Stat(filepath.Join(work, "LocalAppData")); !os.IsNotExist(err) {
+		t.Fatalf("metadata-only checks must not create download folders: %v", err)
+	}
+	result := runChild("stage", "preview")
+	if result.Stage != "ready" || result.Version != preview.Version ||
+		result.UpdateFile != filepath.Join(work, "LocalAppData", "Imperium Zero Hour", "Updates", preview.Version, winUpdateAsset) {
+		t.Fatalf("unexpected stage result: %+v", result)
+	}
+	z, err := zip.OpenReader(result.UpdateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	var found bool
+	for _, f := range z.File {
+		if f.Name == "Play Imperium.exe" {
+			found = true
+		}
+	}
+	orig, err := os.ReadFile(candidate)
+	if !found || err != nil || !bytes.Equal(b, orig) {
+		t.Fatalf("staging must preserve the installed launcher and provide an intact ZIP: %v", err)
+	}
+}
+
 func TestWindowsLauncherImportedFilesUseManageAction(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("requires WinForms")
