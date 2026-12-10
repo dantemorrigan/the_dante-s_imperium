@@ -58,6 +58,7 @@ else
 fi
 mkdir "$stage/fonts"
 cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$stage/fonts/"
+cp "$repo"/assets/launcher-fonts/{RussoOne-Regular.ttf,LICENSE.russoone} "$stage/fonts/"
 cp "$goroot/LICENSE" "$stage/LICENSE-Go.txt"
 cat > "$stage/START-HERE.txt" <<'EON'
 Extract the entire ZIP, then run Play Imperium.exe.

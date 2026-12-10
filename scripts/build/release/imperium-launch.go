@@ -322,6 +322,10 @@ type launcherSettings struct {
 	OFSEnabled   bool
 	OFSPath      string
 	Launch       bool
+	SetupPage    string
+	Theme        string
+	PackDetached bool
+	OFSDetached  bool
 }
 
 // Prefer an explicit, still-valid selection, but recover complete downloads
@@ -350,6 +354,9 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 		if data, err := os.ReadFile(filepath.Join(configDir, "launcher.json")); err == nil {
 			if json.Unmarshal(data, &settings) != nil {
 				settings = launcherSettings{}
+			} else if settings.SetupPage == "" && settings.Generals != "" && settings.ZeroHour != "" {
+				// Existing installs open the dashboard; clean installs see the wizard.
+				settings.SetupPage = "home"
 			}
 		}
 	}
@@ -363,12 +370,12 @@ func loadLauncherSettings(base, configDir string) launcherSettings {
 	if !filepath.IsAbs(settings.ZeroHour) || !exists(settings.ZeroHour, "INIZH.big") {
 		settings.ZeroHour = find(base, configDir, true)
 	}
-	if !languagePackValid(settings.Pack) && configDir != "" {
+	if !settings.PackDetached && !languagePackValid(settings.Pack) && configDir != "" {
 		if defaultPack := filepath.Join(configDir, russianPackName); languagePackValid(defaultPack) {
 			settings.Pack = defaultPack
 		}
 	}
-	if detectOFSDir(settings.OFSPath) == "" {
+	if !settings.OFSDetached && detectOFSDir(settings.OFSPath) == "" {
 		if ofsRoot, err := ofsDownloadRoot(); err == nil {
 			if found := detectOFSDir(ofsRoot); found != "" {
 				settings.OFSPath = found
@@ -536,12 +543,12 @@ func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
 	if err != nil {
 		return settings, err
 	}
-	packed, err := packedLauncherCommand(windowsLauncherForm)
+	packed, stdin, err := packedLauncherCommand(windowsLauncherForm, input)
 	if err != nil {
 		return settings, err
 	}
-	// The command is entirely static. Only the JSON data travels through stdin,
-	// so paths including quotes, Unicode and metacharacters aren't interpreted.
+	// The fixed bootstrap reads the trusted embedded form and then JSON from stdin.
+	// Paths including quotes, Unicode and metacharacters remain JSON data.
 	statusDir, err := os.MkdirTemp("", "imperium-launcher-")
 	if err != nil {
 		return settings, fmt.Errorf("could not create launcher status directory: %w", err)
@@ -553,7 +560,7 @@ func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
 		"IMPERIUM_LAUNCHER_EXE="+exe,
 		"IMPERIUM_STATUS_FILE="+status,
 		"IMPERIUM_STATUS_TERMINAL_FILE="+status+".result")
-	cmd.Stdin = bytes.NewReader(input)
+	cmd.Stdin = stdin
 	output, err := cmd.Output()
 	if err != nil {
 		return settings, fmt.Errorf("could not open the Windows launcher: %w", err)
@@ -566,13 +573,17 @@ func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
 
 const windowsLauncherForm = `
 $ErrorActionPreference = 'Stop'
-[Console]::InputEncoding = New-Object Text.UTF8Encoding($false)
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [Windows.Forms.Application]::EnableVisualStyles()
 $prefs = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $prefs.Launch = $false
+if (-not $prefs.PSObject.Properties['SetupPage']) { $prefs | Add-Member NoteProperty SetupPage '' }
+if (-not $prefs.PSObject.Properties['Theme']) { $prefs | Add-Member NoteProperty Theme '' }
+if ($prefs.Theme -ne 'light') { $prefs.Theme = 'dark' }
+if (-not $prefs.PSObject.Properties['PackDetached']) { $prefs | Add-Member NoteProperty PackDetached $false }
+if (-not $prefs.PSObject.Properties['OFSDetached']) { $prefs | Add-Member NoteProperty OFSDetached $false }
 if ($prefs.UILanguage -notin @('en','ru')) {
   $prefs.UILanguage = 'en'
   if ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName -eq 'ru') { $prefs.UILanguage = 'ru' }
@@ -582,7 +593,7 @@ $copy = @{
   en = @{
     browser='Launcher language'; game='Game language'; heading='Original game data';
     generals='Original Generals folder'; zero='Original Zero Hour folder'; pack='Russian language pack (.big)';
-    missing='Not selected'; browse='Browse…'; play='Launch Zero Hour'; cancel='Close';
+    missing='Not selected'; browse='Browse…'; play='Play'; cancel='Close';
     en='English'; ru='Russian'; big='BIG archives (*.big)|*.big';
     genPick='Choose the original Generals folder containing INI.big.';
     zhPick='Choose the original Zero Hour folder containing INIZH.big.';
@@ -614,7 +625,7 @@ $copy = @{
   ru = @{
     browser='Язык лаунчера'; game='Язык игры'; heading='Файлы оригинальной игры';
     generals='Папка оригинальной Generals'; zero='Папка оригинальной Zero Hour'; pack='Русский языковой пакет (.big)';
-    missing='Не выбрано'; browse='Обзор…'; play='Запустить Zero Hour'; cancel='Закрыть';
+    missing='Не выбрано'; browse='Обзор…'; play='Играть'; cancel='Закрыть';
     en='Английский'; ru='Русский'; big='Архивы BIG (*.big)|*.big';
     genPick='Выбери папку оригинальной Generals с файлом INI.big.';
     zhPick='Выбери папку оригинальной Zero Hour с файлом INIZH.big.';
@@ -646,7 +657,16 @@ $copy = @{
 }
 
 function Is-Original([string]$path, [string]$name) {
-  return ($path -ne '' -and [IO.Path]::IsPathRooted($path) -and [IO.File]::Exists([IO.Path]::Combine($path, $name)))
+  if ([String]::IsNullOrWhiteSpace($path) -or -not [IO.Path]::IsPathRooted($path)) { return $false }
+  $required = if ($name -eq 'INIZH.big') { @('INIZH.big','W3DZH.big','TexturesZH.big','MapsZH.big') }
+              else { @('INI.big','W3D.big','Textures.big','Maps.big') }
+  try {
+    foreach ($archive in $required) {
+      $file = New-Object IO.FileInfo([IO.Path]::Combine($path,$archive))
+      if (-not $file.Exists -or $file.Length -eq 0) { return $false }
+    }
+    return $true
+  } catch { return $false }
 }
 $ofsArchives = @('!OFS_ALPHA_ini.big','!OFS_ALPHA_art.big','!OFS_ALPHA_media.big','!OFS_ALPHA_lang_EN.big','!OFS_ALPHA_Maps.big','!!OFS_ALPHA_Window_16_9.big','ControlBarHDBaseZH.big','ControlBarHDEnglishZH.big')
 function Is-OFS([string]$path) {
@@ -675,9 +695,11 @@ function Is-Pack([string]$path) {
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Imperium Zero Hour'
 $form.StartPosition = 'CenterScreen'
-$form.ClientSize = New-Object Drawing.Size(690,625)
-$form.FormBorderStyle = 'FixedDialog'
-$form.MaximizeBox = $false
+$screen = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+$form.ClientSize = New-Object Drawing.Size([Math]::Min(1040,$screen.Width-32),[Math]::Min(650,$screen.Height-72))
+$form.MinimumSize = New-Object Drawing.Size([Math]::Min(680,$screen.Width),[Math]::Min(460,$screen.Height))
+$form.FormBorderStyle = 'Sizable'
+$form.MaximizeBox = $true
 $form.AutoScaleMode = 'Dpi'
 $form.Font = New-Object Drawing.Font('Segoe UI',10)
 $form.BackColor = [Drawing.ColorTranslator]::FromHtml('#141920')
@@ -761,13 +783,457 @@ $closeButton = New-Button 24 572 127
 $form.AcceptButton = $playButton
 $form.CancelButton = $closeButton
 
+# Retain the proven file/download controls, but lay them out page by page.
+$lex = @{
+  en = @{
+    home='Home'; settings='Settings'; theme='Theme'; light='Light'; dark='Dark'; back='Back';
+    next='Next'; skip='Skip for now'; finish='Finish'; full='Full screen (F11)'; fullOff='Exit full screen (F11)';
+    again='Run setup again'; check='Check files'; checked='Both game folders passed verification.';
+    checkBad='Check both folders. Some required archives are missing.';
+    welcome='Welcome to Imperium'; welcomeHint='A community port of Zero Hour for modern systems. Play the original campaign or bring friends into a cross-platform match.';
+    files='Install the game files'; filesHint='Download Generals and Zero Hour or select the folders yourself. Next becomes available when both folders pass verification.';
+    russian='Russian localization'; russianHint='Install the Russian text pack for the original game, or continue in English. You can change this later.';
+    mod='Operation Firestorm'; modHint='An optional fan-made overhaul. It runs in English and does not replace the original game.';
+    done='Ready for deployment'; doneHint='Your game files are ready. Change paths, language or the mod any time in Settings.';
+    homeHint='Original campaigns, skirmishes with AI and battles with friends.';
+    settingsHint='Check the game folders, choose a language, manage downloads or enable Operation Firestorm.';
+    faqHint='Everything you need to get into a match together.';
+    faqProject='What is Imperium?'; faqProjectBody='An unofficial port of C&C Generals: Zero Hour. GeneralsX brought the cross-platform engine, TheSuperHackers modernized its foundations, and EA released the original source. Operation Firestorm is a separate mod. Thanks to these teams and the Generals Online community.';
+    faqCross='Crossplay'; faqCrossBody='Use the same Imperium release, map, mod version and simulation rate on Mac, Windows and Android.';
+    faqLAN='Same network'; faqLANBody='On the same Wi-Fi or wired network, one player creates a room in Network. The others join it or enter the host''s local IP in Direct Connect.';
+    faqWAN='Internet · Direct Connect'; faqWANBody='Share the host''s public IPv4 or invite code. If needed, forward UDP 8086 and 8088 to the host''s local IP and allow the game through its firewall.';
+    faqNAT='No reply?'; faqNATBody='An invite code only shortens the address. It does not open ports or bypass carrier NAT. Try another host or ask the provider for a reachable public IPv4.';
+    links='Project and contributors'; ea='EA source code'; detached='Unlink'; detachAsk='Unlink this selection? The files themselves will be kept.';
+    statusReady='Verified'; statusMissing='Not ready'; statusOptional='Optional'; statusActive='Enabled'; statusInactive='Installed · off';
+  };
+  ru = @{
+    home='Главная'; settings='Настройки'; theme='Тема'; light='Светлая'; dark='Тёмная'; back='Назад';
+    next='Далее'; skip='Пропустить'; finish='Финиш'; full='Полный экран (F11)'; fullOff='Выйти из полного экрана (F11)';
+    again='Пройти настройку заново'; check='Проверить файлы'; checked='Обе игровые папки прошли проверку.';
+    checkBad='Проверьте обе папки: некоторых обязательных архивов не хватает.';
+    welcome='Добро пожаловать в Imperium'; welcomeHint='Любительский порт Zero Hour для современных устройств. Играйте в кампанию или соберите друзей в кроссплатформенном матче.';
+    files='Установите файлы игры'; filesHint='Скачайте Generals и Zero Hour или выберите существующие папки. Кнопка «Далее» станет доступна, когда обе папки пройдут проверку.';
+    russian='Русская локализация'; russianHint='Установите русский текст для оригинальной игры или продолжите на английском. Это можно изменить позже.';
+    mod='Operation Firestorm'; modHint='Необязательный фанатский мод. Он запускается на английском и не заменяет оригинал.';
+    done='Всё готово к игре'; doneHint='Файлы игры готовы. Папки, язык и мод можно изменить в настройках в любой момент.';
+    homeHint='Оригинальные кампании, схватки с ботами и матчи с друзьями.';
+    settingsHint='Проверьте игровые папки, выберите язык, управляйте загрузками и включайте Operation Firestorm.';
+    faqHint='Всё, что нужно, чтобы сыграть вместе.';
+    faqProject='Что такое Imperium?'; faqProjectBody='Неофициальный порт C&C Generals: Zero Hour. GeneralsX дал кроссплатформенный движок, TheSuperHackers обновили его основу, а EA опубликовала исходники оригинала. Operation Firestorm — отдельный мод. Спасибо этим командам и сообществу Generals Online!';
+    faqCross='Кроссплей'; faqCrossBody='На Mac, Windows и Android должны совпадать выпуск Imperium, карта, версия мода и частота симуляции.';
+    faqLAN='Одна локальная сеть'; faqLANBody='Подключитесь к одной сети. Один игрок создаёт комнату в меню «Сеть», остальные заходят или вводят его локальный IP в Direct Connect.';
+    faqWAN='Интернет · Direct Connect'; faqWANBody='Хост делится публичным IPv4 или кодом приглашения. Если нужно, пробросьте UDP 8086 и 8088 на локальный IP хоста и разрешите игре входящие подключения.';
+    faqNAT='Хост не отвечает?'; faqNATBody='Код только сокращает адрес. Он не открывает порты и не обходит NAT оператора. Попробуйте другого хоста или запросите публичный IPv4 у провайдера.';
+    links='Проект и авторы'; ea='Исходный код EA'; detached='Отвязать'; detachAsk='Отвязать выбранный путь? Сами файлы останутся на месте.';
+    statusReady='Проверены'; statusMissing='Не готовы'; statusOptional='Необязательно'; statusActive='Включён'; statusInactive='Установлен · выключён';
+  }
+}
+$palettes = @{
+  dark = @{ base='#10151D'; top='#0D1118'; panel='#1A2230'; line='#3C4B60'; ink='#EDF1F5'; fog='#B4BFCE'; accent='#FFAD5C'; onAccent='#10151A'; good='#95FFB5'; ready='#224B36'; goodEdge='#53D381'; link='#9AC5FF' };
+  light = @{ base='#F5F2EB'; top='#E8E2D6'; panel='#FFFEFA'; line='#ADA394'; ink='#222831'; fog='#4B5665'; accent='#8A430C'; onAccent='#FFFFFF'; good='#1B5A3A'; ready='#DEEFE4'; goodEdge='#36825B'; link='#19588B' }
+}
+function Color([string]$key) { return [Drawing.ColorTranslator]::FromHtml($palettes[$prefs.Theme][$key]) }
+
+$fontFiles = New-Object Drawing.Text.PrivateFontCollection
+if ($env:IMPERIUM_LAUNCHER_EXE) {
+  $fontRoot = Join-Path ([IO.Path]::GetDirectoryName($env:IMPERIUM_LAUNCHER_EXE)) 'fonts'
+  foreach ($fontName in @('RussoOne-Regular.ttf','arial.ttf','arialbold.ttf','couriernew.ttf')) {
+    $fontFile = Join-Path $fontRoot $fontName
+    try { if ([IO.File]::Exists($fontFile)) { $fontFiles.AddFontFile($fontFile) } } catch {}
+  }
+}
+function UI-Font([string]$name, [int]$size, [bool]$bold = $false) {
+  $style = if ($bold) { [Drawing.FontStyle]::Bold } else { [Drawing.FontStyle]::Regular }
+  $family = $fontFiles.Families | Where-Object { $_.Name -eq $name } | Select-Object -First 1
+  if ($family -and $family.IsStyleAvailable($style)) { return (New-Object Drawing.Font($family,$size,$style)) }
+  $fallback = if ($name -eq 'Liberation Mono') { 'Consolas' } else { 'Segoe UI' }
+  return (New-Object Drawing.Font($fallback,$size,$style))
+}
+$bodyFont = UI-Font 'Liberation Sans' 11
+$buttonFont = UI-Font 'Liberation Sans' 11 $true
+$displayFont = UI-Font 'Russo One' 28
+$tagFont = UI-Font 'Liberation Mono' 10
+$headingFont = UI-Font 'Russo One' 15
+$banner.Font = $headingFont
+foreach ($control in @($form.Controls)) {
+  if ($control -is [Windows.Forms.Label] -or $control -is [Windows.Forms.Button] -or $control -is [Windows.Forms.CheckBox]) {
+    $control.UseCompatibleTextRendering = $true
+    if ($control -ne $banner) { $control.Font = $bodyFont }
+  }
+}
+
+$bar = New-Object Windows.Forms.Panel
+$bar.Dock = 'Top'
+$bar.Height = 62
+$body = New-Object Windows.Forms.Panel
+$body.Dock = 'Fill'
+$body.AutoScroll = $true
+$footer = New-Object Windows.Forms.Panel
+$footer.Dock = 'Bottom'
+$footer.Height = 62
+$homeButton = New-Button 0 0 122
+$faqButton = New-Button 0 0 80
+$settingsButton = New-Button 0 0 133
+$nextButton = New-Button 0 0 165
+$backButton = New-Button 0 0 120
+$themeLabel = New-Label 0 0 100 24
+$themeCombo = New-Combo 0 0
+$fullscreenButton = New-Button 0 0 240
+$againButton = New-Button 0 0 240
+$verifyButton = New-Button 0 0 168
+$unlinkModButton = New-Button 0 0 127
+$unlinkPackButton = New-Button 0 0 127
+$tag = New-Label 0 0 600 22
+$title = New-Label 0 0 600 48
+$intro = New-Label 0 0 600 50
+$filesCard = New-Label 0 0 300 48
+$languageCard = New-Label 0 0 300 48
+$modCard = New-Label 0 0 300 48
+$faqPanel = New-Object Windows.Forms.RichTextBox
+$faqPanel.ReadOnly = $true
+$faqPanel.DetectUrls = $false
+$faqPanel.BorderStyle = 'None'
+$faqPanel.ScrollBars = 'None'
+$faqPanel.TabStop = $true
+$faqPanel.AccessibleName = 'FAQ'
+$form.Controls.Add($faqPanel)
+$creditButtons = @()
+foreach ($link in @(
+  @('Imperium · GitHub','https://github.com/dantemorrigan/the_dante-s_imperium'),
+  @('GeneralsX','https://github.com/fbraz3/GeneralsX'),
+  @('TheSuperHackers','https://github.com/TheSuperHackers/GeneralsGameCode'),
+  @('EA','https://github.com/electronicarts/CnC_Generals_Zero_Hour'),
+  @('Generals Online','https://www.generals.online/'),
+  @('Operation Firestorm · ModDB','https://www.moddb.com/mods/operation-firestorm')
+)) {
+  $button = New-Button 0 0 210
+  $button.Text = $link[0]
+  $button.Tag = $link[1]
+  $button.Add_Click({ param($sender,$eventArgs) try { [void][Diagnostics.Process]::Start([string]$sender.Tag) } catch {} })
+  $creditButtons += $button
+}
+foreach ($node in @($form.Controls)) {
+  if ($node -in @($banner,$homeButton,$faqButton,$settingsButton)) { $bar.Controls.Add($node) }
+  elseif ($node -in @($backButton,$nextButton,$closeButton)) { $footer.Controls.Add($node) }
+  else { $body.Controls.Add($node) }
+}
+$form.Controls.AddRange(@($body,$footer,$bar))
+$banner.Text = 'IMPERIUM'
+$footer.AccessibleName = 'Navigation'
+$script:full = $false
+$script:themeRendering = $false
+$script:page = if ($prefs.SetupPage -in @('welcome','files','russian','firestorm','finish','home')) {
+  $prefs.SetupPage
+} else { 'welcome' }
+$prefs.SetupPage = $script:page
+$steps = @('welcome','files','russian','firestorm','finish')
+if ($script:page -in @('russian','firestorm','finish') -and (-not ((Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big')))) {
+  $script:page = $prefs.SetupPage = 'files'
+}
+$script:revealTimer = New-Object Windows.Forms.Timer
+$script:revealTimer.Interval = 15
+$script:revealTimer.Add_Tick({
+  $form.Opacity = [Math]::Min(1,$form.Opacity+0.07)
+  if ($form.Opacity -ge 1) { $script:revealTimer.Stop() }
+})
+
+function Press-Next {
+  if ($script:dlProc -or ($script:page -in @('files','finish') -and -not (Game-Ready))) { return }
+  switch ($script:page) {
+    'welcome' { Navigate 'files' }
+    'files' { Navigate 'russian' }
+    'russian' {
+      if (-not (Is-Pack $prefs.Pack)) { $gameCombo.SelectedIndex=0 }
+      Navigate 'firestorm'
+    }
+    'firestorm' {
+      if (-not (Is-OFS $prefs.OFSPath)) { $ofsCheck.Checked=$false }
+      Navigate 'finish'
+    }
+    'finish' {
+      if ([Windows.Forms.SystemInformation]::IsMenuAnimationEnabled) { $form.Opacity=0.58; $script:revealTimer.Start() }
+      Navigate 'home'
+    }
+  }
+}
+function Navigate([string]$destination) {
+  if ($script:dlProc) { return }
+  $script:page = $destination
+  if ($destination -in $steps -or $destination -eq 'home') { $prefs.SetupPage = $destination }
+  $body.AutoScrollPosition = New-Object Drawing.Point(0,0)
+  $dlStatus.Text = ''
+  Render-Page
+  Refresh-Paths
+}
+function Toggle-Full {
+  if ($script:full) {
+    $form.WindowState = 'Normal'
+    $form.FormBorderStyle = 'Sizable'
+    $form.Bounds = $script:beforeFullscreen
+    $form.WindowState = $script:beforeState
+  } else {
+    $script:beforeState = $form.WindowState
+    $script:beforeFullscreen = if ($form.WindowState -eq 'Maximized') { $form.RestoreBounds } else { $form.Bounds }
+    $monitor = [Windows.Forms.Screen]::FromControl($form)
+    $form.WindowState = 'Normal'
+    $form.FormBorderStyle = 'None'
+    $form.Bounds = $monitor.Bounds
+  }
+  $script:full = -not $script:full
+  Render-Page
+}
+$form.KeyPreview = $true
+$form.Add_KeyDown({
+  param($sender,$eventArgs)
+  if ($eventArgs.KeyCode -eq 'F11') { Toggle-Full; $eventArgs.SuppressKeyPress=$true }
+  elseif ($eventArgs.KeyCode -eq 'Escape' -and $script:full) { Toggle-Full; $eventArgs.SuppressKeyPress=$true }
+})
+$nextButton.Add_Click({ Press-Next })
+$backButton.Add_Click({
+  $index = [Array]::IndexOf($steps,$script:page)
+  if ($index -gt 0) { Navigate $steps[$index-1] }
+})
+$homeButton.Add_Click({ Navigate 'home' })
+$settingsButton.Add_Click({ Navigate 'settings' })
+$faqButton.Add_Click({ Navigate 'faq' })
+$againButton.Add_Click({ Navigate 'welcome' })
+$fullscreenButton.Add_Click({ Toggle-Full })
+$verifyButton.Add_Click({
+  $v = $lex[$prefs.UILanguage]
+  $dlStatus.Text = if (Game-Ready) { $v.checked } else { $v.checkBad }
+  Refresh-Paths
+})
+$themeCombo.Add_SelectedIndexChanged({
+  if ($script:themeRendering -or $themeCombo.SelectedIndex -lt 0) { return }
+  $prefs.Theme = if ($themeCombo.SelectedIndex -eq 1) { 'light' } else { 'dark' }
+  Render-Page
+})
+function Confirm-Unlink {
+  $v = $lex[$prefs.UILanguage]
+  return ([Windows.Forms.MessageBox]::Show($form,$v.detachAsk,$v.settings,
+    [Windows.Forms.MessageBoxButtons]::YesNo,[Windows.Forms.MessageBoxIcon]::Question,
+    [Windows.Forms.MessageBoxDefaultButton]::Button2) -eq [Windows.Forms.DialogResult]::Yes)
+}
+$unlinkPackButton.Add_Click({
+  if (Confirm-Unlink) { $prefs.Pack=''; $prefs.PackDetached=$true; $gameCombo.SelectedIndex=0; Refresh-Paths }
+})
+$unlinkModButton.Add_Click({
+  if (Confirm-Unlink) { $prefs.OFSPath=''; $prefs.OFSDetached=$true; $ofsCheck.Checked=$false; Refresh-Paths }
+})
+
+function Position-Control($control,[int]$x,[int]$y,[int]$w,[int]$h) {
+  $control.SetBounds($x,$y,[Math]::Max(1,$w),$h)
+  $control.Visible = $true
+}
+function Body-Width {
+  return [Math]::Min(1120,[Math]::Max(400,$body.ClientSize.Width-56))
+}
+function Compose-FAQ {
+  $v = $lex[$prefs.UILanguage]
+  $faqPanel.Clear()
+  foreach ($sectionName in @('faqProject','faqCross','faqLAN','faqWAN','faqNAT','links')) {
+    $faqPanel.SelectionColor = Color 'accent'
+    $faqPanel.SelectionFont = $headingFont
+    $faqPanel.AppendText($v[$sectionName] + [Environment]::NewLine)
+    if ($sectionName -eq 'links') { break }
+    $content = $v[$sectionName+'Body']
+    $fragments = [Regex]::Split($content,'(UDP 8086|8088|Direct Connect|IPv4)')
+    foreach ($fragment in $fragments) {
+      if ($fragment -match '^(UDP 8086|8088|Direct Connect|IPv4)$') {
+        $faqPanel.SelectionFont = $buttonFont; $faqPanel.SelectionColor = Color 'accent'
+      } else {
+        $faqPanel.SelectionFont = $bodyFont; $faqPanel.SelectionColor = Color 'ink'
+      }
+      $faqPanel.AppendText($fragment)
+    }
+    $faqPanel.AppendText([Environment]::NewLine + [Environment]::NewLine)
+  }
+  $faqPanel.SelectionStart=0
+}
+function Render-Page {
+  $v = $lex[$prefs.UILanguage]
+  $t = $copy[$prefs.UILanguage]
+  $form.SuspendLayout(); $body.SuspendLayout(); $bar.SuspendLayout(); $footer.SuspendLayout()
+  try {
+    $body.AutoScrollMinSize = New-Object Drawing.Size(0,0)
+    $form.BackColor = Color 'base'
+    $bar.BackColor = $footer.BackColor = Color 'top'
+    $form.ForeColor = Color 'ink'
+    $wizard = $script:page -in $steps
+    foreach ($control in @($body.Controls)+@($bar.Controls)+@($footer.Controls)) {
+      $control.Visible = $false
+      $control.ForeColor = Color 'ink'
+      $control.BackColor = Color 'base'
+      if ($control -is [Windows.Forms.Label] -or $control -is [Windows.Forms.Button]) {
+        $control.UseCompatibleTextRendering = $true
+        $control.Font = if ($control -is [Windows.Forms.Button]) { $buttonFont } else { $bodyFont }
+      }
+      if ($control -is [Windows.Forms.Button]) {
+        $control.BackColor = Color 'panel'
+        $control.FlatAppearance.BorderColor = Color 'line'
+      } elseif ($control -is [Windows.Forms.ComboBox]) {
+        $control.BackColor = Color 'panel'
+      }
+    }
+    $banner.Font=$headingFont; $banner.ForeColor=Color 'accent'; $banner.BackColor=Color 'top'
+    Position-Control $banner 25 19 200 30
+    $homeButton.Text=$v.home; $faqButton.Text='FAQ'; $settingsButton.Text=$v.settings
+    if (-not $wizard) {
+      $right = $bar.ClientSize.Width-24
+      Position-Control $settingsButton ($right-133) 12 133 38
+      Position-Control $faqButton ($right-223) 12 80 38
+      Position-Control $homeButton ($right-355) 12 122 38
+      $selectedNav = switch ($script:page) { 'home' {$homeButton} 'settings' {$settingsButton} 'faq' {$faqButton} }
+      $selectedNav.BackColor=Color 'accent'; $selectedNav.ForeColor=Color 'onAccent'
+    }
+    $footerRight=$footer.ClientSize.Width-24
+    $backButton.Text=$v.back; $closeButton.Text=$t.cancel
+    if ($wizard) {
+      if ($script:page -ne 'welcome') { Position-Control $backButton 24 11 120 38 }
+      Position-Control $nextButton ($footerRight-165) 11 165 38
+      $nextButton.BackColor=Color 'accent'; $nextButton.ForeColor=Color 'onAccent'
+      $form.AcceptButton=$nextButton
+      $form.CancelButton=$null
+    } else {
+      Position-Control $closeButton ($footerRight-127) 11 127 38
+      $form.AcceptButton = if ($script:page -eq 'home') {$playButton} else {$null}
+      $form.CancelButton = $closeButton
+    }
+    $width = Body-Width
+    $left = [Math]::Max(24,($body.ClientSize.Width-$width)/2)
+    $right = $left+$width
+    $tag.Font=$tagFont; $tag.ForeColor=Color 'accent'
+    $title.Font=$displayFont
+    $intro.ForeColor=Color 'fog'
+    $stepIndex=[Array]::IndexOf($steps,$script:page)
+    $tag.Text = if ($wizard) { ('IMPERIUM   /   {0:00} / 05' -f ($stepIndex+1)) } else { 'THE DANTE''S IMPERIUM' }
+    $title.Text = switch ($script:page) {
+      'welcome' {$v.welcome} 'files' {$v.files} 'russian' {$v.russian} 'firestorm' {$v.mod}
+      'finish' {$v.done} 'home' {'ZERO HOUR'} 'faq' {'FAQ'} 'settings' {$v.settings}
+    }
+    $intro.Text = switch ($script:page) {
+      'welcome' {$v.welcomeHint} 'files' {$v.filesHint} 'russian' {$v.russianHint} 'firestorm' {$v.modHint}
+      'finish' {$v.doneHint} 'home' {if ($prefs.OFSEnabled) {'Operation Firestorm'} else {$v.homeHint}}
+      'faq' {$v.faqHint} 'settings' {$v.settingsHint}
+    }
+    Position-Control $tag $left 28 $width 22
+    Position-Control $title $left 57 $width 58
+    Position-Control $intro $left 125 $width 56
+    $y=190
+    if ($script:page -eq 'welcome' -or $script:page -eq 'settings') {
+      Position-Control $uiLabel $left $y 205 23
+      Position-Control $uiCombo $left ($y+25) 205 30
+      if ($script:page -eq 'settings') {
+        $themeLabel.Text=$v.theme
+        $script:themeRendering=$true
+        try {
+          $themeCombo.Items.Clear()
+          [void]$themeCombo.Items.AddRange(@($v.dark,$v.light))
+          $themeCombo.SelectedIndex=[int]($prefs.Theme -eq 'light')
+        } finally { $script:themeRendering=$false }
+        Position-Control $themeLabel ($left+222) $y 158 23
+        Position-Control $themeCombo ($left+222) ($y+25) 158 30
+        $fullscreenButton.Text=if ($script:full) { $v.fullOff } else { $v.full }
+        Position-Control $fullscreenButton ($left+395) ($y+19) ([Math]::Min(240,$width-395)) 38
+      }
+      $y+=78
+    }
+    if ($script:page -in @('files','settings')) {
+      Position-Control $genLabel $left $y ($width-150) 23
+      Position-Control $genPath $left ($y+24) ($width-150) 28
+      Position-Control $genButton ($right-136) ($y+6) 136 38
+      Position-Control $zhLabel $left ($y+57) ($width-150) 23
+      Position-Control $zhPath $left ($y+81) ($width-150) 28
+      Position-Control $zhButton ($right-136) ($y+63) 136 38
+      Position-Control $dlGameButton $left ($y+112) ([Math]::Min(320,$width-177)) 38
+      $verifyButton.Text=$v.check
+      Position-Control $verifyButton ($right-168) ($y+112) 168 38
+      $y+=170
+    }
+    if ($script:page -in @('russian','settings')) {
+      Position-Control $gameLabel $left $y 215 24
+      Position-Control $gameCombo $left ($y+25) 215 30
+      Position-Control $packLabel $left ($y+66) ($width-150) 23
+      Position-Control $packPath $left ($y+90) ($width-150) 28
+      Position-Control $packButton ($right-136) ($y+72) 136 38
+      Position-Control $dlRuButton $left ($y+121) ([Math]::Min(340,$width-150)) 38
+      if ($script:page -eq 'settings') {
+        $unlinkPackButton.Text=$v.detached
+        Position-Control $unlinkPackButton ($right-127) ($y+121) 127 38
+      }
+      $y+=180
+    }
+    if ($script:page -in @('firestorm','settings')) {
+      Position-Control $ofsCheck $left $y ($width-150) 29
+      Position-Control $ofsPath $left ($y+30) ($width-150) 27
+      Position-Control $ofsButton ($right-136) ($y+8) 136 38
+      Position-Control $dlOfsButton $left ($y+62) ([Math]::Min(340,$width-150)) 38
+      if ($script:page -eq 'settings') {
+        $unlinkModButton.Text=$v.detached
+        Position-Control $unlinkModButton ($right-127) ($y+62) 127 38
+      }
+      $y+=114
+    }
+    if ($script:page -in @('finish','home')) {
+      $cardLeft=if ($script:page -eq 'home' -and $width -gt 775) { $right-360 } else { $left }
+      $cardY=$y
+      if ($script:page -eq 'home') {
+        $playButton.BackColor=Color 'accent'; $playButton.ForeColor=Color 'onAccent'
+        Position-Control $playButton $left $y 280 58
+        Position-Control $help $left ($y+73) ([Math]::Min(400,$width)) 50
+        if ($cardLeft -eq $left) { $cardY+=130 }
+      }
+      $i=0
+      foreach ($card in @($filesCard,$languageCard,$modCard)) {
+        $card.BorderStyle='FixedSingle'
+        $card.Padding=New-Object Windows.Forms.Padding(12,0,12,0)
+        $card.TextAlign='MiddleLeft'
+        $card.Font=$buttonFont
+        Position-Control $card $cardLeft ($cardY+($i*57)) ([Math]::Min(360,$width)) 48
+        $i++
+      }
+      $y=$cardY+175
+    }
+    if ($script:page -in @('files','russian','firestorm','settings')) {
+      Position-Control $dlProgress $left $y ($width-150) 15
+      Position-Control $dlStatus $left ($y+20) ($width-150) 35
+      Position-Control $dlCancelButton ($right-136) ($y+4) 136 38
+      $y+=61
+    }
+    if ($script:page -eq 'settings') {
+      $againButton.Text=$v.again
+      Position-Control $againButton $left $y 265 38
+      $y+=51
+    }
+    if ($script:page -eq 'faq') {
+      $faqPanel.BackColor=Color 'base'
+      # No nested scrolling: resize the FAQ box to its wrapped text, then scroll the page.
+      Position-Control $faqPanel $left $y $width 1300
+      Compose-FAQ
+      $last=[Math]::Max(0,$faqPanel.TextLength-1)
+      $faqHeight=[Math]::Max(350,$faqPanel.GetPositionFromCharIndex($last).Y+35)
+      $faqPanel.Height=$faqHeight
+      $y+=$faqHeight+5
+      for ($i=0; $i -lt $creditButtons.Count; $i++) {
+        $cw=[int](($width-12)/2)
+        Position-Control $creditButtons[$i] ($left+($i % 2)*($cw+12)) ($y+[Math]::Floor($i/2)*45) $cw 38
+        $creditButtons[$i].ForeColor=Color 'link'
+      }
+      $creditButtons[3].Text=$v.ea
+      $y+=142
+    }
+    $body.AutoScrollMinSize=New-Object Drawing.Size(0,($y+26))
+  } finally { $footer.ResumeLayout(); $bar.ResumeLayout(); $body.ResumeLayout(); $form.ResumeLayout() }
+}
+$form.Add_Resize({ Render-Page; Refresh-Paths })
+
 function Game-Ready {
   return ((Is-Original $prefs.Generals 'INI.big') -and (Is-Original $prefs.ZeroHour 'INIZH.big'))
 }
 function Paint-Status([Windows.Forms.Button]$button, [bool]$ready) {
-  $button.BackColor = [Drawing.ColorTranslator]::FromHtml($(if ($ready) {'#224B36'} else {'#202832'}))
-  $button.ForeColor = [Drawing.ColorTranslator]::FromHtml($(if ($ready) {'#95FFB5'} else {'#EDF1F5'}))
-  $button.FlatAppearance.BorderColor = [Drawing.ColorTranslator]::FromHtml($(if ($ready) {'#53D381'} else {'#46546A'}))
+  $button.BackColor = Color $(if ($ready) {'ready'} else {'panel'})
+  $button.ForeColor = Color $(if ($ready) {'good'} else {'ink'})
+  $button.FlatAppearance.BorderColor = Color $(if ($ready) {'goodEdge'} else {'line'})
 }
 function Refresh-Paths {
   $t = $copy[$prefs.UILanguage]
@@ -794,6 +1260,28 @@ function Refresh-Paths {
   Paint-Status $dlRuButton $packReady
   Paint-Status $dlOfsButton $ofsReady
   $help.Text = if ($ofsOn -and -not $ofsReady) { $t.ofsNeedFiles } elseif ($ofsOn) { $t.ofsEnNote } elseif ($prefs.GameLanguage -eq 'ru' -and -not $packReady) { $t.missingPack } elseif ($gameReady) { $t.readyHelp } else { $t.help }
+  $v=$lex[$prefs.UILanguage]
+  $nextButton.Enabled=$idle -and ($script:page -notin @('files','finish') -or $gameReady)
+  $skip=($script:page -eq 'russian' -and -not $packReady) -or ($script:page -eq 'firestorm' -and -not $ofsReady)
+  $nextButton.Text=if ($script:page -eq 'finish') {$v.finish} elseif ($skip) {$v.skip} else {$v.next}
+  $backButton.Enabled=$homeButton.Enabled=$settingsButton.Enabled=$faqButton.Enabled=$againButton.Enabled=$verifyButton.Enabled=$idle
+  $unlinkPackButton.Enabled=$idle -and $packReady
+  $unlinkModButton.Enabled=$idle -and $ofsReady
+  $fileState=if ($gameReady) {$v.statusReady} else {$v.statusMissing}
+  $langState=if ($ofsOn) { $t.en + ' · Firestorm' } elseif ($prefs.GameLanguage -eq 'ru' -and $packReady) { $t.ru } elseif ($prefs.GameLanguage -eq 'ru') { $v.statusMissing } else { $t.en }
+  $modState=if ($ofsOn -and $ofsReady) {$v.statusActive} elseif ($ofsOn) {$v.statusMissing} elseif ($ofsReady) {$v.statusInactive} else {$v.statusOptional}
+  $filesCard.Text=$t.filesTitle + '   /   ' + $fileState
+  $languageCard.Text=$t.game + '   /   ' + $langState
+  $modCard.Text='Operation Firestorm   /   ' + $modState
+  $readyFlags=@($gameReady,($ofsOn -or $prefs.GameLanguage -eq 'en' -or $packReady),($ofsOn -and $ofsReady))
+  $cards=@($filesCard,$languageCard,$modCard)
+  for ($i=0;$i -lt $cards.Count;$i++) {
+    $cards[$i].BackColor=Color $(if ($readyFlags[$i]) {'ready'} else {'panel'})
+    $cards[$i].ForeColor=Color $(if ($readyFlags[$i]) {'good'} else {'ink'})
+  }
+  if ($script:page -eq 'home') {
+    $intro.Text=if ($ofsOn) {'Operation Firestorm'} else {$v.homeHint}
+  }
 }
 function Translate {
   $t = $copy[$prefs.UILanguage]
@@ -815,6 +1303,7 @@ function Translate {
   $gameCombo.Items.Clear()
   [void]$gameCombo.Items.AddRange(@($t.en,$t.ru))
   $gameCombo.SelectedIndex = $selectedGame
+  Render-Page
   Refresh-Paths
 }
 function Pick-Original([bool]$isZH) {
@@ -857,6 +1346,8 @@ $packButton.Add_Click({
       return
     }
     $prefs.Pack = $dialog.FileName
+    $prefs.PackDetached = $false
+    if ($script:page -eq 'russian') { $gameCombo.SelectedIndex=1 }
     Refresh-Paths
   } finally { $dialog.Dispose() }
 })
@@ -877,6 +1368,7 @@ $ofsButton.Add_Click({
       return
     }
     $prefs.OFSPath = $dialog.SelectedPath
+    $prefs.OFSDetached = $false
     $prefs.OFSEnabled = $true
     $ofsCheck.Checked = $true
     Refresh-Paths
@@ -1002,6 +1494,7 @@ $dlTimer.Add_Tick({
             $s -and $s.type -eq 'done' -and (Is-Pack $s.pack)) {
     $dlProgress.Value = 100
     $prefs.Pack = $s.pack
+    $prefs.PackDetached = $false
     $gameCombo.SelectedIndex = 1
     $dlStatus.Text = $t.dlDoneRu
     Refresh-Paths
@@ -1009,6 +1502,7 @@ $dlTimer.Add_Tick({
             $s -and $s.type -eq 'done' -and (Is-OFS $s.mod)) {
     $dlProgress.Value = 100
     $prefs.OFSPath = $s.mod
+    $prefs.OFSDetached = $false
     $prefs.OFSEnabled = $true
     $ofsCheck.Checked = $true
     $dlStatus.Text = $t.dlDoneOfs
@@ -1037,12 +1531,17 @@ function Show-GameFiles {
     $b.Location = New-Object Drawing.Point($x,$y)
     $b.Size = New-Object Drawing.Size($width,34)
     $b.FlatStyle = 'Flat'
+    $b.BackColor = Color 'panel'
+    $b.ForeColor = Color 'ink'
+    $b.FlatAppearance.BorderColor = Color 'line'
     $details.Controls.Add($b)
     return $b
   }
   $pathBox = New-Object Windows.Forms.TextBox
   $pathBox.Multiline = $true
   $pathBox.ReadOnly = $true
+  $pathBox.BackColor = Color 'panel'
+  $pathBox.ForeColor = Color 'ink'
   $pathBox.WordWrap = $false
   $pathBox.ScrollBars = 'Horizontal'
   $pathBox.Location = New-Object Drawing.Point(16,16)
@@ -1112,7 +1611,7 @@ $dlOfsButton.Add_Click({
 $dlCancelButton.Add_Click({
   if ($script:dlProc) { $script:dlCancelled = $true; try { $script:dlProc.Kill() } catch {} }
 })
-$form.Add_FormClosing({ if ($script:dlProc) { try { $script:dlProc.Kill() } catch {} } })
+$form.Add_FormClosing({ if ($script:dlProc) { try { $script:dlProc.Kill() } catch {} }; $script:revealTimer.Stop() })
 Translate
 try { [void]$form.ShowDialog() } finally { $form.Dispose() }
 [Console]::WriteLine(($prefs | ConvertTo-Json -Compress))
@@ -2126,26 +2625,28 @@ func runDownloadMode(mode string) error {
 	return e
 }
 
-// packedLauncherCommand gzips the static form so the UTF-16 EncodedCommand
-// stays far below the 32767-char Windows limit even as the form grows.
-func packedLauncherCommand(script string) (string, error) {
+// Keep the Windows command line constant and short. Send the trusted embedded
+// script as one Base64 line ahead of the independent JSON settings payload.
+func packedLauncherCommand(script string, input []byte) (string, io.Reader, error) {
 	var buf bytes.Buffer
 	zw, e := gzip.NewWriterLevel(&buf, gzip.BestCompression)
 	if e != nil {
-		return "", e
+		return "", nil, e
 	}
 	if _, e := zw.Write([]byte(script)); e != nil {
-		return "", e
+		return "", nil, e
 	}
 	if e := zw.Close(); e != nil {
-		return "", e
+		return "", nil, e
 	}
-	stub := "$b=[Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString(buf.Bytes()) + "');" +
+	const stub = "[Console]::InputEncoding=New-Object Text.UTF8Encoding($false);" +
+		"$b=[Convert]::FromBase64String([Console]::In.ReadLine());" +
 		"$m=New-Object IO.MemoryStream(,$b);" +
 		"$g=New-Object IO.Compression.GZipStream($m,[IO.Compression.CompressionMode]::Decompress);" +
 		"$r=New-Object IO.StreamReader($g,[Text.Encoding]::UTF8);" +
 		"Invoke-Expression $r.ReadToEnd()"
-	return encodedPowerShell(stub), nil
+	stdin := io.MultiReader(strings.NewReader(base64.StdEncoding.EncodeToString(buf.Bytes())+"\n"), bytes.NewReader(input))
+	return encodedPowerShell(stub), stdin, nil
 }
 
 func run() error {
@@ -2216,6 +2717,7 @@ func run() error {
 			return fmt.Errorf("could not download Russian language pack: %w", err)
 		}
 		settings.Pack = packPath
+		settings.PackDetached = false
 		_ = saveLauncherSettings(configDir, settings)
 	}
 	args, e := launcherArgs(settings)

@@ -130,7 +130,7 @@ func TestLauncherSettingsPersistChoiceAndNotLaunchIntent(t *testing.T) {
 
 func TestLauncherScriptFitsWindowsCommandLine(t *testing.T) {
 	const overhead = 100
-	cmd, err := packedLauncherCommand(windowsLauncherForm)
+	cmd, _, err := packedLauncherCommand(windowsLauncherForm, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,13 +380,19 @@ $smokeTimer.Add_Tick({
     if (Test-Path -LiteralPath $part) { $script:smokeOffset = (Get-Item -LiteralPath $part).Length }
     $script:smokeResumed = $true
     $dlGameButton.PerformClick()
-  } elseif ($script:smokeResumed -and $status.type -eq 'done' -and $playButton.Enabled) {
+  } elseif ($script:smokeResumed -and $status.type -eq 'done' -and $nextButton.Enabled) {
     $smokeTimer.Stop()
+    foreach ($expected in @('russian','firestorm','finish','home')) {
+      $nextButton.PerformClick()
+      if ($script:page -ne $expected) { throw ('Unexpected wizard page: '+$script:page) }
+    }
     $playButton.PerformClick()
   }
 })
 $form.Add_Shown({
-  if ($playButton.Enabled -or -not $dlGameButton.Enabled) { $form.Close(); return }
+  if ($script:page -ne 'welcome') { $form.Close(); return }
+  $nextButton.PerformClick()
+  if ($script:page -ne 'files' -or $nextButton.Enabled -or -not $dlGameButton.Enabled) { $form.Close(); return }
   $dlGameButton.PerformClick()
   $smokeTimer.Start()
 })
@@ -399,14 +405,15 @@ if ($script:smokeOffset -lt 8MB) { throw 'No partial data was retained after can
 	if script == windowsLauncherForm {
 		t.Fatal("could not attach smoke actions to the launcher window")
 	}
-	packed, err := packedLauncherCommand(script)
+	input := []byte(`{"UILanguage":"en","GameLanguage":"en","Generals":"","ZeroHour":"","Pack":"","Launch":false}`)
+	packed, stdin, err := packedLauncherCommand(script, input)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
-	cmd.Stdin = strings.NewReader(`{"UILanguage":"en","GameLanguage":"en","Generals":"","ZeroHour":"","Pack":"","Launch":false}`)
+	cmd.Stdin = stdin
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()
@@ -509,12 +516,17 @@ func TestWindowsLauncherImportedFilesUseManageAction(t *testing.T) {
 	root := t.TempDir()
 	gen := filepath.Join(root, "Generals")
 	zh := filepath.Join(root, "Zero Hour")
-	for dir, marker := range map[string]string{gen: "INI.big", zh: "INIZH.big"} {
+	for dir, markers := range map[string][]string{
+		gen: {"INI.big", "W3D.big", "Textures.big", "Maps.big"},
+		zh:  {"INIZH.big", "W3DZH.big", "TexturesZH.big", "MapsZH.big"},
+	} {
 		if err := os.Mkdir(dir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, marker), []byte("synthetic"), 0600); err != nil {
-			t.Fatal(err)
+		for _, marker := range markers {
+			if err := os.WriteFile(filepath.Join(dir, marker), []byte("synthetic"), 0600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	const actions = `
@@ -522,15 +534,47 @@ $script:managedClicked = $false
 function Show-GameFiles { $script:managedClicked = $true }
 function Start-Download([string]$kind) { throw 'Installed files must not be downloaded again' }
 $form.Add_Shown({
-  if (-not $playButton.Enabled -or -not $dlGameButton.Enabled -or $dlGameButton.Text -ne $copy.en.gameReady) {
-    $form.Close()
-    return
-  }
-  $dlGameButton.PerformClick()
-  $form.Close()
+  try {
+    if ($script:page -ne 'home' -or -not $playButton.Enabled) { throw 'Existing player did not see a ready home' }
+    if ($env:IMPERIUM_SMOKE_REQUIRE_FONTS -eq '1' -and
+      ($displayFont.Name -ne 'Russo One' -or $bodyFont.Name -ne 'Liberation Sans' -or $tagFont.Name -ne 'Liberation Mono')) {
+      throw ('Expected packaged fonts but saw '+$displayFont.Name+'/'+$bodyFont.Name+'/'+$tagFont.Name)
+    }
+    $settingsButton.PerformClick()
+    if (-not $dlGameButton.Enabled -or $dlGameButton.Text -ne $copy.en.gameReady) { throw 'Missing Manage button' }
+    $dlGameButton.PerformClick()
+    $themeCombo.SelectedIndex=1
+    if ($prefs.Theme -ne 'light' -or $form.BackColor.ToArgb() -ne (Color 'base').ToArgb()) { throw 'Light palette was not applied' }
+    $fullscreenButton.PerformClick()
+    if (-not $script:full) { throw 'Full screen not enabled' }
+    $fullscreenButton.PerformClick()
+    $faqButton.PerformClick()
+    if ($script:page -ne 'faq' -or $faqPanel.Text -notmatch 'UDP 8086 and 8088') { throw 'English FAQ missing' }
+    $homeButton.PerformClick(); $settingsButton.PerformClick()
+    $uiCombo.SelectedIndex=1
+    $faqButton.PerformClick()
+    if ($faqPanel.Text -notmatch 'Кроссплей') { throw 'Russian FAQ missing' }
+    $homeButton.PerformClick(); $settingsButton.PerformClick()
+    $savedGen=$prefs.Generals; $savedZH=$prefs.ZeroHour; $savedPack=$prefs.Pack; $savedOFS=$prefs.OFSPath
+    $prefs.Generals=''; $prefs.ZeroHour=''; $prefs.Pack=''; $prefs.OFSPath=''
+    $againButton.PerformClick()
+    if ($script:page -ne 'welcome' -or -not $uiCombo.Visible) { throw 'Language choice missing at welcome' }
+    $nextButton.PerformClick()
+    if ($script:page -ne 'files' -or $nextButton.Enabled) { throw 'Missing folders did not block the wizard' }
+    $prefs.Generals=$savedGen; $prefs.ZeroHour=$savedZH
+    Refresh-Paths
+    foreach ($expected in @('russian','firestorm','finish','home')) {
+      $nextButton.PerformClick()
+      if ($script:page -ne $expected) { throw ('Unexpected wizard page: '+$script:page) }
+    }
+    $prefs.Pack=$savedPack; $prefs.OFSPath=$savedOFS
+    if (-not $playButton.Enabled -or $prefs.SetupPage -ne 'home') { throw 'Wizard did not unlock and persist Home' }
+  } catch { $script:smokeError = $_.Exception.Message }
+  finally { $form.Close() }
 })
 Translate
 try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+if ($script:smokeError) { throw $script:smokeError }
 if (-not $script:managedClicked) { throw 'The ready state did not route to Manage' }
 `
 	const show = "Translate\ntry { [void]$form.ShowDialog() } finally { $form.Dispose() }"
@@ -538,18 +582,18 @@ if (-not $script:managedClicked) { throw 'The ready state did not route to Manag
 	if script == windowsLauncherForm {
 		t.Fatal("failed to attach the launcher test")
 	}
-	packed, err := packedLauncherCommand(script)
+	data, err := json.Marshal(launcherSettings{UILanguage: "en", GameLanguage: "en", Generals: gen, ZeroHour: zh, SetupPage: "home"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := json.Marshal(launcherSettings{UILanguage: "en", GameLanguage: "en", Generals: gen, ZeroHour: zh})
+	packed, stdin, err := packedLauncherCommand(script, data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
-	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdin = stdin
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("launcher: %v: %s", err, output)
 	}

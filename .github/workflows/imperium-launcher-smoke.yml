@@ -7,6 +7,11 @@ name: Smoke test Imperium Windows launcher
       - '.github/workflows/imperium-launcher-smoke.yml'
       - 'scripts/build/release/imperium-launch*.go'
   workflow_dispatch:
+    inputs:
+      ui_only:
+        description: Skip the live 1.7 GB download; test the launcher UI with fixtures
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,6 +26,8 @@ jobs:
           persist-credentials: false
       - name: Build and verify the Windows launcher
         shell: pwsh
+        env:
+          IMPERIUM_UI_ONLY: '${{ inputs.ui_only }}'
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -34,8 +41,15 @@ jobs:
           } finally {
             Pop-Location
           }
+          $fonts = Join-Path $env:RUNNER_TEMP 'fonts'
+          New-Item -ItemType Directory -Force $fonts | Out-Null
+          Copy-Item ./assets/fonts/arial.ttf, ./assets/fonts/arialbold.ttf, ./assets/fonts/couriernew.ttf, ./assets/launcher-fonts/RussoOne-Regular.ttf $fonts
+          $env:IMPERIUM_SMOKE_REQUIRE_FONTS = '1'
           $env:IMPERIUM_SMOKE_LAUNCHER = $dest
-          go test -timeout 10m -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
+          $env:IMPERIUM_LAUNCHER_EXE = $dest
+          $testArgs = @('-timeout', '10m', '-v')
+          if ($env:IMPERIUM_UI_ONLY -eq 'true') { $testArgs += @('-skip', '^TestWindowsLauncherDownloadSmoke$') }
+          go test @testArgs ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
       - name: Save the verified launcher
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
