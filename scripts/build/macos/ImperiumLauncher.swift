@@ -197,8 +197,12 @@ private enum Notice {
     case gameDownloadFailed, gameDownloadCancelled, gameFilesRemoved, gameFilesRemovalFailed
     case ofsSelected, ofsInvalid, ofsUnavailable, ofsDownloaded, ofsDownloadFailed, ofsDownloadCancelled, ofsRemoved
     case runtimeUnavailable, ended(Int32), launchError(String)
+    case fileCheckPassed, fileCheckIncomplete
+
     func text(_ ui: Language) -> String {
         switch self {
+        case .fileCheckPassed: return ui.t("Both game folders passed verification.", "Обе игровые папки прошли проверку.")
+        case .fileCheckIncomplete: return ui.t("Check the two folder entries above.", "Проверьте обе папки выше.")
         case .initial:
             return ui.t("Download the game files or select your existing folders.",
                         "Скачайте файлы игры или укажите существующие папки.")
@@ -381,7 +385,14 @@ private enum Tone {
     static let red = Color(red: 1.0, green: 0.62, blue: 0.54)
 }
 
+private enum LauncherPage: Int, Hashable {
+    case welcome, files, russian, firestorm, finish, home, settings, faq
+    var setup: Bool { rawValue <= Self.finish.rawValue }
+}
+
 @MainActor private final class Launcher: ObservableObject {
+    @Published var page: LauncherPage
+    @Published var showModRemoval = false
     @Published var showGameFiles = false
     @Published var pendingGameRemoval: ManagedGameCopy?
     @Published var confirmGameRemoval = false
@@ -446,8 +457,15 @@ private enum Tone {
     private let extras: [String]
 
     init(extras: [String], prefs: UserDefaults = .standard) {
-        self.extras = extras
+        self.extras = extras.filter { $0 != "--launcher-setup-preview" }
         self.prefs = prefs
+        let established = Edition.allCases.allSatisfy {
+            prefs.string(forKey: "originalGameFolder." + $0.rawValue) != nil
+        }
+        let savedStep = prefs.object(forKey: "launcherSetup.v1.step") as? Int
+        let needsSetup = !prefs.bool(forKey: "launcherSetup.v1.complete") && (savedStep != nil || !established)
+        let requestedPage = savedStep.flatMap(LauncherPage.init(rawValue:)).flatMap { $0.setup ? $0 : nil }
+        page = extras.contains("--launcher-setup-preview") ? .welcome : needsSetup ? requestedPage ?? .welcome : .home
         uiLanguage = prefs.string(forKey: "launcherLanguage").flatMap(Language.init(rawValue:)) ?? .system
         gameLanguage = prefs.string(forKey: "gameLanguage").flatMap(Language.init(rawValue:)) ?? .english
         enableOFS = prefs.bool(forKey: "enableOperationFirestorm")
@@ -489,6 +507,8 @@ private enum Tone {
             }
         }
         locate(reportMissing: false)
+        if page.setup && page.rawValue > LauncherPage.files.rawValue && ready < 2 { page = .files }
+        if page.setup { prefs.set(page.rawValue, forKey: "launcherSetup.v1.step") }
     }
     var message: String { notice.text(uiLanguage) }
     var canPlay: Bool {
@@ -525,6 +545,25 @@ private enum Tone {
             currentOFS = local
             prefs.set(local.path, forKey: "operationFirestormFolder")
         }
+    }
+
+    func navigate(_ destination: LauncherPage) {
+        page = destination
+        if destination.setup {
+            prefs.set(false, forKey: "launcherSetup.v1.complete")
+            prefs.set(destination.rawValue, forKey: "launcherSetup.v1.step")
+        }
+    }
+
+    func completeSetup() {
+        prefs.set(true, forKey: "launcherSetup.v1.complete")
+        prefs.removeObject(forKey: "launcherSetup.v1.step")
+    }
+
+    func recheckFromSettings() {
+        refreshGameFiles()
+        notice = ready == 2 ? .fileCheckPassed : .fileCheckIncomplete
+        launchFailed = ready != 2
     }
 
     func showInFinder(_ url: URL) {
@@ -1121,100 +1160,308 @@ private struct TacticalButton: ButtonStyle {
 private struct LauncherView: View {
     @ObservedObject var launcher: Launcher
     private var ui: Language { launcher.uiLanguage }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var page: LauncherPage { launcher.page }
+
+    private func go(_ destination: LauncherPage) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { launcher.navigate(destination) }
+    }
+
     var body: some View {
-        ZStack {
-            GridBackdrop()
-            VStack(alignment: .leading, spacing: 16) {
-                HStack(spacing: 17) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable()
-                        .interpolation(.high).frame(width: 83, height: 83)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("THE DANTE’S IMPERIUM")
-                            .font(LauncherTypography.technical.at(12))
-                            .tracking(3).foregroundStyle(Tone.amber)
-                        Text("ZERO HOUR").font(LauncherTypography.display.at(37))
-                            .tracking(1).foregroundStyle(.white)
-                        Text(ui.t("Original game data setup", "Настройка файлов игры")).font(LauncherTypography.body.at(13)).foregroundStyle(Tone.fog)
-                    }
-                    Spacer()
-                    Text(ui.t("MACOS  /  LAUNCHER", "MACOS  /  ЛАУНЧЕР"))
-                        .font(LauncherTypography.technical.at(10))
-                        .tracking(1.2).foregroundStyle(Tone.fog)
-                }
-                Rectangle().fill(Tone.line).frame(height: 1).overlay(alignment: .leading) {
-                    Rectangle().fill(Tone.amber).frame(width: 45, height: 1)
-                }
-                VStack(spacing: 9) {
-                    ForEach(Edition.allCases) { edition in row(edition) }
-                }
-                .disabled(launcher.downloadingGame)
-                HStack(spacing: 12) {
-                    if launcher.downloadingGame {
-                        if let fraction = launcher.gameDownloadStatus?.fraction {
-                            ProgressView(value: fraction)
-                            Text(fraction.formatted(.percent.precision(.fractionLength(0))))
-                                .monospacedDigit().foregroundStyle(Tone.fog)
-                        } else {
-                            ProgressView().controlSize(.small)
-                        }
-                        Button(ui.t("Cancel", "Отмена")) { launcher.cancelGameDownload() }
-                            .buttonStyle(TacticalButton(prominent: false))
-                    } else if launcher.ready == 2 {
-                        readyBlock(ui.t("Game files ready", "Файлы игры готовы"),
-                                   subtitle: ui.t("Both game folders verified", "Обе игровые папки проверены")) {
-                            Button { launcher.showGameFiles = true } label: {
-                                Label(ui.t("Game Files", "Файлы игры"), systemImage: "folder")
+        GeometryReader { geo in
+            let wide = geo.size.width >= 880
+            ZStack {
+                GridBackdrop().ignoresSafeArea()
+                RadialGradient(colors: [Tone.amber.opacity(0.13), .clear], center: .topTrailing,
+                               startRadius: 40, endRadius: 620).ignoresSafeArea()
+                VStack(spacing: 0) {
+                    toolbar
+                    Divider()
+                    ScrollView {
+                        Group {
+                            switch page {
+                            case .home: home(wide: wide)
+                            case .settings: settings
+                            case .faq: faq
+                            default: setup
                             }
-                            .buttonStyle(TacticalButton(prominent: false))
-                            .disabled(launcher.busy)
                         }
+                        .id(page)
+                        .transition(.opacity)
+                        .frame(maxWidth: 1120, alignment: .leading)
+                        .padding(.horizontal, wide ? 44 : 24)
+                        .padding(.vertical, wide ? 32 : 20)
+                        .frame(maxWidth: .infinity)
+                    }
+                    Divider()
+                    footer
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $launcher.showGameFiles) { filesSheet }
+        .confirmationDialog(ui.t("Remove Operation Firestorm?", "Убрать Operation Firestorm?"),
+                            isPresented: $launcher.showModRemoval, titleVisibility: .visible) {
+            Button(launcher.isOFSManagedDownload ? ui.t("Move to Trash", "В Корзину") : ui.t("Unlink", "Отвязать"),
+                   role: .destructive) { launcher.removeOFS() }
+            Button(ui.t("Cancel", "Отмена"), role: .cancel) {}
+        } message: {
+            Text(ui.t("Only the mod downloaded by Imperium can be moved to Trash. An imported folder will only be unlinked.",
+                      "Только скачанный через Imperium мод можно переместить в Корзину. Выбранная вручную папка будет лишь отвязана."))
+        }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 12) {
+            Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
+                .frame(width: 34, height: 34).accessibilityHidden(true)
+            Text("IMPERIUM").font(LauncherTypography.display.at(16)).tracking(1)
+            Spacer()
+            if page.setup {
+                Text("ZERO HOUR").font(LauncherTypography.technical.at(12)).tracking(3).foregroundStyle(Tone.fog)
+            } else {
+                tool(ui.t("Home", "Главная"), "house", .home)
+                tool("FAQ", "questionmark.circle", .faq)
+                tool(ui.t("Settings", "Настройки"), "gearshape", .settings)
+            }
+        }.padding(.horizontal, 22).padding(.vertical, 9)
+        .background(Tone.base.opacity(0.93))
+    }
+
+    private func tool(_ title: String, _ symbol: String, _ target: LauncherPage) -> some View {
+        Button { go(target) } label: { Label(title, systemImage: symbol) }
+            .buttonStyle(TacticalButton(prominent: page == target))
+    }
+
+    private func header(_ kicker: String, _ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(kicker).font(LauncherTypography.technical.at(12)).tracking(2.5).foregroundStyle(Tone.amber)
+            Text(title).font(LauncherTypography.display.at(36)).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+            Text(detail).font(LauncherTypography.body.at(15)).foregroundStyle(Tone.fog)
+                .fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: 680, alignment: .leading)
+    }
+
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 21) {
+            HStack(spacing: 6) {
+                ForEach(0..<5) { number in
+                    Capsule().fill(number <= page.rawValue ? Tone.amber : Tone.line)
+                        .frame(width: 28, height: 3)
+                }
+                Text("\(page.rawValue + 1) / 5").font(LauncherTypography.technical.at(11)).foregroundStyle(Tone.fog)
+            }.accessibilityLabel(ui.t("Setup step", "Шаг настройки") + " \(page.rawValue + 1)/5")
+            switch page {
+            case .welcome:
+                header("COMMAND & CONQUER  /  ZERO HOUR", ui.t("Welcome to Imperium", "Добро пожаловать в Imperium"),
+                       ui.t("A community port of Zero Hour for modern systems. Play the original game on macOS, Windows and Android, or bring friends into a cross-platform match.",
+                            "Любительский порт Zero Hour для современных устройств. Играйте в оригинальную игру на macOS, Windows и Android или соберите друзей в кроссплатформенном матче."))
+                Picker(ui.t("Launcher language", "Язык лаунчера"), selection: $launcher.uiLanguage) {
+                    ForEach(Language.allCases) { Text($0.name).tag($0) }
+                }.frame(maxWidth: 310)
+                hint(ui.t("This changes the launcher only. The game language is a separate choice.",
+                          "Это язык только лаунчера. Язык игры настраивается отдельно."))
+            case .files:
+                header(ui.t("01 / REQUIRED", "01 / ОБЯЗАТЕЛЬНО"), ui.t("Install the game files", "Установите файлы игры"),
+                       ui.t("The launcher needs both Generals and Zero Hour. Download them or select your existing folders.",
+                            "Понадобятся обе игры: Generals и Zero Hour. Скачайте файлы или выберите существующие папки."))
+                gameSection
+                hint(ui.t("Next unlocks when both folders pass validation.",
+                          "Кнопка «Далее» станет доступна, когда обе папки пройдут проверку."))
+            case .russian:
+                header(ui.t("02 / OPTIONAL", "02 / ПО ЖЕЛАНИЮ"), ui.t("Russian localization", "Русская локализация"),
+                       ui.t("Install the Russian text pack for the original game, or continue in English. You can change this later in Settings.",
+                            "Установите русский текст для оригинальной игры или продолжите на английском. Это можно изменить в настройках."))
+                languageSection
+            case .firestorm:
+                header(ui.t("03 / OPTIONAL", "03 / ПО ЖЕЛАНИЮ"), "Operation Firestorm",
+                       ui.t("An optional fan-made overhaul with new units and mechanics. It runs in English and does not replace the original game.",
+                            "Необязательный фанатский мод с новыми юнитами и механиками. Он запускается на английском и не заменяет оригинал."))
+                modSection
+            case .finish:
+                header(ui.t("SETUP COMPLETE", "НАСТРОЙКА ЗАВЕРШЕНА"), ui.t("Ready for deployment", "Всё готово к игре"),
+                       ui.t("Your files are ready. Change paths, language or the mod any time in Settings.",
+                            "Файлы готовы. Папки, язык и мод можно изменить в настройках в любой момент."))
+                statusCards
+            default: EmptyView()
+            }
+        }
+    }
+
+    private func hint(_ text: String) -> some View {
+        Label(text, systemImage: "info.circle").font(LauncherTypography.body.at(13))
+            .foregroundStyle(Tone.fog).fixedSize(horizontal: false, vertical: true)
+            .help(text)
+    }
+
+    private func home(wide: Bool) -> some View {
+        let layout = wide ? AnyLayout(HStackLayout(alignment: .center, spacing: 44))
+                          : AnyLayout(VStackLayout(alignment: .leading, spacing: 22))
+        return layout {
+            VStack(alignment: .leading, spacing: 18) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
+                    .frame(width: 72, height: 72).accessibilityHidden(true)
+                header("THE DANTE’S IMPERIUM", "ZERO HOUR",
+                       launcher.enableOFS ? "Operation Firestorm" :
+                        ui.t("The original campaign, skirmishes and battles with friends.",
+                             "Оригинальные кампании, схватки с ботами и матчи с друзьями."))
+                Button { launcher.play() } label: {
+                    Label(ui.t("Play", "Играть"), systemImage: "play.fill")
+                        .padding(.horizontal, 31).padding(.vertical, 5)
+                }
+                .buttonStyle(TacticalButton(prominent: true))
+                .disabled(!launcher.canPlay)
+                .keyboardShortcut(.defaultAction)
+                if !launcher.canPlay && !launcher.busy {
+                    Button(ui.t("Open Settings", "Открыть настройки")) { go(.settings) }
+                        .buttonStyle(TacticalButton(prominent: false))
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            statusCards.frame(maxWidth: wide ? 330 : 600, alignment: .leading)
+        }.padding(.vertical, wide ? 48 : 12)
+    }
+
+    private var statusCards: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            card(ui.t("Game files", "Файлы игры"), launcher.ready == 2 ? ui.t("Verified", "Проверены") : ui.t("Not ready", "Не готовы"),
+                 "folder", active: launcher.ready == 2)
+            card(ui.t("Game language", "Язык игры"),
+                 launcher.enableOFS ? ui.t("English · Firestorm", "Английский · Firestorm") :
+                    launcher.gameLanguage == .russian ? (launcher.currentPack != nil ? ui.t("Russian", "Русский") : ui.t("Pack missing", "Нет пакета")) :
+                    ui.t("English", "Английский"),
+                 "text.bubble", active: launcher.enableOFS || launcher.gameLanguage == .english || launcher.currentPack != nil)
+            card("Operation Firestorm", launcher.enableOFS && launcher.currentOFS != nil ?
+                 ui.t("Active", "Включён") : ui.t("Optional", "Необязательно"),
+                 "bolt.shield", active: launcher.enableOFS && launcher.currentOFS != nil)
+        }
+    }
+
+    private func card(_ title: String, _ detail: String, _ symbol: String, active: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).frame(width: 24).foregroundStyle(active ? Tone.mint : Tone.fog)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(LauncherTypography.strong.at(13))
+                Text(detail).font(LauncherTypography.body.at(12)).foregroundStyle(active ? Tone.mint : Tone.fog)
+            }
+            Spacer(minLength: 4)
+            if active { Image(systemName: "checkmark.circle.fill").foregroundStyle(Tone.mint).accessibilityHidden(true) }
+        }.padding(12)
+            .background(active ? Tone.readyPanel : Tone.panel, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? Tone.mint.opacity(0.4) : Tone.line))
+            .accessibilityElement(children: .combine)
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 17) {
+            header("IMPERIUM / CONTROL", ui.t("Settings", "Настройки"),
+                   ui.t("Check what will be used next time you launch.", "Проверьте, что будет использовано при следующем запуске."))
+            gameSection
+            languageSection.disabled(launcher.downloadingGame || launcher.downloadingOFS)
+            modSection.disabled(launcher.downloadingGame || launcher.downloadingPack)
+            Button(ui.t("Run first-time setup again", "Пройти первичную настройку заново")) {
+                go(.welcome)
+            }.buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+        }
+    }
+
+    private var gameSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Edition.allCases) { row($0) }.disabled(launcher.downloadingGame)
+            HStack(spacing: 12) {
+                if launcher.downloadingGame {
+                    if let fraction = launcher.gameDownloadStatus?.fraction { ProgressView(value: fraction) }
+                    else { ProgressView().controlSize(.small) }
+                    Button(ui.t("Cancel", "Отмена")) { launcher.cancelGameDownload() }
+                        .buttonStyle(TacticalButton(prominent: false))
+                } else {
+                    if launcher.ready < 2 {
+                        Button(ui.t("Download Game (1.7 GB)", "Скачать игру (1,7 ГБ)")) { launcher.downloadGame() }
+                            .buttonStyle(TacticalButton(prominent: true)).disabled(launcher.busy)
                     } else {
-                        Button { launcher.downloadGame() } label: {
-                            Label(ui.t("Download Game (1.7 GB)", "Скачать игру (1,7 ГБ)"),
-                                  systemImage: "arrow.down.circle")
-                        }
-                        .buttonStyle(TacticalButton(prominent: false))
-                        .disabled(launcher.busy)
+                        Button(ui.t("Paths and removal", "Пути и удаление")) { launcher.showGameFiles = true }
+                            .buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
                     }
-                    Spacer()
+                    Button(ui.t("Check files", "Проверить файлы")) { launcher.recheckFromSettings() }
+                        .buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+                    Button(ui.t("Find installed copies", "Найти установленную игру")) { launcher.locate() }
+                        .buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
                 }
-                languageSection.disabled(launcher.downloadingGame || launcher.downloadingOFS)
-                modSection.disabled(launcher.downloadingGame || launcher.downloadingPack)
-                HStack(alignment: .center, spacing: 12) {
-                    Button { launcher.locate() } label: { Label(ui.t("Find Installed Copies", "Найти установленную игру"), systemImage: "magnifyingglass") }
-                        .buttonStyle(TacticalButton(prominent: false))
-                        .disabled(launcher.downloadingGame || launcher.downloadingOFS)
-                    Spacer()
-                    Button { launcher.play() } label: {
-                        Label(launcher.enableOFS
-                              ? ui.t("Launch Operation Firestorm", "Запустить Operation Firestorm")
-                              : ui.t("Launch Zero Hour", "Запустить Zero Hour"),
-                              systemImage: "play.fill")
+            }
+        }
+    }
+
+    private var faq: some View {
+        VStack(alignment: .leading, spacing: 19) {
+            header("IMPERIUM / FIELD GUIDE", "FAQ",
+                   ui.t("The project, the people behind it and how to play together.",
+                        "О проекте, его авторах и о том, как играть вместе."))
+            faqBlock(ui.t("What is Imperium?", "Что такое Imperium?"),
+                     ui.t("An unofficial community port of C&C Generals: Zero Hour. Imperium maintains the launcher and multiplatform builds. GeneralsX brought the cross-platform engine; TheSuperHackers helped modernize it and keep matches in sync. EA released the original source, and Operation Firestorm is a separate mod by its own team. Thanks to all those contributors and the Generals Online community.",
+                          "Неофициальный порт C&C Generals: Zero Hour. Imperium развивает лаунчер и сборки для разных платформ. GeneralsX дал кроссплатформенный движок, а TheSuperHackers помогли обновить код и улучшить синхронизацию. EA опубликовала исходники оригинала. Operation Firestorm — отдельный мод другой команды. Спасибо всем авторам и сообществу Generals Online!"))
+            VStack(alignment: .leading, spacing: 9) {
+                faqLink("Imperium · GitHub", "https://github.com/dantemorrigan/the_dante-s_imperium")
+                faqLink("GeneralsX", "https://github.com/fbraz3/GeneralsX")
+                faqLink("TheSuperHackers", "https://github.com/TheSuperHackers/GeneralsGameCode")
+                faqLink(ui.t("EA source code", "Исходный код EA"), "https://github.com/electronicarts/CnC_Generals_Zero_Hour")
+                faqLink("Generals Online", "https://www.generals.online/")
+                faqLink("Operation Firestorm · ModDB", "https://www.moddb.com/mods/operation-firestorm")
+            }
+            faqBlock(ui.t("Can we play on different devices?", "Можно играть с разных устройств?"),
+                     ui.t("Yes: Mac, Windows and Android can join the same Imperium match. Use the same release, map and mod version, and match the simulation rate if you changed it. Do not mix Imperium with the original retail client.",
+                          "Да: Mac, Windows и Android могут играть в одном матче Imperium. Сверьте выпуск, карту и версию мода, а если меняли частоту симуляции, выставьте одинаковую. Оригинальный клиент лучше не смешивать с Imperium."))
+            faqBlock(ui.t("Play together on the same Wi-Fi", "Игра в одной сети"),
+                     ui.t("In Network, one person creates a game; the others join it. If the room is not listed, try Direct Connect with the host's local IP. No port forwarding is needed on the same network.",
+                          "В меню «Сеть» один игрок создаёт матч, остальные заходят. Если комнаты нет в списке, попробуйте прямое подключение по локальному IP хоста. Проброс портов в одной сети не нужен."))
+            faqBlock(ui.t("Play over the internet", "Игра через интернет"),
+                     ui.t("Outside your home network, connect to the host's public IPv4 or invite code. If needed, forward UDP 8086 and 8088 to the host's local address and allow the game through its firewall. A code is just a shorter address; it does not open ports. If the router has no reachable public IPv4 (common on mobile networks), try another host or ask the provider for a public IP.",
+                          "Из другой сети вводите публичный IPv4 или код приглашения хоста. При необходимости пробросьте UDP 8086 и 8088 на локальный адрес хоста и разрешите игре входящие подключения. Код только заменяет адрес и сам порты не открывает. Если у роутера нет доступного извне IPv4 (часто в мобильной сети), смените хоста или запросите публичный IP у провайдера."))
+        }
+    }
+
+    private func faqBlock(_ title: String, _ body: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(LauncherTypography.strong.at(16)).accessibilityAddTraits(.isHeader)
+            Text(body).font(LauncherTypography.body.at(14)).foregroundStyle(Tone.fog)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Tone.panel, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func faqLink(_ title: String, _ url: String) -> some View {
+        Link(destination: URL(string: url)!) { Label(title, systemImage: "arrow.up.right.square") }
+            .font(LauncherTypography.strong.at(13)).foregroundStyle(Tone.amber)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            if page.setup && page != .welcome {
+                Button(ui.t("Back", "Назад")) {
+                    if let previous = LauncherPage(rawValue: page.rawValue - 1) { go(previous) }
+                }.buttonStyle(TacticalButton(prominent: false)).disabled(launcher.busy)
+            }
+            Text(launcher.downloadingGame ? launcher.gameDownloadStatus?.text(ui) ?? ui.t("Starting download…", "Начинаем загрузку…") :
+                    launcher.downloadingOFS ? launcher.ofsDownloadStatus?.modText(ui) ?? ui.t("Starting download…", "Начинаем загрузку…") :
+                    (launcher.launchFailed || !page.setup || launcher.downloadingPack ? launcher.message : ""))
+                .font(LauncherTypography.body.at(12)).foregroundStyle(launcher.launchFailed ? Tone.red : Tone.fog)
+                .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            if page.setup {
+                let skip = (page == .russian && launcher.currentPack == nil) || (page == .firestorm && launcher.currentOFS == nil)
+                Button(page == .finish ? ui.t("Finish", "Финиш") : skip ? ui.t("Skip for now", "Пропустить") : ui.t("Next", "Далее")) {
+                    if page == .finish {
+                        launcher.completeSetup()
+                        go(.home)
+                    } else {
+                        if page == .russian && launcher.currentPack == nil { launcher.gameLanguage = .english }
+                        if page == .firestorm && launcher.currentOFS == nil { launcher.enableOFS = false }
+                        if let next = LauncherPage(rawValue: page.rawValue + 1) { go(next) }
                     }
-                        .buttonStyle(TacticalButton(prominent: true))
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!launcher.canPlay)
                 }
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: launcher.launchFailed ? "exclamationmark.triangle" : "lock.shield")
-                    Text(launcher.downloadingGame
-                         ? launcher.gameDownloadStatus?.text(ui) ?? ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
-                         : launcher.downloadingOFS
-                         ? launcher.ofsDownloadStatus?.modText(ui) ?? ui.t("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…")
-                         : launcher.message).lineLimit(2)
-                    Spacer(minLength: 8)
-                    Text("\(launcher.ready)/2 " + ui.t("READY", "ГОТОВО")).font(LauncherTypography.technical.at(11))
-                        .foregroundStyle(launcher.ready == 2 ? Tone.mint : Tone.fog)
-                }
-                .font(LauncherTypography.body.at(11))
-                .foregroundStyle(launcher.launchFailed ? Tone.red : Tone.fog)
-                .frame(minHeight: 28, alignment: .topLeading)
-                .accessibilityElement(children: .combine)
-            }.padding(.horizontal, 34).padding(.vertical, 24)
-        }.frame(width: 782, height: 750)
-            .preferredColorScheme(.dark)
-            .sheet(isPresented: $launcher.showGameFiles) { filesSheet }
+                .buttonStyle(TacticalButton(prominent: page != .welcome))
+                .disabled(launcher.busy || ((page == .files || page == .finish) && launcher.ready != 2))
+            }
+        }.padding(.horizontal, 22).padding(.vertical, 10).frame(minHeight: 55)
+            .background(Tone.base.opacity(0.94))
     }
 
     private func readyBlock<Actions: View>(_ title: String, subtitle: String,
@@ -1304,8 +1551,10 @@ private struct LauncherView: View {
     private var languageSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 16) {
-                Picker(ui.t("Launcher language", "Язык лаунчера"), selection: $launcher.uiLanguage) {
-                    ForEach(Language.allCases) { Text($0.name).tag($0) }
+                if !page.setup {
+                    Picker(ui.t("Launcher language", "Язык лаунчера"), selection: $launcher.uiLanguage) {
+                        ForEach(Language.allCases) { Text($0.name).tag($0) }
+                    }
                 }
                 Picker(ui.t("Game language", "Язык игры"), selection: $launcher.gameLanguage) {
                     Text(Language.english.name).tag(Language.english)
@@ -1399,7 +1648,7 @@ private struct LauncherView: View {
                         .disabled(launcher.busy)
                     Button(launcher.isOFSManagedDownload
                            ? ui.t("Remove", "Удалить")
-                           : ui.t("Unlink", "Отвязать")) { launcher.removeOFS() }
+                           : ui.t("Unlink", "Отвязать")) { launcher.showModRemoval = true }
                         .buttonStyle(TacticalButton(prominent: false))
                         .disabled(launcher.busy)
                         .help(ofs.path)
@@ -1478,10 +1727,30 @@ private struct LauncherView: View {
     private let launcher: Launcher
     init(_ extras: [String]) { launcher = Launcher(extras: extras) }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 782, height: 750),
-                              styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 650),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = "Imperium Zero Hour"
+        window.contentMinSize = NSSize(width: 690, height: 460)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        if let visible = NSScreen.main?.visibleFrame {
+            window.setContentSize(NSSize(width: min(1040, visible.width - 36),
+                                         height: min(650, max(460, visible.height - 70))))
+        }
+        let menu = NSMenu()
+        let application = NSMenuItem()
+        let applicationMenu = NSMenu()
+        applicationMenu.addItem(withTitle: "Quit Imperium", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        application.submenu = applicationMenu
+        menu.addItem(application)
+        let view = NSMenuItem()
+        let viewMenu = NSMenu(title: launcher.uiLanguage.t("View", "Вид"))
+        let fullScreen = viewMenu.addItem(withTitle: launcher.uiLanguage.t("Toggle Full Screen", "Полноэкранный режим"),
+                                         action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreen.keyEquivalentModifierMask = [.control, .command]
+        view.submenu = viewMenu
+        menu.addItem(view)
+        NSApp.mainMenu = menu
         window.titlebarAppearsTransparent = false
         window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
