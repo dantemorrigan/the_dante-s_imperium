@@ -21,7 +21,7 @@ would reject its signatures.
    existing local signing key path in `IMPERIUM_DESKTOP_SIGNING_KEY`, run:
 
    ```sh
-   go run scripts/build/release/desktop-update-sign.go sign \
+   go run scripts/build/release/desktop-update-sign/main.go sign \
        -key "$IMPERIUM_DESKTOP_SIGNING_KEY" -tag v1.2.0 \
        path/to/Imperium-Zero-Hour-macOS-arm64.zip \
        path/to/Imperium-Zero-Hour-Windows-x64.zip
