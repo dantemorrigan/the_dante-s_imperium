@@ -41,6 +41,8 @@ final class LauncherStrings {
                 "Не удалось закончить удаление скачанной копии. Проверь «Файлы игры»."),
         LANGUAGE_PACK_READY("Russian language pack installed", "Русский языковой пакет установлен"),
         CLOSE("Close", "Закрыть"),
+        GAME_DOWNLOAD_CHANNEL("Game downloads", "Загрузка игры"),
+        GAME_DOWNLOAD_STOPPING("Stopping download…", "Останавливаем загрузку…"),
         GAME_CONNECTING("Connecting to Yandex Disk…", "Подключаемся к Яндекс Диску…"),
         GAME_DOWNLOADING("Downloading game files…", "Скачиваем файлы игры…"),
         GAME_VERIFYING("Verifying archive…", "Проверяем архив…"),

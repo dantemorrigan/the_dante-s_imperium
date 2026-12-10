@@ -1,9 +1,11 @@
 package io.github.dantemorrigan.imperium;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -21,7 +23,6 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
-import org.json.JSONObject;
 
 import io.github.dantemorrigan.imperium.LauncherStrings.Key;
 
@@ -35,8 +36,8 @@ public final class SetupActivity extends Activity {
     private static final String[] DOCUMENT_COLUMNS = {Document.COLUMN_DOCUMENT_ID,
             Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE};
     private static final String COMPLETE = ".import-complete";
-    private static final String[] GENERALS_ARCHIVES = {"INI.big", "W3D.big", "Textures.big", "Maps.big"};
-    private static final String[] ZERO_HOUR_ARCHIVES = {"INIZH.big", "W3DZH.big", "TexturesZH.big", "MapsZH.big"};
+    static final String[] GENERALS_ARCHIVES = {"INI.big", "W3D.big", "Textures.big", "Maps.big"};
+    static final String[] ZERO_HOUR_ARCHIVES = {"INIZH.big", "W3DZH.big", "TexturesZH.big", "MapsZH.big"};
     private LauncherScreen screen;
     private LauncherPreferences preferences;
     private LauncherStrings strings;
@@ -46,9 +47,8 @@ public final class SetupActivity extends Activity {
     private boolean importing;
     private boolean launching;
     private boolean engineStarted;
-    private Process gameDownload;
-    private boolean gameDownloadCancelled;
-    private int gameDownloadPercent = -1;
+    private GameDownloadService.State gameDownload = GameDownloadService.State.IDLE;
+    private final GameDownloadService.Observer gameDownloadObserver = this::onGameDownload;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -110,7 +110,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void downloadLanguageArchive(boolean enableRussian) {
-        if (importing || launching) return;
+        if (isBusy()) return;
         importing = true;
         refresh(DOWNLOADING_PACK, false, 0);
         screen.revealStatus();
@@ -150,98 +150,40 @@ public final class SetupActivity extends Activity {
         }, "Imperium language download").start();
     }
 
+    private boolean isBusy() {
+        return importing || launching || gameDownload.active;
+    }
+
     private void downloadGame() {
-        if (importing || launching || (ready(GENERALS) && ready(ZERO_HOUR))) return;
-        File root = LauncherGameFiles.downloadFolder(getFilesDir());
-        File status = new File(getCacheDir(), "game-download-status.json");
-        File executable = new File(getApplicationInfo().nativeLibraryDir, "libimperium_game_download.so");
-        ProcessBuilder command = new ProcessBuilder(executable.getAbsolutePath(), "--download-game");
-        command.environment().put("IMPERIUM_GAME_DATA_DIR", root.getAbsolutePath());
-        command.environment().put("IMPERIUM_STATUS_FILE", status.getAbsolutePath());
-        command.redirectOutput(new File("/dev/null"));
-        command.redirectError(new File("/dev/null"));
-        try {
-            if (Files.isSymbolicLink(root.toPath())) throw new IOException("Download folder is a symbolic link");
-            Files.deleteIfExists(status.toPath());
-            gameDownload = command.start();
-        } catch (IOException e) {
-            android.util.Log.w("Imperium", "Could not start game downloader", e);
-            refresh(GAME_DOWNLOAD_FAILED, true);
-            screen.revealStatus();
-            return;
-        }
-        importing = true;
-        gameDownloadCancelled = false;
-        gameDownloadPercent = -1;
-        refresh(GAME_CONNECTING, false);
+        if (isBusy() || (ready(GENERALS) && ready(ZERO_HOUR))) return;
+        GameDownloadService.begin(this);
         screen.revealStatus();
-        Process process = gameDownload;
-        new Thread(() -> monitorGameDownload(process, status, root), "Imperium game download").start();
-    }
-
-    private void monitorGameDownload(Process process, File status, File root) {
-        File generals = null;
-        File zeroHour = null;
-        try {
-            while (process.isAlive()) {
-                if (status.isFile()) {
-                    JSONObject update = readDownloadStatus(status);
-                    long total = update.optLong("total");
-                    int percent = total > 0 && update.has("done")
-                            ? (int) Math.min(100, 100 * update.getLong("done") / total) : -1;
-                    Key stage;
-                    switch (update.optString("stage")) {
-                        case "download": stage = GAME_DOWNLOADING; break;
-                        case "verify": stage = GAME_VERIFYING; break;
-                        case "extract": stage = GAME_EXTRACTING; break;
-                        default: stage = GAME_CONNECTING;
-                    }
-                    runOnUiThread(() -> {
-                        if (isDestroyed() || gameDownload != process || gameDownloadCancelled) return;
-                        if (detail == stage && gameDownloadPercent == percent) return;
-                        gameDownloadPercent = percent;
-                        refresh(stage, false);
-                    });
-                }
-                Thread.sleep(200);
-            }
-            if (process.exitValue() == 0) {
-                JSONObject result = readDownloadStatus(status);
-                if (!"done".equals(result.getString("type"))) throw new IOException("Missing download result");
-                generals = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
-                        result.getString("generals"), GENERALS_ARCHIVES);
-                zeroHour = LauncherGameFiles.checkedDownloadEdition(root.getParentFile(),
-                        result.getString("zeroHour"), ZERO_HOUR_ARCHIVES);
-            }
-        } catch (Exception e) {
-            android.util.Log.w("Imperium", "Game archive download failed", e);
-            process.destroy();
+        if (gameDownload.active && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("game-download-notification-asked", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("game-download-notification-asked", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 105);
         }
-        File baseGame = generals;
-        File expansion = zeroHour;
-        runOnUiThread(() -> {
-            if (isDestroyed() || gameDownload != process) return;
-            gameDownload = null;
-            gameDownloadPercent = -1;
-            importing = false;
-            if (gameDownloadCancelled) {
-                refresh(GAME_DOWNLOAD_CANCELLED, false);
-            } else if (baseGame == null || expansion == null) {
-                refresh(GAME_DOWNLOAD_FAILED, true);
-            } else {
-                preferences.useDownloadedGame(baseGame, expansion);
-                refresh(null, false);
-            }
-        });
     }
 
-    private static JSONObject readDownloadStatus(File status) throws Exception {
-        return new JSONObject(new String(Files.readAllBytes(status.toPath()),
-                java.nio.charset.StandardCharsets.UTF_8));
+    private void onGameDownload(GameDownloadService.State state) {
+        if (gameDownload == state) return;
+        gameDownload = state;
+        refresh(state.detail, state.failed);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        GameDownloadService.observe(gameDownloadObserver);
+    }
+
+    @Override protected void onStop() {
+        GameDownloadService.removeObserver(gameDownloadObserver);
+        super.onStop();
     }
 
     private void showGameFiles() {
-        if (importing || launching) return;
+        if (isBusy()) return;
         File privateFiles = getFilesDir();
         boolean managed = LauncherGameFiles.hasDownloadedCopy(privateFiles);
         boolean removable = managed && LauncherGameFiles.hasOwnershipReceipt(privateFiles);
@@ -271,7 +213,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void confirmRemoveGame() {
-        if (importing || launching || !LauncherGameFiles.hasOwnershipReceipt(getFilesDir())) return;
+        if (isBusy() || !LauncherGameFiles.hasOwnershipReceipt(getFilesDir())) return;
         String path = LauncherGameFiles.downloadFolder(getFilesDir()).getAbsolutePath();
         new AlertDialog.Builder(this)
                 .setTitle(strings.tr(REMOVE_GAME_FILES)).setMessage(strings.tr(REMOVE_GAME_CONFIRM, path))
@@ -281,7 +223,7 @@ public final class SetupActivity extends Activity {
     }
 
     private void removeDownloadedGame() {
-        if (importing || launching || !LauncherGameFiles.hasDownloadedCopy(getFilesDir())) return;
+        if (isBusy() || !LauncherGameFiles.hasDownloadedCopy(getFilesDir())) return;
         importing = true;
         refresh(REMOVING_GAME_FILES, false);
         screen.revealStatus();
@@ -307,18 +249,11 @@ public final class SetupActivity extends Activity {
     }
 
     private void cancelGameDownload() {
-        if (gameDownload == null || !gameDownload.isAlive()) return;
-        gameDownloadCancelled = true;
-        gameDownload.destroy();
-    }
-
-    @Override protected void onDestroy() {
-        cancelGameDownload();
-        super.onDestroy();
+        GameDownloadService.cancel(this);
     }
 
     private void launchGame() {
-        if (importing || launching || !ready(GENERALS) || !ready(ZERO_HOUR)) return;
+        if (isBusy() || !ready(GENERALS) || !ready(ZERO_HOUR)) return;
         launching = true;
         refresh(PREPARE_FILES, false);
         new Thread(() -> {
@@ -420,10 +355,10 @@ public final class SetupActivity extends Activity {
         if (isDestroyed() || screen == null) return;
         boolean zhReady = ready(ZERO_HOUR);
         screen.update(ready(GENERALS), zhReady, zhReady && moviesReady(),
-                importing || launching, launching, detailFailed,
+                isBusy(), launching, detailFailed,
                 detail == null ? null : strings.tr(detail, detailArgs),
                 preferences.launcherLanguage(), preferences.russianGame(), preferences.hasLanguageArchive(),
-                gameDownload != null, gameDownloadPercent,
+                gameDownload.active, gameDownload.percent,
                 LauncherGameFiles.hasDownloadedCopy(getFilesDir())
                         || LauncherGameFiles.hasPreservedFiles(getFilesDir()));
     }
@@ -446,7 +381,7 @@ public final class SetupActivity extends Activity {
         super.onActivityResult(request, result, data);
         if ((request != GENERALS && request != ZERO_HOUR && request != ZERO_HOUR_MOVIES
                 && request != LANGUAGE_ARCHIVE) || result != RESULT_OK
-                || data == null || data.getData() == null || importing || launching) return;
+                || data == null || data.getData() == null || isBusy()) return;
         Uri source = data.getData();
         importing = true;
         refresh(request == LANGUAGE_ARCHIVE ? COPY_PACK : request == ZERO_HOUR_MOVIES ? COPY_MOVIES
