@@ -51,7 +51,10 @@ if [[ -n "${IMPERIUM_PRIVATE_ZH_ICON:-}" ]]; then
 elif [[ -n "${IMPERIUM_VERIFIED_WINDOWS_LAUNCHER:-}" ]]; then
     cp "$IMPERIUM_VERIFIED_WINDOWS_LAUNCHER" "$stage/Play Imperium.exe"
 else
-    GOOS=windows GOARCH=amd64 "$goroot/bin/go" build -p 2 -trimpath -o "$stage/Play Imperium.exe" "$repo/scripts/build/release/imperium-launch.go"
+    launcher="$(cd "$stage" && pwd)/Play Imperium.exe"
+    go_cmd="$(cd "$goroot/bin" && pwd)/go"
+    (cd "$repo/scripts/build/release" && GO111MODULE=off GOOS=windows GOARCH=amd64 \
+        "$go_cmd" build -p 2 -trimpath -o "$launcher" .)
 fi
 mkdir "$stage/fonts"
 cp "$repo"/assets/fonts/*.ttf "$repo"/assets/fonts/LICENSE.* "$stage/fonts/"

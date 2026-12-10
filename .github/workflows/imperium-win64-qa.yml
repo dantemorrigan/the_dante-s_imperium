@@ -138,7 +138,13 @@ jobs:
           New-Item -ItemType Directory -Path $launcherDir | Out-Null
           $env:CGO_ENABLED = '0'
           go test -v ./scripts/build/release/imperium-launch.go ./scripts/build/release/imperium-launch_test.go
-          go build -trimpath -o (Join-Path $launcherDir 'Play Imperium.exe') ./scripts/build/release/imperium-launch.go
+          Push-Location ./scripts/build/release
+          try {
+            $env:GO111MODULE = 'off'
+            go build -trimpath -o (Join-Path $launcherDir 'Play Imperium.exe') .
+          } finally {
+            Pop-Location
+          }
           $goroot = (go env GOROOT).Trim()
           if (Test-Path -LiteralPath (Join-Path $goroot 'LICENSE')) {
             Copy-Item -LiteralPath (Join-Path $goroot 'LICENSE') -Destination (Join-Path $launcherDir 'LICENSE-Go.txt')
