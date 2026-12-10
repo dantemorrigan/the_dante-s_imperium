@@ -46,6 +46,19 @@ the previous build at identical resolution/settings and simulation speed.
 Report p95/p99, the share above 22.2 ms, and the number above 100 ms;
 the desktop simulation and network protocol are not changed here.
 
+## Background game download
+
+On a test install without game files, start Download game, dismiss the
+notification permission prompt, and note the download progress. Use
+`scripts/qa/smoke/android-download-home.sh` (with `ADB` and
+`ANDROID_SERIAL` if needed) to press Home, check that the same foreground
+service keeps running, and reopen the launcher. Verify progress advanced
+and both archives become ready after the download verifies and extracts.
+Repeat with notifications denied; Android can hide the notification
+without stopping the download. Cancelled or interrupted transfers retain
+the partial archive for the next download; a system force-stop requires
+starting again from the launcher. Check manual imports remain untouched.
+
 ## Regression checks before a playable handoff
 
 - Press Home from the main menu and during Skirmish, then resume the game.
