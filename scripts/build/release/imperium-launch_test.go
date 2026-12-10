@@ -836,7 +836,12 @@ func TestWindowsFirestormWizardDownload(t *testing.T) {
 		{"missing-downloader", "auto", ""},
 	}
 	if os.Getenv("IMPERIUM_SMOKE_LIVE_FIRESTORM") == "true" {
-		cases = append(cases, struct{ name, source, launcher string }{"live-google", "google", os.Getenv("IMPERIUM_SMOKE_LAUNCHER")})
+		launcher := os.Getenv("IMPERIUM_SMOKE_LAUNCHER")
+		if launcher == "" {
+			t.Fatal("live smoke requires a Windows launcher binary")
+		}
+		cases = append(cases, struct{ name, source, launcher string }{"live-google", "google", launcher},
+			struct{ name, source, launcher string }{"live-yandex", "yandex", launcher})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -918,9 +923,11 @@ if ($script:smokeError) { throw $script:smokeError }
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
 			cmd.Stdin = stdin
-			output, err := cmd.CombinedOutput()
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			output, err := cmd.Output()
 			if err != nil {
-				t.Fatalf("Firestorm wizard: %v (%v): %s", err, ctx.Err(), output)
+				t.Fatalf("Firestorm wizard: %v (%v): %s %s", err, ctx.Err(), output, stderr.String())
 			}
 			var settings launcherSettings
 			if err := json.Unmarshal(bytes.TrimSpace(output), &settings); err != nil || settings.SetupPage != "finish" {
