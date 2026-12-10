@@ -497,24 +497,19 @@ Bool ConnectionManager::acceptDirectMatchPacket(TransportMessage& entry)
 		if (m_directMatchHost)
 		{
 			// A relay destination is a joined slot, never a caller-provided endpoint.
-			if (!m_directMatchPeers[relay] || !m_directMatch[relay].ready())
-				return FALSE;
-			for (Int source = 1; source < MAX_SLOTS; ++source)
+			const Int source = directRelayOrigin(m_directMatch, relay, entry.addr, entry.port, [this](Int slot) {
+				return m_directMatchPeers[slot] && m_connections[slot] && !m_connections[slot]->isQuitting();
+			});
+			if (source >= 0)
 			{
-				const auto& link = m_directMatch[source];
-				if (canRelayBetween(source, relay) && m_directMatchPeers[source]
-					&& m_connections[source] && link.ready() && link.peer() == entry.addr && link.port() == entry.port)
-				{
-					const auto& target = m_directMatch[relay];
-					m_transport->queueDirectRelay(target.peer(), target.port(), directRelayTag(source), entry.data, entry.length);
-					break;
-				}
+				const auto& target = m_directMatch[relay];
+				m_transport->queueDirectRelay(target.peer(), target.port(), directRelayTag(source), entry.data, entry.length);
 			}
 			return FALSE;
 		}
 
 		const auto& host = m_directMatch[0];
-		if (!canRelayBetween(relay, m_localSlot) || !host.ready() || host.peer() != entry.addr || host.port() != entry.port)
+		if (!canRelayBetween(relay, m_localSlot) || !host.matchesEndpoint(entry.addr, entry.port))
 			return FALSE;
 		// Preserve the logical guest-to-guest endpoint for the engine.
 		auto* peer = m_connections[relay]->getUser();

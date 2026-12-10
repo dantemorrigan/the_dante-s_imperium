@@ -60,6 +60,10 @@ public:
 		: m_peer(peer), m_port(initialPort), m_token(token), m_host(host) {}
 
 	bool ready() const { return m_ready; }
+	bool matchesEndpoint(std::uint32_t ip, std::uint16_t port) const
+	{
+		return m_ready && ip == m_peer && port == m_port;
+	}
 	std::uint32_t peer() const { return m_peer; }
 	std::uint16_t port() const { return m_port; }
 	DirectMatchWire probe() const { return directMatchFrame(DirectMatchFrame::Probe, m_token); }
@@ -73,7 +77,7 @@ public:
 		const bool control = size >= directMatchMagic.size()
 			&& std::equal(directMatchMagic.begin(), directMatchMagic.end(), data);
 		if (!control)
-			return m_ready && ip == m_peer && port == m_port ? DirectMatchPacket::Game : DirectMatchPacket::Drop;
+			return matchesEndpoint(ip, port) ? DirectMatchPacket::Game : DirectMatchPacket::Drop;
 		if (size != DirectMatchWire{}.size()
 			|| !std::equal(m_token.begin(), m_token.end(), data + directMatchTokenOffset))
 			return DirectMatchPacket::Drop;
@@ -102,5 +106,26 @@ private:
 	bool m_host = false;
 	bool m_ready = false;
 };
+
+// The host resolves the origin from the admitted match endpoints, not from
+// untrusted wire data. Only live guest slots can send or receive forwarded data.
+template<class Active>
+int directRelayOrigin(const std::array<DirectMatchHandshake, directRelaySlotCount>& links,
+	int destination, std::uint32_t ip, std::uint16_t port, Active active)
+{
+	if (destination <= 0 || destination >= directRelaySlotCount
+		|| !active(destination) || !links[destination].ready())
+		return -1;
+	int result = -1;
+	for (int source = 1; source < directRelaySlotCount; ++source)
+	{
+		if (!active(source) || !links[source].matchesEndpoint(ip, port))
+			continue;
+		if (result != -1)
+			return -1; // Never guess if an endpoint matches two slots.
+		result = source;
+	}
+	return canRelayBetween(result, destination) ? result : -1;
+}
 
 } // namespace rts::network

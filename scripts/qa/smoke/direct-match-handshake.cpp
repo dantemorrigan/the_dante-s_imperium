@@ -90,6 +90,71 @@ void localUdpExercise(const rts::network::DirectMatchToken& token)
 	assert(guestHandshake.receive(ntohl(commandSender.sin_addr.s_addr), ntohs(commandSender.sin_port),
 		payload.data(), payload.size()) == DirectMatchPacket::Game);
 }
+// Three actual loopback sockets: both guests send from independent ports and
+// only the host forwards, just as when guests are behind independent NATs.
+void localGroupExercise(const rts::network::DirectMatchToken& first)
+{
+	using namespace rts::network;
+	LocalSocket host, guestA, guestB;
+	constexpr int slotA = 1, slotB = 4;
+	auto second = first;
+	second[0] ^= 0x80;
+	std::array<DirectMatchHandshake, directRelaySlotCount> links{};
+	std::array<bool, directRelaySlotCount> active{};
+	const auto isActive = [&](int slot) { return active[slot]; };
+	links[slotA] = {INADDR_LOOPBACK, 0, first, true};
+	links[slotB] = {INADDR_LOOPBACK, 0, second, true};
+	DirectMatchHandshake fromA(INADDR_LOOPBACK, host.port(), first, false);
+	DirectMatchHandshake fromB(INADDR_LOOPBACK, host.port(), second, false);
+
+	const auto connect = [&](int slot, int other, LocalSocket& socket, DirectMatchHandshake& link) {
+		DirectMatchWire payload{};
+		sendLocal(socket.fd, link.probe(), host.address);
+		const auto source = receiveLocal(host.fd, payload);
+		const auto ip = ntohl(source.sin_addr.s_addr);
+		const auto port = ntohs(source.sin_port);
+		assert(links[other].receive(ip, port, payload.data(), payload.size()) == DirectMatchPacket::Drop);
+		assert(links[slot].receive(ip, port, payload.data(), payload.size()) == DirectMatchPacket::SendAck);
+		sendLocal(host.fd, links[slot].ack(), source);
+		const auto reply = receiveLocal(socket.fd, payload);
+		assert(link.receive(ntohl(reply.sin_addr.s_addr), ntohs(reply.sin_port),
+			payload.data(), payload.size()) == DirectMatchPacket::Ready);
+		active[slot] = true;
+	};
+
+	connect(slotA, slotB, guestA, fromA);
+	assert(directRelayOrigin(links, slotB, INADDR_LOOPBACK, guestA.port(), isActive) < 0);
+	connect(slotB, slotA, guestB, fromB);
+
+	const auto sendThroughHost = [&](LocalSocket& from, LocalSocket& to, int sourceSlot, int targetSlot,
+		const DirectMatchHandshake& receiver, std::uint8_t command) {
+		const auto outgoingTag = directRelayTag(targetSlot);
+		const DirectMatchWire message{command};
+		DirectMatchWire payload{};
+		sendLocal(from.fd, message, host.address);
+		const auto packet = receiveLocal(host.fd, payload);
+		const auto source = directRelayOrigin(links, directRelaySlot(outgoingTag),
+			ntohl(packet.sin_addr.s_addr), ntohs(packet.sin_port), isActive);
+		assert(source == sourceSlot);
+		const auto relayTag = directRelayTag(source);
+		assert(directRelaySlot(relayTag) == sourceSlot);
+		sendLocal(host.fd, payload, to.address);
+		const auto forwarded = receiveLocal(to.fd, payload);
+		assert(receiver.matchesEndpoint(ntohl(forwarded.sin_addr.s_addr), ntohs(forwarded.sin_port)));
+		assert(payload == message);
+	};
+	sendThroughHost(guestA, guestB, slotA, slotB, fromB, 11);
+	sendThroughHost(guestB, guestA, slotB, slotA, fromA, 22);
+	assert(directRelaySlot(0xf00d) < 0);
+	assert(directRelayTag(-1) == 0 && directRelayTag(8) == 0);
+	assert(directRelayOrigin(links, slotA, INADDR_LOOPBACK, guestA.port(), isActive) < 0);
+	assert(directRelayOrigin(links, 0, INADDR_LOOPBACK, guestA.port(), isActive) < 0);
+	assert(directRelayOrigin(links, 8, INADDR_LOOPBACK, guestA.port(), isActive) < 0);
+	assert(directRelayOrigin(links, slotB, INADDR_LOOPBACK, host.port(), isActive) < 0);
+	active[slotB] = false;
+	assert(directRelayOrigin(links, slotB, INADDR_LOOPBACK, guestA.port(), isActive) < 0);
+}
+
 }
 #endif
 
@@ -141,5 +206,6 @@ int main()
 	assert(pooledHost.receive(guestIp, guestGamePort, game, sizeof game) == DirectMatchPacket::Drop);
 #if !defined(_WIN32)
 	localUdpExercise(match);
+	localGroupExercise(match);
 #endif
 }
