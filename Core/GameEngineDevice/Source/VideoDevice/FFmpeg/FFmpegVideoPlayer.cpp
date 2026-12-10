@@ -256,8 +256,9 @@ VideoStreamInterface*	FFmpegVideoPlayer::open( AsciiString movieTitle )
 
 	if (TheGlobalData->m_modDir.isNotEmpty())
 	{
+		// GeneralsX @bugfix Antigravity 10/12/2026 Use platform-safe forward slash in mod video path.
 		char path[_MAX_PATH];
-		snprintf(path, ARRAY_SIZE(path), "%s%s\\%s.%s", TheGlobalData->m_modDir.str(), VIDEO_PATH, video->m_filename.str(), VIDEO_EXT);
+		snprintf(path, ARRAY_SIZE(path), "%s%s/%s.%s", TheGlobalData->m_modDir.str(), VIDEO_PATH, video->m_filename.str(), VIDEO_EXT);
 		if (File* file = TheFileSystem->openFile(path))
 			return createStream(file);
 	}

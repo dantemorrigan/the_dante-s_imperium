@@ -1302,14 +1302,25 @@ Int parseMod(char *args[], Int num)
 
 		if (statBuf.st_mode & _S_IFDIR)
 		{
+			// GeneralsX @bugfix Antigravity 10/12/2026 Append native path separator so POSIX/macOS/Android mod paths match mounted archive names.
 			if (!modPath.endsWith("\\") && !modPath.endsWith("/"))
+			{
+#ifdef _WIN32
 				modPath.concat('\\');
+#else
+				modPath.concat('/');
+#endif
+			}
 			DEBUG_LOG(("Mod dir is '%s'.", modPath.str()));
+			fprintf(stderr, "[Mod] Using mod directory: %s\n", modPath.str());
+			fflush(stderr);
 			TheWritableGlobalData->m_modDir = modPath;
 		}
 		else
 		{
 			DEBUG_LOG(("Mod file is '%s'.", modPath.str()));
+			fprintf(stderr, "[Mod] Using mod archive: %s\n", modPath.str());
+			fflush(stderr);
 			TheWritableGlobalData->m_modBIG = modPath;
 		}
 
