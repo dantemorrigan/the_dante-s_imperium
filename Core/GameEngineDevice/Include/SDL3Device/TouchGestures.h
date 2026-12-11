@@ -37,6 +37,16 @@ inline Point groundPanDelta(Point groundUnderPrevious, Point groundUnderCurrent,
 	return pan;
 }
 
+// Legacy camera scrolling expects 250 game pixels per unit. It is a fallback
+// only when the world-space pick rays do not meet the ground plane.
+inline Point cameraScrollDelta(Point pan, float pictureWidth, float pictureHeight, int gameWidth, int gameHeight)
+{
+	if (pictureWidth <= 0 || pictureHeight <= 0 || gameWidth <= 0 || gameHeight <= 0 ||
+		!std::isfinite(pan.x) || !std::isfinite(pan.y))
+		return {};
+	return {-pan.x * gameWidth / (pictureWidth * 250.f), -pan.y * gameHeight / (pictureHeight * 250.f)};
+}
+
 struct FingerKey
 {
 	std::uint64_t device = 0;
@@ -44,7 +54,7 @@ struct FingerKey
 	bool operator==(const FingerKey &other) const { return device == other.device && finger == other.finger; }
 };
 
-enum class Action { None, Tap, Context, PreviewBox, SelectBox, Camera };
+enum class Action { None, Tap, Context, PreviewBox, SelectBox, Camera, Radar };
 struct Result
 {
 	Action action = Action::None;
@@ -59,7 +69,7 @@ class Recognizer
 public:
 	void cancel() { *this = {}; }
 
-	void begin(FingerKey key, Point point, std::uint64_t timeNs, bool tactical, float slop)
+	void begin(FingerKey key, Point point, std::uint64_t timeNs, bool tactical, float slop, bool radar = false)
 	{
 		if (find(key) || !valid(point))
 			return;
@@ -67,7 +77,7 @@ public:
 		for (auto &candidate : contacts)
 			if (!candidate.active) { contact = &candidate; break; }
 		if (!contact) { suppress = true; return; }
-		*contact = {key, point, tactical, true};
+		*contact = {key, point, tactical && !radar, radar, true};
 		if (count++ == 0) {
 			start = point;
 			sinceNs = timeNs;
@@ -92,6 +102,11 @@ public:
 			const auto previous = contact->p;
 			contact->p = point;
 			const float travel = distance(start, point);
+			if (contact->radar) {
+				if (travel > radius)
+					drifted = true;
+				return drifted ? Result{Action::Radar, start, point, {}, 1} : Result{};
+			}
 			// A deliberate slow swipe is still a pan, even if it takes longer
 			// than the selection dwell to clear the full drag threshold.
 			if (mode == SoloMode::Waiting && !held(timeNs, selectionHoldNs) && travel > radius * .5f)
@@ -132,7 +147,9 @@ public:
 			return {};
 		Result result;
 		if (solo && !suppress && valid(point)) {
-			if (mode == SoloMode::Box && distance(start, point) > radius)
+			if (contact->radar)
+				result = {Action::Radar, start, point, {}, 1};
+			else if (mode == SoloMode::Box && distance(start, point) > radius)
 				result = {Action::SelectBox, start, point, {}, 1};
 			else if (mode == SoloMode::Pan) {
 				const Point delta = difference(point, contact->p);
@@ -173,6 +190,7 @@ private:
 		FingerKey key;
 		Point p;
 		bool tactical = false;
+		bool radar = false;
 		bool active = false;
 	};
 

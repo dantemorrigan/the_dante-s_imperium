@@ -4,6 +4,8 @@
 #include "SDL3Device/TouchGestures.h"
 
 #include "Common/AndroidMatchTrace.h"
+#include "Common/GameUtility.h"
+#include "Common/Radar.h"
 #include "GameClient/Display.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/GameWindow.h"
@@ -175,11 +177,30 @@ inline IRegion2D selectionRegion(SDL_WindowID id, TouchGestures::Point from, Tou
 	return {{std::min(x0, x1), std::min(y0, y1)}, {std::max(x0, x1), std::max(y0, y1)}};
 }
 
+inline bool radarPoint(SDL_WindowID id, TouchGestures::Point pos, Coord3D &world)
+{
+	if (!TheWindowManager || !TheRadar || !rts::localPlayerHasRadar())
+		return false;
+	int x = 0, y = 0;
+	SDL3Mouse::scaleMouseCoordinates(pos.x, pos.y, id, x, y);
+	for (auto *window = TheWindowManager->getWindowUnderCursor(x, y); window;
+		window = window->winGetParent()) {
+		if (!TheRadar->isRadarWindow(window))
+			continue;
+		int left = 0, top = 0;
+		window->winGetScreenPosition(&left, &top);
+		const ICoord2D local{x - left, y - top};
+		ICoord2D radar{};
+		return TheRadar->localPixelToRadar(&local, &radar) && TheRadar->radarToWorld(&radar, &world);
+	}
+	return false;
+}
+
 inline bool panCamera(SDL_WindowID id, const TouchGestures::Result &gesture, const SDL_FRect &fit)
 {
 	using namespace TouchGestures;
 	auto *view = dynamic_cast<W3DView *>(TheTacticalView);
-	if (!view || (!gesture.pan.x && !gesture.pan.y))
+	if (!view || !TheDisplay || (!gesture.pan.x && !gesture.pan.y))
 		return false;
 
 	Int originX = 0, originY = 0;
@@ -210,8 +231,12 @@ inline bool panCamera(SDL_WindowID id, const TouchGestures::Result &gesture, con
 		const ICoord2D center{originX + width / 2, originY + height / 2};
 		const ICoord2D shifted{std::clamp(center.x + current.x - previous.x, originX, originX + width - 1),
 			std::clamp(center.y + current.y - previous.y, originY, originY + height - 1)};
-		if (!project(center, shifted))
-			return false;
+		if (!project(center, shifted)) {
+			const auto d = cameraScrollDelta(gesture.pan, fit.w, fit.h,
+				TheDisplay->getWidth(), TheDisplay->getHeight());
+			const Coord2D scroll{d.x, d.y};
+			return (d.x || d.y) && view->userScrollBy(&scroll);
+		}
 	}
 
 	const float maxStep = std::max(32.f, 2.f * view->getHeightAboveGround()) *
@@ -247,17 +272,23 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 		// Track even contacts that start on a letterbox bar so they can never
 		// promote an existing tactical gesture into a fresh tap.
 		const auto *blocked = visible ? tacticalBlocked(window, id, p) : "outside-picture";
-		recognizer().begin(key, p, event.timestamp, !blocked, dragSlop(std::min(width, height), !blocked));
+		Coord3D radarWorld{};
+		// A normal finger tap or drag on the minimap moves the camera,
+		// even with units selected. Preserve explicitly armed GUI commands.
+		const bool radar = visible && !cameraBlocked(window)
+			&& !TheInGameUI->getGUICommand() && radarPoint(id, p, radarWorld);
+		recognizer().begin(key, p, event.timestamp, !blocked,
+			dragSlop(std::min(width, height), !blocked || radar), radar);
 #if defined(__ANDROID__)
 		static unsigned samples = 0;
 		if (inMatch() && samples < 12) {
 			++samples;
-			traceAndroidMatch("touch: down %s (surface %dx%d)", blocked ? blocked : "on-map", width, height);
+			traceAndroidMatch("touch: down %s (surface %dx%d)", radar ? "minimap" : (blocked ? blocked : "on-map"), width, height);
 		}
 #endif
 		// A short tap still activates on release. Show the real widget hover
 		// immediately, without queueing a premature click.
-		if (visible && blocked && windowClaimsPointer(p, id))
+		if (visible && blocked && !radar && windowClaimsPointer(p, id))
 			if (auto *mouse = dynamic_cast<SDL3Mouse *>(TheMouse))
 				emitMotion(*mouse, id, event.timestamp, p, {}, false);
 		return;
@@ -273,6 +304,13 @@ inline void handle(SDL_Window *window, const SDL_TouchFingerEvent &event, bool (
 	// crossing the HUD or letterbox, but it must never deliver a tap there.
 	if (!visible && r.action != Action::Camera)
 		return;
+
+	if (r.action == Action::Radar) {
+		Coord3D world{};
+		if (!cameraBlocked(window) && !TheInGameUI->getGUICommand() && radarPoint(id, r.position, world))
+			TheTacticalView->userLookAt(&world);
+		return; // never emit a unit command from this gesture
+	}
 
 	if (r.action == Action::PreviewBox) {
 		if (!tacticalBlocked(window, id, r.start) && !tacticalBlocked(window, id, r.position)

@@ -17,6 +17,23 @@ int main()
 
 	Recognizer input;
 	const FingerKey one{1, 1}, two{1, 2}, otherDevice{2, 1}, three{1, 3};
+	const auto fallback = cameraScrollDelta({100, -50}, 1000, 500, 1000, 500);
+	assert(fallback.x == -.4f && fallback.y == .2f);
+	assert(cameraScrollDelta({100, -50}, 0, 500, 1000, 500).x == 0);
+
+	// Minimap taps/drags never become world taps, unit commands, boxes or pinches.
+	input.begin(one, {100, 100}, 0, false, mapSlop, true);
+	assert(input.end(one, {100, 100}, 75'000'000).action == Action::Radar);
+	input.begin(one, {100, 100}, 0, false, mapSlop, true);
+	assert(input.motion(one, {102, 101}, 30'000'000).action == Action::None);
+	assert(input.motion(one, {120, 110}, 275'000'000).action == Action::Radar);
+	assert(input.end(one, {121, 112}, 350'000'000).action == Action::Radar);
+	input.begin(one, {100, 100}, 0, false, mapSlop, true);
+	input.begin(two, {120, 120}, 0, true, mapSlop);
+	assert(input.motion(one, {130, 130}, 30'000'000).action == Action::None);
+	assert(input.end(two, {120, 120}, 50'000'000).action == Action::None);
+	assert(input.end(one, {130, 130}, 70'000'000).action == Action::None);
+
 	input.begin(one, {100, 100}, 0, false, guiSlop);
 	assert(input.motion(one, {113, 109}, 30'000'000).action == Action::None);
 	assert(input.end(one, {113, 109}, 60'000'000).action == Action::Tap); // mobile button jitter
