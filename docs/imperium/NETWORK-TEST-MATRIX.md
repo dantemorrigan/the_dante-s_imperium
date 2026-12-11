@@ -23,9 +23,10 @@ Use the same build on every computer. The host listens for the lobby on UDP
 8086 and the match on UDP 8088. Guests do not forward ports. In group matches,
 the host confirms a separate UDP path for each guest and forwards traffic
 between joined guests; this does not use a central server. The host must stay
-connected. The lobby currently requires different observed public IPv4
-addresses for guests; sharing the same VPN exit or ISP address can still
-prevent a second guest from joining.
+connected. Two guests may share a public IPv4 with distinct UDP source ports and
+different player names. Test both a shared NAT and independent routes.
+Repeat readiness, slot changes and leave/rejoin with the first guest still
+connected. Check that the host directs each start token to its own guest.
 
 Group release gate: one host, two guests on separate routes, two-way orders
 from all three players, matching live CRC, and at least one guest leaving
@@ -66,3 +67,17 @@ host firewall. Confirm matching CRC during the game as described in the
 
 - [x] OnePlus 15R opened Direct Connect from the LAN lobby, showed and dismissed the keyboard in Remote IP, and reopened the panel three times in the same process. The Android DXVK patch serializes allocation imports with other operations on the shared allocation pool.
 - [x] Verified a live Direct Connect join and short match in the mobile data check above.
+
+### Long macOS / Windows lockstep check
+
+Record one complete match per log with IMPERIUM_NETWORK_CRC_TRACE=1.
+Use identical builds, data, mods and simulation rates. Swap hosts and repeat.
+For each direction run:
+
+```sh
+python3 scripts/qa/imperium_qa.py compare-network-crc mac.log windows.log --min-minutes 60 --tick-rate 30
+```
+
+Use 60 for the experimental 60 Hz simulation and supply --crc-interval
+when using a custom CRC cadence. Compare the first differing or missing
+frame. A generated trace is only a comparator test, never a live match.

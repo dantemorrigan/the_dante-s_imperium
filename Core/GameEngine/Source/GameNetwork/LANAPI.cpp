@@ -205,25 +205,17 @@ UnsignedShort LANAPI::directLobbyPeerPort(UnsignedInt ip) const
 		const auto* slot = m_currentGame->getSlot(i);
 		if (slot && slot->isHuman() && slot->getIP() == ip)
 		{
-			for (const auto& peer : m_directLobbyPeers)
-				if (peer.address == ip)
-					return peer.port;
-			break;
+			return m_directLobbyPeers.byId(ip).port;
 		}
 	}
 	return 0;
 }
 
-void LANAPI::rememberDirectLobbyPeer(UnsignedInt ip, UnsignedShort port)
+void LANAPI::pruneDirectLobbyPeers()
 {
-	for (auto& peer : m_directLobbyPeers)
-	{
-		if (peer.address == ip || !directLobbyPeerPort(peer.address))
-		{
-			peer = {ip, port};
-			return;
-		}
-	}
+	for (auto& peer : m_directLobbyPeers.peers)
+		if (peer.id && !directLobbyPeerPort(peer.id))
+			peer = {};
 }
 
 void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, UnsignedShort replyPort)
@@ -234,6 +226,14 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, UnsignedShort replyPor
 		const auto observedPort = m_directLobbyOnly
 			? (replyPort ? replyPort : directLobbyPeerPort(ip)) : 0;
 		const auto destinationPort = observedPort ? observedPort : lobbyPort;
+		// Explicit reply ports already carry the observed source address.
+		if (m_directLobbyOnly && !m_directConnectRemoteIP && !replyPort)
+		{
+			const auto route = m_directLobbyPeers.byId(ip);
+			if (!route.id)
+				return;
+			ip = route.address;
+		}
 		Bool queued = m_transport->queueSend(ip, destinationPort, (unsigned char *)msg, sizeof(LANMessage));
 		DEBUG_LOG(("LANAPI::sendMessage - direct type=%s dst=%d.%d.%d.%d:%d queued=%d",
 			GetMessageTypeString(msg->messageType).str(), PRINTF_IP_AS_4_INTS(ip), destinationPort, queued));
@@ -280,7 +280,8 @@ void LANAPI::sendMessage(LANMessage *msg, UnsignedInt ip, UnsignedShort replyPor
 					if (m_directLobbyOnly && m_directConnectRemoteIP == 0 && !observedPort)
 						continue;
 					const auto port = observedPort ? observedPort : lobbyPort;
-					Bool queued = m_transport->queueSend(slot->getIP(), port, (unsigned char *)msg, sizeof(LANMessage));
+					const auto destination = observedPort ? m_directLobbyPeers.byId(slot->getIP()).address : slot->getIP();
+					Bool queued = m_transport->queueSend(destination, port, (unsigned char *)msg, sizeof(LANMessage));
 					sentAny = TRUE;
 					(void)queued;
 					/* 					fprintf(stderr, "[LAN86] send directed-fanout type=%s dst=%d.%d.%d.%d:%d queued=%d\n",
@@ -513,19 +514,18 @@ void LANAPI::update()
 			LANMessage *msg = (LANMessage *)(m_transport->m_inBuffer[i].data);
 			if (m_directLobbyOnly && m_directConnectRemoteIP == 0)
 			{
-				const auto knownPort = directLobbyPeerPort(senderIP);
-				const bool joinRequest = msg->messageType == LANMessage::MSG_REQUEST_JOIN
-					|| msg->messageType == LANMessage::MSG_REQUEST_JOIN_60HZ;
-				const bool handshake = joinRequest
+				pruneDirectLobbyPeers();
+				const auto id = m_directLobbyPeers.identify(senderIP, packet.port);
+				const bool handshake = msg->messageType == LANMessage::MSG_REQUEST_JOIN
+					|| msg->messageType == LANMessage::MSG_REQUEST_JOIN_60HZ
 					|| msg->messageType == LANMessage::MSG_REQUEST_GAME_INFO;
-				// GeneralsX @bugfix Gemini 09/12/2026 Permit join retries from a rotated CGNAT port to reach handleRequestJoin validation.
-				if (!m_currentGame || !AmIHost()
-					|| (!rts::network::acceptsDirectGuestPort(knownPort, packet.port, handshake)
-						&& !(knownPort != 0 && packet.port != 0 && joinRequest)))
+				if (!m_currentGame || !AmIHost() || !packet.port || (!handshake && !id))
 				{
 					m_transport->m_inBuffer[i].length = 0;
 					continue;
 				}
+				if (!handshake)
+					senderIP = id;
 			}
 			/* 			fprintf(stderr, "[LAN86] recv type=%s (%u) len=%d from %d.%d.%d.%d local=%d.%d.%d.%d\n",
 				GetMessageTypeString(msg->messageType).str(), msg->messageType, m_transport->m_inBuffer[i].length,

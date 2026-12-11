@@ -84,13 +84,27 @@ class FrontendLaunchTest(unittest.TestCase):
 
 class LiveCheckpointTest(unittest.TestCase):
     def test_overlap_missing_mismatch_and_duration(self):
-        original = ({100: 1, 200: 2, 1000: 3, 1900: 4}, set())
+        original = ({frame: frame // 100 for frame in range(100, 1901, 100)}, set())
         self.assertTrue(compare_live_checkpoints(original, original, 1)["pass"])
         self.assertFalse(compare_live_checkpoints(original, original, 2)["pass"])
         self.assertEqual(compare_live_checkpoints(original, ({100: 1, 1000: 3}, set()))
                          ["first_different_or_missing_frame"], 200)
         self.assertEqual(compare_live_checkpoints(original, ({100: 1, 200: 7, 1000: 3}, set()))
                          ["first_different_or_missing_frame"], 200)
+
+    def test_long_match_and_shared_gaps(self):
+        for rate in (30, 60):
+            step = 100 * rate // 30
+            data = {n * step: n for n in range(1, 1082)}
+            log = (data, set())
+            self.assertTrue(compare_live_checkpoints(log, log, 60, rate)["pass"])
+            self.assertFalse(compare_live_checkpoints(log, log, 61, rate)["pass"])
+            del data[800 * step]
+            result = compare_live_checkpoints(log, log, 60, rate)
+            self.assertFalse(result["pass"])
+            self.assertEqual(result["first_different_or_missing_frame"], 800 * step)
+        short = ({50: 1, 100: 2, 150: 3}, set())
+        self.assertTrue(compare_live_checkpoints(short, short, interval=50)["pass"])
 
     def test_conflicting_duplicate(self):
         with tempfile.TemporaryDirectory() as tmp:

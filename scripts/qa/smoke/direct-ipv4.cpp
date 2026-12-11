@@ -20,6 +20,23 @@ int main()
     static_assert(!shouldRetryDirectAccept(1500, 1000, 0));
     static_assert(shouldRetryDirectAccept(100, 0xfffffe70u, 1));
     constexpr std::uint32_t publicHost = 0xcb007135; // 203.0.113.53
+    rts::network::DirectLobbyRoutes<8> routes;
+    const auto first = routes.joinId(publicHost, 41001, 1);
+    assert(first == publicHost && routes.remember({first, publicHost, 41001}));
+    const auto second = routes.joinId(publicHost, 41002, 1);
+    assert(second && second != first && routes.remember({second, publicHost, 41002}));
+    assert(routes.joinId(publicHost, 41002, 1) == second);
+    assert(routes.identify(publicHost, 41003) == 0);
+    assert(!routes.remember({first, publicHost, 41002}));
+    assert(routes.remember({second, publicHost, 41003}));
+    assert(routes.identify(publicHost, 41002) == 0);
+    assert(routes.identify(publicHost, 41003) == second);
+    assert(routes.byId(second).address == publicHost && routes.byId(first).port == 41001);
+    routes.peers[0] = {};
+    assert(routes.remember({first, publicHost, 41004}));
+    assert(routes.identify(publicHost, 41001) == 0);
+    assert(routes.identify(publicHost, 41003) == second);
+    assert(!routes.joinId(publicHost, 0, 1));
     constexpr std::uint32_t advertisedHost = 0xc0a80303; // 192.168.3.3
     static_assert(matchesDirectHost(publicHost, 8086, publicHost, 8086));
     static_assert(!matchesDirectHost(publicHost, 8086, advertisedHost, 8086));

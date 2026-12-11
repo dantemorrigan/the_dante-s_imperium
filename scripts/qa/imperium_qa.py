@@ -144,7 +144,7 @@ def read_live_checkpoints(log):
     return checkpoints, conflicts
 
 
-def compare_live_checkpoints(left, right, min_minutes=0):
+def compare_live_checkpoints(left, right, min_minutes=0, tick_rate=30, interval=None):
     before, before_conflicts = left
     after, after_conflicts = right
     if not before or not after:
@@ -153,9 +153,18 @@ def compare_live_checkpoints(left, right, min_minutes=0):
     frames = sorted(frame for frame in before.keys() | after.keys() if lower <= frame <= upper)
     errors = [frame for frame in frames if before.get(frame) != after.get(frame)
               or frame in before_conflicts or frame in after_conflicts]
-    seconds = (frames[-1] - frames[0]) / 30 if frames else 0
+    # Default CRC cadence is 100 base frames. A gap common to both logs
+    # must not count as evidence of continuous lockstep.
+    interval = tick_rate * 100 // 30 if interval is None else interval
+    if tick_rate not in (30, 60) or not 1 <= interval <= tick_rate * 100 // 30:
+        raise ValueError("invalid simulation rate or CRC interval")
+    for previous, current in zip(frames, frames[1:]):
+        if current - previous != interval:
+            errors.append(min(current, previous + interval))
+            break
+    seconds = (frames[-1] - frames[0]) / tick_rate if frames else 0
     return {"pass": len(frames) >= 2 and not errors and seconds >= 60 * min_minutes,
-            "first_different_or_missing_frame": errors[0] if errors else None,
+            "first_different_or_missing_frame": min(errors) if errors else None,
             "first_frame": frames[0] if frames else None, "last_frame": frames[-1] if frames else None,
             "checkpoints_in_scope": len(frames), "simulation_seconds_covered": seconds,
             "required_minutes": min_minutes}
@@ -389,6 +398,8 @@ def main():
     p.add_argument("left", type=Path)
     p.add_argument("right", type=Path)
     p.add_argument("--min-minutes", type=int, default=0)
+    p.add_argument("--tick-rate", type=int, choices=(30, 60), default=30)
+    p.add_argument("--crc-interval", type=int, help="custom match CRC interval in simulation frames")
     p = sub.add_parser("inspect-stress", help="verify actual fixture counts, timing and clean shutdown")
     p.add_argument("log", type=Path)
     p.add_argument("--scenario", required=True, choices=SCENARIOS)
@@ -403,7 +414,8 @@ def main():
             if args.min_minutes < 0:
                 parser.error("--min-minutes cannot be negative")
             result = compare_live_checkpoints(read_live_checkpoints(args.left),
-                                              read_live_checkpoints(args.right), args.min_minutes)
+                                              read_live_checkpoints(args.right), args.min_minutes,
+                                              args.tick_rate, args.crc_interval)
         elif args.mode == "inspect-stress":
             if not 0 <= args.at <= 1800:
                 parser.error("--at must be between 0 and 1800")

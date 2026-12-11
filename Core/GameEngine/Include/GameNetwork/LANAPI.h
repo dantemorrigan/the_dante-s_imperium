@@ -28,6 +28,7 @@
 
 #pragma once
 
+#include "GameNetwork/DirectIPv4.h"
 #include "GameNetwork/Transport.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/NetworkDefs.h"
@@ -427,17 +428,12 @@ protected:
 	UnsignedInt m_directAdvertisedHostIP = 0;
 	UnsignedInt m_directGuestWireIP = 0;
 	UnicodeString m_directPendingRoom;
-	struct DirectLobbyPeer
-	{
-		UnsignedInt address = 0;
-		UnsignedShort port = 0;
-	};
-	std::array<DirectLobbyPeer, MAX_SLOTS> m_directLobbyPeers{};
+	rts::network::DirectLobbyRoutes<MAX_SLOTS> m_directLobbyPeers{};
 	std::array<rts::network::DirectMatchToken, MAX_SLOTS> m_directMatchTokens{};
 	Bool m_directMatchGroup = FALSE;
 	Bool hasDirectMatchGuests() const;
 	UnsignedShort directLobbyPeerPort(UnsignedInt ip) const;
-	void rememberDirectLobbyPeer(UnsignedInt ip, UnsignedShort port);
+	void pruneDirectLobbyPeers();
 
 	// Resend timer ---------------------------------------------------------------------------
 	UnsignedInt					m_lastResendTime; // in ms

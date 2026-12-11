@@ -488,6 +488,27 @@ void LANAPI::handleRequestJoin(LANMessage *msg, UnsignedInt senderIP, UnsignedSh
 				}
 			}	
 
+			// GeneralsX @bugfix Codex 11/12/2026 Route shared-IP guests by port and preserve validated retries.
+			if (canJoin && m_directLobbyOnly)
+			{
+				senderIP = m_directLobbyPeers.joinId(responseIP, senderPort, m_localIP);
+				if (!senderIP)
+					return;
+				if (!m_directLobbyPeers.identify(responseIP, senderPort))
+				{
+					for (Int i = 1; i < MAX_SLOTS; ++i)
+					{
+						const auto* existing = m_currentGame->getLANSlot(i);
+						if (existing->isHuman() && m_directLobbyPeers.byId(existing->getIP()).address == responseIP
+							&& existing->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0)
+						{
+							senderIP = existing->getIP();
+							break;
+						}
+					}
+				}
+			}
+
 			// Then see if the player has a duplicate name
 			for (player = 0; canJoin && player<MAX_SLOTS; ++player)
 			{
@@ -498,7 +519,8 @@ void LANAPI::handleRequestJoin(LANMessage *msg, UnsignedInt senderIP, UnsignedSh
 					&& slot->getName().compare(GetWindowsWideCharAsWchar(msg->name)) == 0)
 				{
 					slot->setLastHeard(timeGetTime());
-					rememberDirectLobbyPeer(senderIP, senderPort);
+					if (!m_directLobbyPeers.remember({senderIP, responseIP, senderPort}))
+						return;
 					reply.messageType = LANMessage::MSG_JOIN_ACCEPT;
 					CopyWcharToWindowsWideChar(reply.GameJoined.gameName, m_currentGame->getName().str(), ARRAY_SIZE(reply.GameJoined.gameName) - 1);
 					reply.GameJoined.slotPosition = player;
@@ -545,8 +567,8 @@ void LANAPI::handleRequestJoin(LANMessage *msg, UnsignedInt senderIP, UnsignedSh
 					newSlot.setPort(NETWORK_BASE_PORT_NUMBER);
 					newSlot.setLastHeard(timeGetTime());
 					newSlot.setSerial(msg->GameToJoin.serial);
-					if (m_directLobbyOnly)
-						rememberDirectLobbyPeer(senderIP, senderPort);
+					if (m_directLobbyOnly && !m_directLobbyPeers.remember({senderIP, responseIP, senderPort}))
+						return;
 					m_currentGame->setSlot(player,newSlot);
 					DEBUG_LOG(("LANAPI::handleRequestJoin - added player %ls at ip 0x%08x to the game", msg->name, senderIP));
 					/* 					fprintf(stderr, "[LAN86] handleRequestJoin accept sender=%d.%d.%d.%d slot=%d responseIP=%d.%d.%d.%d game=%ls\n",

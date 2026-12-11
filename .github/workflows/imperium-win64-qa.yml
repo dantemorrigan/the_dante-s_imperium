@@ -15,6 +15,19 @@ permissions:
   contents: read
 
 jobs:
+  udp-loopback:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise Direct Connect with three local UDP sockets
+        run: |
+          for test in direct-ipv4 direct-match-handshake; do
+            c++ -std=c++17 -ICore/GameEngine/Include "scripts/qa/smoke/$test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done
   build:
     runs-on: windows-2022
     timeout-minutes: 90
@@ -77,6 +90,12 @@ jobs:
             if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process') }
           }
           if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') { throw 'MSVC x64 initialization failed' }
+          foreach ($case in @('direct-ipv4', 'direct-match-handshake')) {
+            $exe = Join-Path $env:RUNNER_TEMP "$case.exe"
+            cl.exe /nologo /std:c++17 /EHsc /ICore/GameEngine/Include "scripts/qa/smoke/$case.cpp" "/Fe$exe" ws2_32.lib
+            & $exe
+          }
+          python scripts/qa/test_imperium_qa.py LiveCheckpointTest
           $vcpkg = Join-Path $env:RUNNER_TEMP 'gx-vcpkg'
           git init $vcpkg
           git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_SHA

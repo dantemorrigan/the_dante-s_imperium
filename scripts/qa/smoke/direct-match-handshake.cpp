@@ -103,7 +103,7 @@ void localGroupExercise(const rts::network::DirectMatchToken& first)
 	std::array<bool, directRelaySlotCount> active{};
 	const auto isActive = [&](int slot) { return active[slot]; };
 	links[slotA] = {INADDR_LOOPBACK, 0, first, true};
-	links[slotB] = {INADDR_LOOPBACK, 0, second, true};
+	links[slotB] = {0xf0000001u, 0, second, true}; // Shared IP lobby alias, resolved by the authenticated probe.
 	DirectMatchHandshake fromA(INADDR_LOOPBACK, host.port(), first, false);
 	DirectMatchHandshake fromB(INADDR_LOOPBACK, host.port(), second, false);
 
