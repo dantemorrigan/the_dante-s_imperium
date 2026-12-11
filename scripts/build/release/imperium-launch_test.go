@@ -738,8 +738,14 @@ $form.Add_Shown({
   try {
     if ($script:page -ne 'home' -or -not $playButton.Enabled) { throw 'Existing player did not see a ready home' }
     if ($env:IMPERIUM_SMOKE_REQUIRE_FONTS -eq '1' -and
-      ($displayFont.Name -ne 'Russo One' -or $bodyFont.Name -ne 'Liberation Sans' -or $tagFont.Name -ne 'Liberation Mono')) {
-      throw ('Expected packaged fonts but saw '+$displayFont.Name+'/'+$bodyFont.Name+'/'+$tagFont.Name)
+      ($displayFont.Name -ne 'Russo One' -or $brandFont.Name -ne 'Russo One' -or
+       -not $title.UseCompatibleTextRendering -or -not $banner.UseCompatibleTextRendering)) {
+      throw 'Packaged Russo One must render the display-only labels'
+    }
+    if ($bodyFont.Name -ne 'Segoe UI' -or $tagFont.Name -ne 'Segoe UI' -or
+      $buttonFont.Name -notin @('Segoe UI','Segoe UI Semibold') -or
+      $playButton.UseCompatibleTextRendering -or $intro.UseCompatibleTextRendering) {
+      throw 'Body and buttons must use native Windows fonts and text rendering'
     }
     if ($controlProfileCombo.Visible) { throw 'Control profile should only appear in Settings' }
     $settingsButton.PerformClick()
@@ -775,6 +781,12 @@ $form.Add_Shown({
     if ($sourceLabel.Text -ne 'Источник загрузки' -or $sourceCombo.SelectedIndex -ne 2) { throw 'Source selection was lost after translating' }
     $faqButton.PerformClick()
     if ($faqPanel.Text -notmatch 'Кроссплей') { throw 'Russian FAQ missing' }
+    if ($faqPanel.Font.Name -ne 'Segoe UI') { throw 'FAQ does not inherit the system UI font' }
+    $faqPanel.Select(0,1)
+    if ($faqPanel.SelectionFont.Name -notin @('Segoe UI','Segoe UI Semibold')) {
+      throw 'FAQ headings must use a native font, not a private display font'
+    }
+    $faqPanel.Select(0,0)
     $homeButton.PerformClick(); $settingsButton.PerformClick()
     $savedGen=$prefs.Generals; $savedZH=$prefs.ZeroHour; $savedPack=$prefs.Pack; $savedOFS=$prefs.OFSPath
     $prefs.Generals=''; $prefs.ZeroHour=''; $prefs.Pack=''; $prefs.OFSPath=''
