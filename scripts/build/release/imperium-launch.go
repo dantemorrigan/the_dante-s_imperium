@@ -856,33 +856,36 @@ $palettes = @{
 }
 function Color([string]$key) { return [Drawing.ColorTranslator]::FromHtml($palettes[$prefs.Theme][$key]) }
 
+# Use the Windows text renderer and system UI families for everyday controls.
+# The bundled display face is reserved for the wordmark and large page title.
 $fontFiles = New-Object Drawing.Text.PrivateFontCollection
+$brandFamily = $null
 if ($env:IMPERIUM_LAUNCHER_EXE) {
   $fontRoot = Join-Path ([IO.Path]::GetDirectoryName($env:IMPERIUM_LAUNCHER_EXE)) 'fonts'
-  foreach ($fontName in @('RussoOne-Regular.ttf','arial.ttf','arialbold.ttf','couriernew.ttf')) {
-    $fontFile = Join-Path $fontRoot $fontName
-    try { if ([IO.File]::Exists($fontFile)) { $fontFiles.AddFontFile($fontFile) } } catch {}
-  }
+  $brandPath = Join-Path $fontRoot 'RussoOne-Regular.ttf'
+  try {
+    if ([IO.File]::Exists($brandPath)) {
+      $fontFiles.AddFontFile($brandPath)
+      $brandFamily = $fontFiles.Families | Where-Object { $_.Name -eq 'Russo One' } | Select-Object -First 1
+    }
+  } catch {}
 }
-function UI-Font([string]$name, [int]$size, [bool]$bold = $false) {
-  $style = if ($bold) { [Drawing.FontStyle]::Bold } else { [Drawing.FontStyle]::Regular }
-  $family = $fontFiles.Families | Where-Object { $_.Name -eq $name } | Select-Object -First 1
-  if ($family -and $family.IsStyleAvailable($style)) { return (New-Object Drawing.Font($family,$size,$style)) }
-  $fallback = if ($name -eq 'Liberation Mono') { 'Consolas' } else { 'Segoe UI' }
-  return (New-Object Drawing.Font($fallback,$size,$style))
+function Brand-Font([int]$size) {
+  if ($brandFamily) { return (New-Object Drawing.Font($brandFamily,$size)) }
+  return (New-Object Drawing.Font('Segoe UI',$size,[Drawing.FontStyle]::Bold))
 }
-$bodyFont = UI-Font 'Liberation Sans' 11
-$buttonFont = UI-Font 'Liberation Sans' 11 $true
-$displayFont = UI-Font 'Russo One' 28
-$tagFont = UI-Font 'Liberation Mono' 10
-$headingFont = UI-Font 'Russo One' 15
-$banner.Font = $headingFont
-foreach ($control in @($form.Controls)) {
-  if ($control -is [Windows.Forms.Label] -or $control -is [Windows.Forms.Button] -or $control -is [Windows.Forms.CheckBox]) {
-    $control.UseCompatibleTextRendering = $true
-    if ($control -ne $banner) { $control.Font = $bodyFont }
-  }
+function Emphasis-Font([int]$size) {
+  $candidate = New-Object Drawing.Font('Segoe UI Semibold',$size)
+  if ($candidate.Name -eq 'Segoe UI Semibold') { return $candidate }
+  $candidate.Dispose()
+  return (New-Object Drawing.Font('Segoe UI',$size,[Drawing.FontStyle]::Bold))
 }
+$bodyFont = New-Object Drawing.Font('Segoe UI',11)
+$buttonFont = Emphasis-Font 11
+$displayFont = Brand-Font 28
+$brandFont = Brand-Font 15
+$tagFont = New-Object Drawing.Font('Segoe UI',10)
+$headingFont = Emphasis-Font 13
 
 $bar = New-Object Windows.Forms.Panel
 $bar.Dock = 'Top'
@@ -1130,9 +1133,11 @@ function Render-Page {
       $control.Visible = $false
       $control.ForeColor = Color 'ink'
       $control.BackColor = Color 'base'
-      if ($control -is [Windows.Forms.Label] -or $control -is [Windows.Forms.Button]) {
-        $control.UseCompatibleTextRendering = $true
+      if ($control -is [Windows.Forms.Label] -or $control -is [Windows.Forms.ButtonBase]) {
+        $control.UseCompatibleTextRendering = $false
         $control.Font = if ($control -is [Windows.Forms.Button]) { $buttonFont } else { $bodyFont }
+      } elseif ($control -is [Windows.Forms.ComboBox] -or $control -is [Windows.Forms.TextBoxBase]) {
+        $control.Font = $bodyFont
       }
       if ($control -is [Windows.Forms.Button]) {
         $control.BackColor = Color 'panel'
@@ -1141,7 +1146,7 @@ function Render-Page {
         $control.BackColor = Color 'panel'
       }
     }
-    $banner.Font=$headingFont; $banner.ForeColor=Color 'accent'; $banner.BackColor=Color 'top'
+    $banner.Font=$brandFont; $banner.UseCompatibleTextRendering=($null -ne $brandFamily); $banner.ForeColor=Color 'accent'; $banner.BackColor=Color 'top'
     Position-Control $banner 25 19 200 30
     $homeButton.Text=$v.home; $faqButton.Text='FAQ'; $settingsButton.Text=$v.settings
     if (-not $wizard) {
@@ -1170,6 +1175,7 @@ function Render-Page {
     $right = $left+$width
     $tag.Font=$tagFont; $tag.ForeColor=Color 'accent'
     $title.Font=$displayFont
+    $title.UseCompatibleTextRendering=($null -ne $brandFamily)
     $intro.ForeColor=Color 'fog'
     $stepIndex=[Array]::IndexOf($steps,$script:page)
     $tag.Text = if ($wizard) { ('IMPERIUM   /   {0:00} / 05' -f ($stepIndex+1)) } else { 'THE DANTE''S IMPERIUM' }
