@@ -46,6 +46,7 @@
 
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include <stdlib.h>
+#include <algorithm>
 
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "GameClient/Gadget.h"
@@ -54,6 +55,7 @@
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/Display.h"
 #include "W3DDevice/GameClient/W3DGameWindow.h"
+#include "W3DDevice/GameClient/W3DDisplayString.h"
 #include "W3DDevice/GameClient/W3DDisplay.h"
 #include "W3DDevice/GameClient/W3DGadget.h"
 
@@ -95,7 +97,7 @@ static void drawButtonText( GameWindow *window, WinInstanceData *instData )
 
 	// set whether or not we center the wrapped text
 	text->setWordWrapCentered( BitIsSet( instData->getStatus(), WIN_STATUS_WRAP_CENTERED ));
-	text->setWordWrap(size.x);
+
 	// get the right text color
 	if( BitIsSet( window->winGetStatus(), WIN_STATUS_ENABLED ) == FALSE )
 	{
@@ -113,28 +115,35 @@ static void drawButtonText( GameWindow *window, WinInstanceData *instData )
 		dropColor = window->winGetEnabledTextBorderColor();
 	}
 
-	// set our font to that of our parent if not the same
-	if( text->getFont() != window->winGetFont() )
-		text->setFont( window->winGetFont() );
-
-	// get text size
-	text->getSize( &width, &height );
-
-	// where to draw
-	if( BitIsSet( window->winGetStatus(), WIN_STATUS_SHORTCUT_BUTTON ) )
+	if (BitIsSet(window->winGetStatus(), WIN_STATUS_SHORTCUT_BUTTON))
 	{
-		// Oh god... this is a total hack for shortcut buttons to handle rendering text top left corner...
-		textPos.x = origin.x + 2;
-		textPos.y = origin.y + 0;
-	}
-	else
-	{
-		textPos.x = origin.x + (size.x / 2) - (width / 2);
-		textPos.y = origin.y + (size.y / 2) - (height / 2);
+		// In-game shortcut icons deliberately draw their glyph at the top left.
+		text->setWordWrap(size.x);
+		if (text->getFont() != window->winGetFont())
+			text->setFont(window->winGetFont());
+		text->draw(origin.x + 2, origin.y, textColor, dropColor);
+		return;
 	}
 
-	// draw it
-	text->draw( textPos.x, textPos.y, textColor, dropColor );
+	const Int padX = std::clamp(size.x / 24, 2, 8);
+	const Int padY = std::clamp(size.y / 10, 1, 4);
+	const Int innerWidth = size.x - 2 * padX;
+	const Int innerHeight = size.y - 2 * padY;
+	if (innerWidth <= 0 || innerHeight <= 0)
+		return;
+
+	// W3D's window renderer and DisplayStringManager use W3DDisplayString.
+	static_cast<W3DDisplayString *>(text)->fitButtonLabel(window->winGetFont(), innerWidth, innerHeight);
+	text->getSize(&width, &height);
+	textPos.x = origin.x + padX + std::max<Int>(0, (innerWidth - width) / 2);
+	textPos.y = origin.y + padY + std::max<Int>(0, (innerHeight - height) / 2);
+
+	// Glyph overhang and the one-pixel drop shadow must not spill onto neighbouring controls.
+	IRegion2D clip;
+	clip.lo = {origin.x + 1, origin.y + 1};
+	clip.hi = {origin.x + size.x - 1, origin.y + size.y - 1};
+	text->setClipRegion(&clip);
+	text->draw(textPos.x, textPos.y, textColor, dropColor);
 
 }
 

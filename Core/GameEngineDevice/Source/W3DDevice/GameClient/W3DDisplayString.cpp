@@ -117,6 +117,7 @@ void W3DDisplayString::notifyTextChanged()
 
 	// extend functionality
 	DisplayString::notifyTextChanged();
+	m_buttonBaseFont = nullptr;
 	if(TheGlobalLanguageData)
 	{
 		if(TheGlobalLanguageData->m_useHardWrap == TRUE)
@@ -352,6 +353,31 @@ void W3DDisplayString::setClipRegion( IRegion2D *region )
 																								 m_clipRegion.hi.y ) );
 	}
 
+}
+
+void W3DDisplayString::fitButtonLabel(GameFont *font, Int width, Int height)
+{
+	if (!font || width <= 0 || height <= 0)
+		return;
+	if (m_buttonBaseFont == font && m_buttonFittedFont == getFont() &&
+		m_buttonFitSize.x == width && m_buttonFitSize.y == height)
+		return;
+
+	setWordWrap(width);
+	setFont(font);
+	// Keep the authored font whenever a wrapped label already fits.
+	// Below eight points the label becomes unreadable; the caller clips any residual overflow.
+	for (Int points = font->pointSize - 1;
+		 points >= 8 && (m_size.x > width || m_size.y > height);
+		 --points)
+	{
+		if (auto *candidate = TheFontLibrary->getFont(font->nameString, points, font->bold))
+			setFont(candidate);
+	}
+
+	m_buttonBaseFont = font;
+	m_buttonFittedFont = getFont();
+	m_buttonFitSize = {width, height};
 }
 
 // W3DDisplayString::computeExtents ===========================================

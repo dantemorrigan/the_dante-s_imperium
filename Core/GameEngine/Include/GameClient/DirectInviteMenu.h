@@ -8,6 +8,9 @@
 #include "GameNetwork/DirectInviteHost.h"
 #include "GameNetwork/DirectIPv4.h"
 
+#include <algorithm>
+#include <array>
+
 #if defined(IMPERIUM_HAVE_MINIUPNPC)
 #include <SDL3/SDL_clipboard.h>
 #endif
@@ -66,6 +69,7 @@ public:
             auto* dialog = MessageBoxYesNo(UnicodeString(L"Internet invite"), body, accept, cancel);
             label(dialog, "MessageBox.wnd:ButtonYes", L"Copy & host");
             label(dialog, "MessageBox.wnd:ButtonNo", L"Cancel");
+            spaceActions(dialog);
             return;
         }
 
@@ -90,6 +94,7 @@ public:
             UnicodeString(reason), manual, cancel);
         label(dialog, "MessageBox.wnd:ButtonYes", L"Host manually");
         label(dialog, "MessageBox.wnd:ButtonNo", L"Cancel");
+        spaceActions(dialog);
     }
 
     static void offer(GameWinMsgBoxFunc automatic, GameWinMsgBoxFunc manual)
@@ -99,9 +104,73 @@ public:
             automatic, manual, nullptr);
         label(dialog, "MessageBox.wnd:ButtonYes", L"Internet invite");
         label(dialog, "MessageBox.wnd:ButtonNo", L"Manual");
+        spaceActions(dialog);
     }
 
 private:
+    // The retail dialog reserves room for Yes/No, not full action names.
+    // Use all three slots in the chooser and the full row in the two-action dialogs.
+    static void spaceActions(GameWindow* dialog)
+    {
+        if (!dialog)
+            return;
+        auto* panel = TheWindowManager->winGetWindowFromId(dialog,
+            TheNameKeyGenerator->nameToKey("MessageBox.wnd:MessageBoxParent"));
+        if (!panel)
+            return;
+
+        std::array<GameWindow*, 3> buttons{};
+        Int count = 0;
+        for (const char* name : {"MessageBox.wnd:ButtonYes", "MessageBox.wnd:ButtonNo",
+                                 "MessageBox.wnd:ButtonCancel"}) {
+            auto* button = TheWindowManager->winGetWindowFromId(panel, TheNameKeyGenerator->nameToKey(name));
+            if (button && !button->winIsHidden())
+                buttons[count++] = button;
+        }
+        if (count < 2)
+            return;
+
+        Int panelWidth = 0, panelHeight = 0;
+        panel->winGetSize(&panelWidth, &panelHeight);
+        // A wider modal keeps the actions readable instead of relying on smaller text.
+        // Leave the height and row position unchanged, and scale the title/body insets.
+        Int dialogWidth = 0, dialogHeight = 0;
+        dialog->winGetSize(&dialogWidth, &dialogHeight);
+        const Int expanded = std::min<Int>(panelWidth + panelWidth * 2 / 5, dialogWidth * 9 / 10);
+        if (panelWidth > 0 && expanded > panelWidth) {
+            Int x = 0, y = 0;
+            panel->winGetPosition(&x, &y);
+            panel->winSetPosition(x - (expanded - panelWidth) / 2, y);
+            panel->winSetSize(expanded, panelHeight);
+            for (const char* name : {"MessageBox.wnd:StaticTextTitle", "MessageBox.wnd:StaticTextMessage"}) {
+                if (auto* text = TheWindowManager->winGetWindowFromId(panel, TheNameKeyGenerator->nameToKey(name))) {
+                    Int tx = 0, ty = 0, tw = 0, th = 0;
+                    text->winGetPosition(&tx, &ty);
+                    text->winGetSize(&tw, &th);
+                    text->winSetPosition(tx * expanded / panelWidth, ty);
+                    text->winSetSize(tw * expanded / panelWidth, th);
+                }
+            }
+            panelWidth = expanded;
+        }
+
+        const Int edge = std::max<Int>(2, panelWidth / 20);
+        const Int gap = std::max<Int>(2, panelWidth / 32);
+        const Int usable = panelWidth - 2 * edge - (count - 1) * gap;
+        if (usable < count)
+            return;
+
+        for (Int i = 0; i < count; ++i) {
+            Int x = 0, y = 0, width = 0, height = 0;
+            buttons[i]->winGetPosition(&x, &y);
+            buttons[i]->winGetSize(&width, &height);
+            const Int left = i * usable / count;
+            const Int right = (i + 1) * usable / count;
+            buttons[i]->winSetPosition(edge + i * gap + left, y);
+            buttons[i]->winSetSize(right - left, height);
+        }
+    }
+
     static void label(GameWindow* dialog, const char* name, const wchar_t* text)
     {
         if (dialog) {
