@@ -158,14 +158,16 @@ enum MacUpdateInstall {
     // can't write its canonical-path receipt. Verify the fresh process and
     // the installed bundle independently instead of requiring a writable mount.
     static func translocatedLauncherBundle(_ executable: String) -> URL? {
-        let path = URL(fileURLWithPath: executable).standardizedFileURL
-        let parts = path.pathComponents
-        guard path.path.hasPrefix("/private/var/folders/"),
+        // proc_pidpath is already canonicalized by processPath(). Do not use
+        // URL.standardizedFileURL for this shape test: on a live mount,
+        // Foundation can shorten /private/var to /var.
+        let parts = executable.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard executable.hasPrefix("/private/var/folders/"),
               parts.count >= 9, let index = parts.lastIndex(of: "AppTranslocation"),
               parts.count == index + 7, UUID(uuidString: parts[index + 1]) != nil,
               Array(parts.suffix(5)) == ["d", bundleName, "Contents", "MacOS", launcherName]
         else { return nil }
-        return path.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return URL(fileURLWithPath: "/" + parts.dropLast(3).joined(separator: "/"), isDirectory: true)
     }
 
     private static func translocatedLaunchMatches(_ pid: Int32, expectedHash: Data, version: String) -> Bool {
@@ -527,7 +529,7 @@ enum MacUpdateInstall {
                             acceptedTranslocatedPID = nil
                         }
                     }
-                    if !launchRequest.isRunning && launchRequest.terminationStatus != 0 { break }
+                    if !systemApproval && !launchRequest.isRunning && launchRequest.terminationStatus != 0 { break }
                     try await Task.sleep(nanoseconds: 150_000_000)
                 }
                 // Stop a stalled request, never terminate an application
