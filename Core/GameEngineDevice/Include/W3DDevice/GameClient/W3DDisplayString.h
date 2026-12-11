@@ -85,6 +85,9 @@ public:
 	virtual void setUseHotkey( Bool useHotkey, Color hotKeyColor = 0xffffffff ) override;
 	virtual void setClipRegion( IRegion2D *region ) override;		///< clip text in this region
 
+	// Fit a button label against its actual content rectangle, not its authored size.
+	void fitButtonLabel(GameFont *font, Int width, Int height);
+
 protected:
 
 	void checkForChangedTextData();  /**< called when we need to update our
@@ -92,6 +95,10 @@ protected:
 	void usingResources( UnsignedInt frame );  /**< call this whenever display
 																						 resources are in use */
 	void computeExtents();  ///< compupte text width and height
+
+	GameFont *m_buttonBaseFont = nullptr;
+	GameFont *m_buttonFittedFont = nullptr;
+	ICoord2D m_buttonFitSize = {0, 0};
 
 	Render2DSentenceClass m_textRenderer;  ///< for drawing text
 	Render2DSentenceClass m_textRendererHotKey;  ///< for drawing text
