@@ -594,6 +594,115 @@ func readMenuClick(archive string) ([]byte, error) {
 	return nil, noSound
 }
 
+// Retail GUIClick is mono IMA ADPCM. SoundPlayer on stock Windows needs PCM.
+func menuClickPCM(wav []byte) ([]byte, error) {
+	bad := errors.New("unsupported original menu audio")
+	le := binary.LittleEndian
+	var fmtChunk, payload []byte
+	var expected int
+	for pos := 12; pos+8 <= len(wav); {
+		size := int(le.Uint32(wav[pos+4 : pos+8]))
+		if size > len(wav)-pos-8 {
+			return nil, bad
+		}
+		block := wav[pos+8 : pos+8+size]
+		switch string(wav[pos : pos+4]) {
+		case "fmt ":
+			fmtChunk = block
+		case "data":
+			payload = block
+		case "fact":
+			if size >= 4 {
+				expected = int(le.Uint32(block))
+			}
+		}
+		pos += 8 + size + size%2
+	}
+	if len(fmtChunk) < 16 || len(payload) == 0 {
+		return nil, bad
+	}
+	format := le.Uint16(fmtChunk[:2])
+	if format == 1 {
+		return wav, nil
+	}
+	if format != 0x11 || len(fmtChunk) < 20 || le.Uint16(fmtChunk[2:4]) != 1 || le.Uint16(fmtChunk[14:16]) != 4 {
+		return nil, bad
+	}
+	rate := le.Uint32(fmtChunk[4:8])
+	align := int(le.Uint16(fmtChunk[12:14]))
+	samples := int(le.Uint16(fmtChunk[18:20]))
+	if rate < 8000 || rate > 96000 || align < 5 || samples != 1+2*(align-4) || expected > 192000 {
+		return nil, bad
+	}
+	steps := [...]int{7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767}
+	indexChange := [...]int{-1, -1, -1, -1, 2, 4, 6, 8}
+	result := make([]byte, 44, 44+4*len(payload))
+	emit := func(value int) {
+		n := len(result)
+		result = append(result, 0, 0)
+		le.PutUint16(result[n:], uint16(int16(value)))
+	}
+	clamp := func(x, lo, hi int) int {
+		if x < lo {
+			return lo
+		}
+		if x > hi {
+			return hi
+		}
+		return x
+	}
+	for start := 0; start+4 <= len(payload); start += align {
+		end := min(start+align, len(payload))
+		value, index := int(int16(le.Uint16(payload[start:]))), int(payload[start+2])
+		if index > 88 {
+			return nil, bad
+		}
+		emit(value)
+		for _, octet := range payload[start+4 : end] {
+			for _, code := range [2]int{int(octet & 15), int(octet >> 4)} {
+				step := steps[index]
+				diff := step >> 3
+				if code&1 != 0 {
+					diff += step >> 2
+				}
+				if code&2 != 0 {
+					diff += step >> 1
+				}
+				if code&4 != 0 {
+					diff += step
+				}
+				if code&8 != 0 {
+					diff = -diff
+				}
+				value = clamp(value+diff, -32768, 32767)
+				index = clamp(index+indexChange[code&7], 0, 88)
+				emit(value)
+			}
+		}
+	}
+	sampleCount := (len(result) - 44) / 2
+	if expected > 0 {
+		sampleCount = min(sampleCount, expected)
+		result = result[:44+sampleCount*2]
+	}
+	if sampleCount < 1 || sampleCount > 192000 {
+		return nil, bad
+	}
+	copy(result, "RIFF")
+	le.PutUint32(result[4:], uint32(len(result)-8))
+	copy(result[8:], "WAVEfmt ")
+	le.PutUint32(result[16:], 16)
+	le.PutUint16(result[20:], 1)
+	le.PutUint16(result[22:], 1)
+	le.PutUint32(result[24:], rate)
+	le.PutUint32(result[28:], rate*2)
+	le.PutUint16(result[32:], 2)
+	le.PutUint16(result[34:], 16)
+	copy(result[36:], "data")
+	le.PutUint32(result[40:], uint32(sampleCount*2))
+	return result, nil
+}
+
 func menuClickWAV(generals, zh string) ([]byte, error) {
 	for _, a := range []struct{ folder, name string }{{zh, "AudioZH.big"}, {generals, "Audio.big"}} {
 		if !filepath.IsAbs(a.folder) {
@@ -4166,6 +4275,10 @@ func runWindowsReleaseUpdate(mode, channel string) error {
 func run() error {
 	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && len(os.Args) >= 4 && len(os.Args) <= 5 && os.Args[1] == "--launcher-menu-click" {
 		wav, err := menuClickWAV(os.Args[2], os.Args[3])
+		if err != nil {
+			return err
+		}
+		wav, err = menuClickPCM(wav)
 		if err != nil {
 			return err
 		}
