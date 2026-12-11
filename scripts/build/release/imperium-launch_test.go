@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -1455,5 +1456,39 @@ func TestWindowsUpdateNativeRelaunch(t *testing.T) {
 			t.Fatal("ShellExecute did not relaunch the launcher fixture")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestOriginalMenuClickUsesOwnedArchive(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Audio.big")
+	name := "Data/Audio/Sounds/umenucla.wav"
+	wave := make([]byte, 52)
+	copy(wave, "RIFF")
+	binary.LittleEndian.PutUint32(wave[4:], uint32(len(wave)-8))
+	copy(wave[8:], "WAVE")
+	toc := 16 + 8 + len(name) + 1
+	big := make([]byte, toc+len(wave))
+	copy(big, "BIGF")
+	binary.LittleEndian.PutUint32(big[4:], uint32(len(big)))
+	binary.BigEndian.PutUint32(big[8:], 1)
+	binary.BigEndian.PutUint32(big[12:], uint32(toc))
+	binary.BigEndian.PutUint32(big[16:], uint32(toc))
+	binary.BigEndian.PutUint32(big[20:], uint32(len(wave)))
+	copy(big[24:], name)
+	copy(big[toc:], wave)
+	if err := os.WriteFile(path, big, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := menuClickWAV(dir, "")
+	if err != nil || !bytes.Equal(got, wave) {
+		t.Fatalf("owned stock GUIClick sample: %v", err)
+	}
+	binary.BigEndian.PutUint32(big[16:], uint32(len(big)-1))
+	if err := os.WriteFile(path, big, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := menuClickWAV(dir, ""); err == nil {
+		t.Fatal("out-of-bounds sample accepted")
 	}
 }

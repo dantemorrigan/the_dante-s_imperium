@@ -10,6 +10,7 @@ fonts="$dst/../Resources/fonts"
 mkdir -p "$fonts"
 cp "$root"/assets/fonts/{arial.ttf,arialbold.ttf,couriernew.ttf,LICENSE.liberation} "$fonts/"
 cp "$root"/assets/launcher-fonts/{RussoOne-Regular.ttf,LICENSE.russoone} "$fonts/"
+cp "$root/scripts/build/release/imperium-launcher-backdrop.png" "$dst/../Resources/"
 xcrun swiftc -parse-as-library -O -target arm64-apple-macos15.0 \
     "$script_dir/ImperiumLauncher.swift" "$script_dir/ImperiumUpdates.swift" \
     "$script_dir/ImperiumUpdateInstall.swift" -o "$dst/ImperiumLauncher"

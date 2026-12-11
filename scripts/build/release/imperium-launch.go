@@ -537,6 +537,75 @@ func encodedPowerShell(script string) string {
 	return base64.StdEncoding.EncodeToString(data)
 }
 
+// The Windows package embeds its backdrop to preserve the previous updater's allowlist.
+var winLauncherBackdrop []byte
+
+// Read only the original GUIClick sample; all BIG directory and file ranges are bounded.
+func readMenuClick(archive string) ([]byte, error) {
+	noSound := errors.New("original menu click is unavailable")
+	f, err := os.Open(archive)
+	if err != nil {
+		return nil, noSound
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, noSound
+	}
+	var h [16]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil || string(h[:4]) != "BIGF" || int64(binary.LittleEndian.Uint32(h[4:8])) != info.Size() {
+		return nil, noSound
+	}
+	entries, tableEnd := int(binary.BigEndian.Uint32(h[8:12])), int(binary.BigEndian.Uint32(h[12:16]))
+	if entries < 1 || entries > 20000 || tableEnd < 16 || tableEnd > 8<<20 || int64(tableEnd) > info.Size() {
+		return nil, noSound
+	}
+	table := make([]byte, tableEnd-16)
+	if _, err := io.ReadFull(f, table); err != nil {
+		return nil, noSound
+	}
+	pos := 0
+	for i := 0; i < entries; i++ {
+		if len(table)-pos < 9 {
+			return nil, noSound
+		}
+		offset := int64(binary.BigEndian.Uint32(table[pos : pos+4]))
+		size := int64(binary.BigEndian.Uint32(table[pos+4 : pos+8]))
+		pos += 8
+		stop := bytes.IndexByte(table[pos:], 0)
+		if stop < 0 || stop > 1024 {
+			return nil, noSound
+		}
+		name := strings.ReplaceAll(string(table[pos:pos+stop]), string(byte(92)), "/")
+		pos += stop + 1
+		if !strings.EqualFold(name, "Data/Audio/Sounds/umenucla.wav") {
+			continue
+		}
+		if size < 44 || size > 256<<10 || offset < int64(tableEnd) || offset+size > info.Size() {
+			return nil, noSound
+		}
+		wav := make([]byte, size)
+		if _, err := f.ReadAt(wav, offset); err != nil || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" ||
+			int64(binary.LittleEndian.Uint32(wav[4:8]))+8 != size {
+			return nil, noSound
+		}
+		return wav, nil
+	}
+	return nil, noSound
+}
+
+func menuClickWAV(generals, zh string) ([]byte, error) {
+	for _, a := range []struct{ folder, name string }{{zh, "AudioZH.big"}, {generals, "Audio.big"}} {
+		if !filepath.IsAbs(a.folder) {
+			continue
+		}
+		if wav, err := readMenuClick(filepath.Join(a.folder, a.name)); err == nil {
+			return wav, nil
+		}
+	}
+	return nil, errors.New("original menu click is unavailable")
+}
+
 func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
 	input, err := json.Marshal(settings)
 	if err != nil {
@@ -558,10 +627,18 @@ func showWindowsLauncher(settings launcherSettings) (launcherSettings, error) {
 	}
 	defer os.RemoveAll(statusDir)
 	status := filepath.Join(statusDir, "download.json")
+	art := ""
+	if len(winLauncherBackdrop) > 0 {
+		candidate := filepath.Join(statusDir, "launcher-backdrop.png")
+		if os.WriteFile(candidate, winLauncherBackdrop, 0600) == nil {
+			art = candidate
+		}
+	}
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
 	cmd.Env = append(os.Environ(),
 		"IMPERIUM_LAUNCHER_EXE="+exe,
 		"IMPERIUM_STATUS_FILE="+status,
+		"IMPERIUM_LAUNCHER_ART="+art,
 		"IMPERIUM_STATUS_TERMINAL_FILE="+status+".result")
 	cmd.Stdin = stdin
 	output, err := cmd.Output()
@@ -735,6 +812,7 @@ function New-Button([int]$x, [int]$y, [int]$w) {
   $c.Location = New-Object Drawing.Point($x,$y)
   $c.Size = New-Object Drawing.Size($w,38)
   $c.FlatStyle = 'Flat'
+  $c.Add_Click({ Play-MenuClick })
   $form.Controls.Add($c)
   return $c
 }
@@ -745,6 +823,30 @@ function New-Combo([int]$x, [int]$y) {
   $c.DropDownStyle = 'DropDownList'
   $form.Controls.Add($c)
   return $c
+}
+$script:clickPlayer=$null
+$script:clickDirs=$null
+function Play-MenuClick {
+  if (-not $env:IMPERIUM_LAUNCHER_EXE -or -not $env:IMPERIUM_STATUS_FILE) { return }
+  $key = ([string]$prefs.Generals) + '|' + ([string]$prefs.ZeroHour)
+  if ($script:clickDirs -ne $key) {
+    $script:clickDirs=$key
+    if ($script:clickPlayer) { $script:clickPlayer.Dispose(); $script:clickPlayer=$null }
+    $file=$env:IMPERIUM_STATUS_FILE + '.menu.wav'
+    try {
+      if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }
+      if ($prefs.Generals -or $prefs.ZeroHour) {
+        $base=if($prefs.Generals){$prefs.Generals}else{'-'}
+        $zh=if($prefs.ZeroHour){$prefs.ZeroHour}else{'-'}
+        & $env:IMPERIUM_LAUNCHER_EXE '--launcher-menu-click' $base $zh $file 2>$null
+        if ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($file)) {
+          $script:clickPlayer=New-Object System.Media.SoundPlayer($file)
+          $script:clickPlayer.Load()
+        }
+      }
+    } catch {}
+  }
+  if ($script:clickPlayer) { try { $script:clickPlayer.Play() } catch {} }
 }
 $banner = New-Label 24 16 640 43
 $banner.Font = New-Object Drawing.Font('Segoe UI',24,[Drawing.FontStyle]::Bold)
@@ -893,6 +995,51 @@ $bar.Height = 62
 $body = New-Object Windows.Forms.Panel
 $body.Dock = 'Fill'
 $body.AutoScroll = $true
+$script:backdropSource=$null
+$script:backdropKey=''
+if ($env:IMPERIUM_LAUNCHER_ART) {
+  try {
+    $original=[Drawing.Image]::FromFile($env:IMPERIUM_LAUNCHER_ART)
+    try { $script:backdropSource=New-Object Drawing.Bitmap($original,390,219) } finally { $original.Dispose() }
+  } catch {}
+}
+function Update-LauncherBackdrop {
+  if (-not $script:backdropSource) { return }
+  $w=[Math]::Min(1280,$body.ClientSize.Width);$h=[Math]::Max(1,[int]($w*$body.ClientSize.Height/[Math]::Max(1,$body.ClientSize.Width)))
+  if ($w -lt 2 -or $h -lt 2) { return }
+  $key="$w/$h/$($prefs.Theme)"
+  if ($script:backdropKey -eq $key) { return }
+  $canvas=New-Object Drawing.Bitmap($w,$h)
+  $g=[Drawing.Graphics]::FromImage($canvas)
+  try {
+    $g.InterpolationMode=[Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $src=$script:backdropSource
+    $scale=[Math]::Max($w/[double]$src.Width,$h/[double]$src.Height)
+    $dw=[int][Math]::Ceiling($src.Width*$scale);$dh=[int][Math]::Ceiling($src.Height*$scale)
+    $g.DrawImage($src,[int](($w-$dw)/2),[int](($h-$dh)/2),$dw,$dh)
+    $base=Color 'base'
+    $veil=New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb($(if($prefs.Theme -eq 'light'){205}else{157}),$base))
+    try { $g.FillRectangle($veil,0,0,$w,$h) } finally { $veil.Dispose() }
+    $path=New-Object Drawing.Drawing2D.GraphicsPath
+    try {
+      $path.AddEllipse([int](-.22*$w),[int](-.29*$h),[int](1.44*$w),[int](1.58*$h))
+      $edge=New-Object Drawing.Drawing2D.PathGradientBrush($path)
+      try {
+        $edge.CenterColor=[Drawing.Color]::FromArgb(0,$base)
+        $edge.SurroundColors=[Drawing.Color[]]@([Drawing.Color]::FromArgb(250,$base))
+        $g.FillRectangle($edge,0,0,$w,$h)
+      } finally { $edge.Dispose() }
+    } finally { $path.Dispose() }
+  } catch {
+    $g.Dispose();$canvas.Dispose();return
+  }
+  $g.Dispose()
+  $old=$body.BackgroundImage
+  $body.BackgroundImageLayout='Stretch'
+  $body.BackgroundImage=$canvas
+  $script:backdropKey=$key
+  if ($old) { $old.Dispose() }
+}
 $footer = New-Object Windows.Forms.Panel
 $footer.Dock = 'Bottom'
 $footer.Height = 62
@@ -1177,6 +1324,10 @@ function Render-Page {
     $title.Font=$displayFont
     $title.UseCompatibleTextRendering=($null -ne $brandFamily)
     $intro.ForeColor=Color 'fog'
+    Update-LauncherBackdrop
+    if ($body.BackgroundImage) {
+      foreach ($overlayLabel in @($tag,$title,$intro,$help)) { $overlayLabel.BackColor=[Drawing.Color]::Transparent }
+    }
     $stepIndex=[Array]::IndexOf($steps,$script:page)
     $tag.Text = if ($wizard) { ('IMPERIUM   /   {0:00} / 05' -f ($stepIndex+1)) } else { 'THE DANTE''S IMPERIUM' }
     $title.Text = switch ($script:page) {
@@ -1878,7 +2029,13 @@ $form.Add_FormClosing({
   if ($script:updateProc) { try { $script:updateProc.Kill() } catch {}; $script:updateProc.Dispose() }
 })
 Translate
-try { [void]$form.ShowDialog() } finally { $form.Dispose() }
+try { [void]$form.ShowDialog() } finally {
+  if ($script:clickPlayer) { $script:clickPlayer.Dispose() }
+  $art=$body.BackgroundImage;$body.BackgroundImage=$null
+  if ($art) { $art.Dispose() }
+  if ($script:backdropSource) { $script:backdropSource.Dispose() }
+  $form.Dispose()
+}
 [Console]::WriteLine(($prefs | ConvertTo-Json -Compress))
 `
 
@@ -4007,6 +4164,22 @@ func runWindowsReleaseUpdate(mode, channel string) error {
 }
 
 func run() error {
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && len(os.Args) >= 4 && len(os.Args) <= 5 && os.Args[1] == "--launcher-menu-click" {
+		wav, err := menuClickWAV(os.Args[2], os.Args[3])
+		if err != nil {
+			return err
+		}
+		if len(os.Args) == 5 {
+			f, err := os.OpenFile(os.Args[4], os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+			if err != nil {
+				return err
+			}
+			_, err = f.Write(wav)
+			return errors.Join(err, f.Close())
+		}
+		_, err = os.Stdout.Write(wav)
+		return err
+	}
 	if len(os.Args) == 5 && os.Args[1] == "--release-install-helper" {
 		return runWindowsInstallHelper(os.Args[2], os.Args[3], os.Args[4])
 	}

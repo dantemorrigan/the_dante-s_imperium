@@ -664,6 +664,44 @@ private enum LauncherPage: Int, Hashable {
     @Published var showGameFiles = false
     @Published var pendingGameRemoval: ManagedGameCopy?
     @Published var confirmGameRemoval = false
+    private var clickSound: NSSound?
+    private var clickFolders: [String] = []
+    private var clickLoading = false
+
+    func playMenuClick() {
+        let folders = [checks[.generals]?.directory?.path ?? "-", checks[.zeroHour]?.directory?.path ?? "-"]
+        guard folders != ["-", "-"] else { return }
+        if folders == clickFolders {
+            if let clickSound, !clickSound.isPlaying { clickSound.play() }
+            return
+        }
+        guard !clickLoading, let helper = Bundle.main.executableURL?.deletingLastPathComponent()
+            .appendingPathComponent("ImperiumGameDownloader") else { return }
+        clickFolders = folders
+        clickSound = nil
+        clickLoading = true
+        Task {
+            let sound = await Task.detached(priority: .utility) { () -> Data? in
+                let child = Process()
+                let output = Pipe()
+                child.executableURL = helper
+                child.arguments = ["--launcher-menu-click"] + folders
+                child.standardOutput = output
+                child.standardError = FileHandle.nullDevice
+                do { try child.run() } catch { return nil }
+                let wave = output.fileHandleForReading.readDataToEndOfFile()
+                child.waitUntilExit()
+                guard child.terminationStatus == 0, !wave.isEmpty else { return nil }
+                return wave
+            }.value
+            clickLoading = false
+            guard let sound, clickFolders == folders else { return }
+            clickSound = NSSound(data: sound)
+            clickSound?.volume = 0.65
+            clickSound?.play()
+        }
+    }
+
     @Published var checks: [Edition: DataCheck] = [:]
     @Published private var notice = Notice.initial
     @Published private(set) var launchFailed = false
@@ -1434,10 +1472,52 @@ private enum LauncherTypography: CaseIterable {
     }
 }
 
+private struct LauncherClickKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+private extension EnvironmentValues {
+    var launcherMenuClick: (() -> Void)? {
+        get { self[LauncherClickKey.self] }
+        set { self[LauncherClickKey.self] = newValue }
+    }
+}
+
+private struct LauncherScenery: View {
+    private static let image = Bundle.main.url(forResource: "imperium-launcher-backdrop", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) }
+    let tone: Tone
+    let size: CGSize
+
+    var body: some View {
+        if let image = Self.image {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(1.025)
+                .blur(radius: 3)
+                .overlay(tone.base.opacity(tone.light ? 0.79 : 0.57))
+                .overlay(GeometryReader { geometry in
+                    RadialGradient(stops: [
+                        .init(color: .clear, location: 0.19),
+                        .init(color: tone.base.opacity(0.25), location: 0.62),
+                        .init(color: tone.base.opacity(0.94), location: 1.0)
+                    ], center: .init(x: 0.55, y: 0.45), startRadius: 0,
+                       endRadius: max(geometry.size.width, geometry.size.height) * 0.65)
+                })
+                .clipped()
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
+    }
+}
+
 private struct TacticalButton: ButtonStyle {
     let prominent: Bool
     let tone: Tone
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.launcherMenuClick) private var click
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(LauncherTypography.strong.at(13))
@@ -1448,6 +1528,9 @@ private struct TacticalButton: ButtonStyle {
                         in: RoundedRectangle(cornerRadius: 7))
             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(prominent && enabled ? tone.amber.opacity(0.65) : tone.line))
             .opacity(configuration.isPressed ? 0.76 : (enabled ? 1 : 0.58))
+            .onChange(of: configuration.isPressed) { _, isPressed in
+                if enabled, isPressed { click?() }
+            }
     }
 }
 
@@ -1468,6 +1551,7 @@ private struct LauncherView: View {
             let wide = geo.size.width >= 880
             ZStack {
                 GridBackdrop(tone: tone).ignoresSafeArea()
+                LauncherScenery(tone: tone, size: geo.size).ignoresSafeArea()
                 RadialGradient(colors: [tone.amber.opacity(0.13), .clear], center: .topTrailing,
                                startRadius: 40, endRadius: 620).ignoresSafeArea()
                 VStack(spacing: 0) {
@@ -1495,6 +1579,7 @@ private struct LauncherView: View {
             }
         }
         .preferredColorScheme(launcher.theme.scheme)
+        .environment(\.launcherMenuClick) { launcher.playMenuClick() }
         .sheet(isPresented: $launcher.showGameFiles) { filesSheet }
         .confirmationDialog(ui.t("Install the update and restart Imperium?", "Установить обновление и перезапустить Imperium?"),
                             isPresented: $launcher.confirmUpdateInstall, titleVisibility: .visible) {
