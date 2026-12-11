@@ -2137,14 +2137,14 @@ $form.Add_FormClosing({
   $updateTimer.Stop()
   if ($script:updateProc) { try { $script:updateProc.Kill() } catch {}; $script:updateProc.Dispose() }
 })
-Translate
-try { [void]$form.ShowDialog() } finally {
+$form.Add_FormClosed({
   if ($script:clickPlayer) { $script:clickPlayer.Dispose() }
   $art=$body.BackgroundImage;$body.BackgroundImage=$null
   if ($art) { $art.Dispose() }
   if ($script:backdropSource) { $script:backdropSource.Dispose() }
-  $form.Dispose()
-}
+})
+Translate
+try { [void]$form.ShowDialog() } finally { $form.Dispose() }
 [Console]::WriteLine(($prefs | ConvertTo-Json -Compress))
 `
 

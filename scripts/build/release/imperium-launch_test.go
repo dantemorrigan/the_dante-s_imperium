@@ -738,6 +738,7 @@ function Start-ReleaseUpdate([string]$mode,[bool]$automatic) {
 $form.Add_Shown({
   try {
     if ($script:page -ne 'home' -or -not $playButton.Enabled) { throw 'Existing player did not see a ready home' }
+    if (-not $body.BackgroundImage -or $title.BackColor -ne [Drawing.Color]::Transparent) { throw 'Artwork was not painted behind launcher text' }
     if ($env:IMPERIUM_SMOKE_REQUIRE_FONTS -eq '1' -and
       ($displayFont.Name -ne 'Russo One' -or $brandFont.Name -ne 'Russo One' -or
        -not $title.UseCompatibleTextRendering -or -not $banner.UseCompatibleTextRendering)) {
@@ -770,6 +771,7 @@ $form.Add_Shown({
     $sourceCombo.SelectedIndex=2
     if ($prefs.DownloadSource -ne 'google') { throw 'Manual Drive source was not saved' }
     $themeCombo.SelectedIndex=1
+    if (-not $body.BackgroundImage -or $script:backdropKey -notmatch '/light$') { throw 'Artwork did not refresh in light mode' }
     if ($prefs.Theme -ne 'light' -or $form.BackColor.ToArgb() -ne (Color 'base').ToArgb()) { throw 'Light palette was not applied' }
     $fullscreenButton.PerformClick()
     if (-not $script:full) { throw 'Full screen not enabled' }
@@ -828,6 +830,15 @@ if (-not $script:managedClicked) { throw 'The ready state did not route to Manag
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-STA", "-EncodedCommand", packed)
 	cmd.Stdin = stdin
+	art, err := filepath.Abs("imperium-launcher-backdrop.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(art); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = append(os.Environ(), "IMPERIUM_LAUNCHER_ART="+art)
+
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("launcher: %v: %s", err, output)
 	}
