@@ -153,6 +153,48 @@ enum MacUpdateInstall {
         }
     }
 
+    // Gatekeeper can approve the candidate yet launch it from an OS-owned,
+    // read-only App Translocation mount. In that case the released candidate
+    // can't write its canonical-path receipt. Verify the fresh process and
+    // the installed bundle independently instead of requiring a writable mount.
+    static func translocatedLauncherBundle(_ executable: String) -> URL? {
+        let path = URL(fileURLWithPath: executable).standardizedFileURL
+        let parts = path.pathComponents
+        guard path.path.hasPrefix("/private/var/folders/"),
+              parts.count >= 9, let index = parts.lastIndex(of: "AppTranslocation"),
+              parts.count == index + 7, UUID(uuidString: parts[index + 1]) != nil,
+              Array(parts.suffix(5)) == ["d", bundleName, "Contents", "MacOS", launcherName]
+        else { return nil }
+        return path.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    private static func translocatedLaunchMatches(_ pid: Int32, expectedHash: Data, version: String) -> Bool {
+        guard let executable = processPath(pid), let bundle = translocatedLauncherBundle(executable) else { return false }
+        var filesystem = statfs()
+        guard statfs(bundle.path, &filesystem) == 0,
+              filesystem.f_flags & UInt32(MNT_RDONLY) != 0,
+              (try? signedHash(bundle, version: version)) == expectedHash else { return false }
+        var dynamicCode: SecCode?
+        var matchedCode: SecStaticCode?
+        var attributes: CFDictionary?
+        let guest = [kSecGuestAttributePid as String: NSNumber(value: pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, guest, [], &dynamicCode) == errSecSuccess, let dynamicCode,
+              SecCodeCheckValidity(dynamicCode, [], nil) == errSecSuccess,
+              SecCodeCopyStaticCode(dynamicCode, [], &matchedCode) == errSecSuccess, let matchedCode,
+              SecCodeCopySigningInformation(matchedCode, SecCSFlags(rawValue: kSecCSSigningInformation), &attributes) == errSecSuccess,
+              let hash = (attributes as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
+              hash == expectedHash else { return false }
+        return true
+    }
+
+    private static func hasNormalWindow(_ pid: Int32) -> Bool {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return rows.contains { row in
+            (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid &&
+            (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0
+        }
+    }
+
     private static func processStart(_ pid: Int32) -> String? {
         var record = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
@@ -440,17 +482,50 @@ enum MacUpdateInstall {
                   !containsRunningProcess(app, except: getpid()) else { throw MacUpdateInstallError.gameActive }
             // One same-volume swap: the previous complete .app is now the
             // recovery copy. Sudden termination never leaves an absent bundle.
+            let previousProcesses = Set(NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .map(\.processIdentifier))
             try swap(app, extracted)
             attemptedSwap = true
 
             let witness = folder.appendingPathComponent("launch.complete")
+            let systemApproval = (try? String(contentsOf: folder.appendingPathComponent("approval.complete"),
+                                               encoding: .utf8)) == request.token
+            var acceptedTranslocatedPID: Int32?
+            var observedTranslocatedPID: Int32?
             if let launchRequest = try? open(app, arguments: ["--imperium-update-resumed", folder.path, request.token]) {
-                for _ in 0..<100 {
+                for attempt in 0..<100 {
                     if (try? String(contentsOf: witness, encoding: .utf8)) == request.token {
                         // Only delete the previous bundle after the new
                         // launcher proves it has opened its first window.
                         try? FileManager.default.removeItem(at: folder)
                         return 0
+                    }
+                    if systemApproval && attempt % 8 == 0 {
+                        let fresh = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                            .filter { !$0.isTerminated && !previousProcesses.contains($0.processIdentifier) }
+                        let confirmed = fresh.first { newApp in
+                            let pid = newApp.processIdentifier
+                            return translocatedLaunchMatches(pid, expectedHash: request.codeHash,
+                                                             version: request.candidateVersion)
+                        }
+                        if let confirmed {
+                            let pid = confirmed.processIdentifier
+                            observedTranslocatedPID = pid
+                            if confirmed.isFinishedLaunching && hasNormalWindow(pid) {
+                                if acceptedTranslocatedPID == pid,
+                                   let installed = try? plainDirectory(app),
+                                   installed.st_dev == next.st_dev, installed.st_ino == next.st_ino,
+                                   (try? signedHash(app, version: request.candidateVersion)) == request.codeHash {
+                                    try? FileManager.default.removeItem(at: folder)
+                                    return 0
+                                }
+                                acceptedTranslocatedPID = pid
+                            } else {
+                                acceptedTranslocatedPID = nil
+                            }
+                        } else {
+                            acceptedTranslocatedPID = nil
+                        }
                     }
                     if !launchRequest.isRunning && launchRequest.terminationStatus != 0 { break }
                     try await Task.sleep(nanoseconds: 150_000_000)
@@ -458,6 +533,12 @@ enum MacUpdateInstall {
                 // Stop a stalled request, never terminate an application
                 // process or swap files underneath an already-open instance.
                 if launchRequest.isRunning { launchRequest.terminate() }
+            }
+            if let pid = observedTranslocatedPID,
+               NSRunningApplication(processIdentifier: pid)?.isTerminated == false,
+               translocatedLaunchMatches(pid, expectedHash: request.codeHash, version: request.candidateVersion) {
+                // Don't rollback underneath a running, publisher-verified copy.
+                throw MacUpdateInstallError.rollbackFailed
             }
             guard !containsRunningProcess(app, except: getpid()) else { throw MacUpdateInstallError.rollbackFailed }
             do { try swap(app, extracted) } catch { throw MacUpdateInstallError.rollbackFailed }
