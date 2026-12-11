@@ -28,7 +28,7 @@
 
 #pragma once
 
-#include "GameNetwork/DirectIPv4.h"
+#include "GameNetwork/DirectLobbyRoutes.h"
 #include "GameNetwork/Transport.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/NetworkDefs.h"

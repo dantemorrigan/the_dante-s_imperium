@@ -1,3 +1,4 @@
+#include "GameNetwork/DirectLobbyRoutes.h"
 #include "GameNetwork/DirectIPv4.h"
 #include "GameNetwork/DirectIPv4Route.h"
 #include <cassert>
